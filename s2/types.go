@@ -566,8 +566,9 @@ type ReadBatch struct {
 	// if the request cannot be satisfied without violating an explicit bound (`count`, `bytes`, `until`, or `wait`).
 	Records []SequencedRecord `json:"records"`
 	// Sequence number that will be assigned to the next record on the stream, and timestamp of the last record.
-	// Present only when reading recent records.
-	// On a streaming read that reaches the tail without exhausting `count` or `bytes`, `tail` is reported on the final `batch` or a trailing `ping` event.
+	// Present only when reading recent records or upon reaching the tail.
+	// On a `200` unary read that reaches the tail without exhausting the effective `count` or `bytes` limit, `tail` is always populated;
+	// when a streaming read ends cleanly at the tail without exhausting `count` or `bytes`, the final message is either a `batch` with `tail.seq_num` one past its last record or a trailing `ping` event carrying `tail`.
 	Tail *StreamPosition `json:"tail,omitempty"`
 }
 
