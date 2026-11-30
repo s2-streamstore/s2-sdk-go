@@ -18,6 +18,7 @@ type Producer struct {
 	batcher      *Batcher
 	session      appendSessionAPI
 	capacity     *capacityTracker
+	parentCtx    context.Context
 	ctx          context.Context
 	cancel       context.CancelFunc
 	submitCtx    context.Context
@@ -117,6 +118,7 @@ func newProducerWithSession(ctx context.Context, batcher *Batcher, session appen
 		batcher:      batcher,
 		session:      session,
 		capacity:     newCapacityTracker(maxInflightBytes, 0),
+		parentCtx:    ctx,
 		ctx:          prodCtx,
 		cancel:       cancel,
 		submitCtx:    submitCtx,
@@ -347,7 +349,8 @@ func (p *Producer) processBatch(batch *BatchOutput) {
 
 		ack, err := p.waitForBatchAck(ticket)
 		if err != nil {
-			p.dispatchBatchError(batch.recordMeta, p.recordTerminalError(err))
+			p.recordTerminalError(err)
+			p.dispatchBatchError(batch.recordMeta, err)
 			return
 		}
 
@@ -368,17 +371,20 @@ func (p *Producer) waitForBatchAck(ticket *BatchSubmitTicket) (*AppendAck, error
 		return outcome.ack, outcome.err
 	}
 
+	// The session settles every batch it accepted, even after a later batch
+	// fails and the Producer cancels itself, so only the caller's context
+	// ends this wait (spec A6d).
 	select {
 	case outcome, ok := <-ticket.ackCh:
 		return result(outcome, ok)
-	case <-p.ctx.Done():
+	case <-p.parentCtx.Done():
 		// Drain a result that was already ready before falling back to the
 		// Producer's sticky terminal cause, matching ordered session shutdown.
 		select {
 		case outcome, ok := <-ticket.ackCh:
 			return result(outcome, ok)
 		default:
-			return nil, p.ctx.Err()
+			return nil, p.recordTerminalError(p.parentCtx.Err())
 		}
 	}
 }
