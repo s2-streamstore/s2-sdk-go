@@ -1314,3 +1314,77 @@ func TestAppendSessionUploadStallTimesOut(t *testing.T) {
 		t.Fatalf("expected a REQUEST_TIMEOUT error, got %v", err)
 	}
 }
+
+// stallAfterFirstWrite accepts the first write and blocks later ones until
+// closed, like a server that stops reading after the first batch.
+type stallAfterFirstWrite struct {
+	writes    atomic.Int32
+	firstDone chan struct{}
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (w *stallAfterFirstWrite) Write(p []byte) (int, error) {
+	if w.writes.Add(1) == 1 {
+		close(w.firstDone)
+		return len(p), nil
+	}
+	<-w.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (w *stallAfterFirstWrite) Close() error {
+	w.closeOnce.Do(func() { close(w.closed) })
+	return nil
+}
+
+func TestAppendSessionUploadStallTimesOutAfterEarlierAck(t *testing.T) {
+	const requestTimeout = 100 * time.Millisecond
+	cfg := &RetryConfig{MaxAttempts: 1, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
+	stream := newTestStreamClientForAppend(cfg)
+	stream.basinClient.requestTimeout = requestTimeout
+	writer := &stallAfterFirstWrite{firstDone: make(chan struct{}), closed: make(chan struct{})}
+	transport := newTransportSession(stream, writer)
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		return transport, nil
+	}
+
+	session, err := stream.AppendSession(context.Background(), &AppendSessionOptions{RetryConfig: cfg})
+	if err != nil {
+		t.Fatalf("open append session: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	submit := func() *BatchSubmitTicket {
+		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		if err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+		ticket, err := future.Wait(ctx)
+		if err != nil {
+			t.Fatalf("wait for submit: %v", err)
+		}
+		return ticket
+	}
+	first, second := submit(), submit()
+
+	// Acking the first batch late restarts the second batch's timer, so its
+	// deadline falls after the first batch's.
+	<-writer.firstDone
+	time.Sleep(requestTimeout / 2)
+	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}}
+	if _, err := first.Ack(ctx); err != nil {
+		t.Fatalf("first batch: %v", err)
+	}
+
+	_, err = second.Ack(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// Closing a hung session would hang too.
+		t.Fatal("append session hung on a stalled upload")
+	}
+	_ = session.Close()
+	var s2Err *S2Error
+	if !errors.As(err, &s2Err) || s2Err.Code != "REQUEST_TIMEOUT" {
+		t.Fatalf("expected a REQUEST_TIMEOUT error, got %v", err)
+	}
+}
