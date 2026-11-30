@@ -2,6 +2,41 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.29.0] - 2026-11-30
+
+### Features
+
+- Send the s2-attempt header on every request ([#486](https://github.com/s2-streamstore/s2-sdk-go/issues/486))
+
+### Bug Fixes
+
+- *(read)* Fail iteration after Close; not caught up once iteration ends ([#482](https://github.com/s2-streamstore/s2-sdk-go/issues/482)). After `Close()`, `Next()` returns false and `Err()` returns `ErrSessionClosed`. `IsCaughtUp()` is false once iteration ends.
+- *(delete)* Treat the resource's own not-found code as success ([#481](https://github.com/s2-streamstore/s2-sdk-go/issues/481)). Deleting a resource that doesn't exist now succeeds. Use a get or list to check whether it exists.
+- *(append)* Return the same outcome to every ticket await ([#483](https://github.com/s2-streamstore/s2-sdk-go/issues/483))
+- *(client)* Never mutate caller inputs; snapshot request bodies before retrying ([#484](https://github.com/s2-streamstore/s2-sdk-go/issues/484))
+- *(errors)* Typed 412/416 errors keep the body as message and have no code ([#485](https://github.com/s2-streamstore/s2-sdk-go/issues/485)). `SeqNumMismatchError`, `FencingTokenMismatchError`, and `RangeNotSatisfiableError` now have an empty `Code`, and `Message` is the response body. Match them with `errors.As` on the type.
+- *(retry)* Return the final attempt's own error ([#488](https://github.com/s2-streamstore/s2-sdk-go/issues/488))
+- *(delete)* Count not-found as success only with its 404 status ([#489](https://github.com/s2-streamstore/s2-sdk-go/issues/489))
+- *(retry)* Default unset RetryConfig fields for every call ([#490](https://github.com/s2-streamstore/s2-sdk-go/issues/490)). A `RetryConfig` that sets only some fields now makes up to 3 attempts instead of 1.
+- *(read)* Reject invalid read batches ([#492](https://github.com/s2-streamstore/s2-sdk-go/issues/492)). A read session fails with a `PROTOCOL` error on a batch that is out of order or inconsistent.
+- *(producer)* Report each batch's outcome from its session ([#495](https://github.com/s2-streamstore/s2-sdk-go/issues/495))
+- *(append)* Time out an append session whose upload stalls ([#494](https://github.com/s2-streamstore/s2-sdk-go/issues/494))
+- *(errors)* [**breaking**] Keep an indefinite append's final error out of errors.As ([#497](https://github.com/s2-streamstore/s2-sdk-go/issues/497)). `errors.As` and `errors.Is` no longer see through `AppendIndefiniteFailureError`. Read its `FinalAttemptError` field instead.
+
+### Documentation
+
+- *(agents)* Add rules for PR titles, descriptions, and comments ([#493](https://github.com/s2-streamstore/s2-sdk-go/issues/493))
+
+### Testing
+
+- *(basins)* Scope TestListBasins_Iterator to a unique prefix ([#487](https://github.com/s2-streamstore/s2-sdk-go/issues/487))
+
+### Miscellaneous Tasks
+
+- Update s2-specs to 2c332ba ([#472](https://github.com/s2-streamstore/s2-sdk-go/issues/472))
+- Update s2-specs to bc48348 ([#491](https://github.com/s2-streamstore/s2-sdk-go/issues/491))
+- Update s2-specs to 4a882ee ([#496](https://github.com/s2-streamstore/s2-sdk-go/issues/496))
+
 ## [v0.28.0] - 2026-11-25
 
 ### Features
