@@ -1277,3 +1277,40 @@ func TestAppendSession_OverlappingAckIsProtocolError(t *testing.T) {
 		t.Fatalf("expected PROTOCOL error on overlapping ack, got %v", err)
 	}
 }
+
+func TestAppendSessionUploadStallTimesOut(t *testing.T) {
+	// The server never reads the request body, so writing the batch blocks.
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+	stream := newFrameServedStreamClient(rt)
+	stream.basinClient.requestTimeout = 50 * time.Millisecond
+	cfg := &RetryConfig{MaxAttempts: 1, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
+
+	session, err := stream.AppendSession(context.Background(), &AppendSessionOptions{RetryConfig: cfg})
+	if err != nil {
+		t.Fatalf("open append session: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	ticket, err := future.Wait(ctx)
+	if err != nil {
+		t.Fatalf("wait for submit: %v", err)
+	}
+	_, err = ticket.Ack(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// Closing a hung session would hang too.
+		t.Fatal("append session hung on a stalled upload")
+	}
+	_ = session.Close()
+	var s2Err *S2Error
+	if !errors.As(err, &s2Err) || s2Err.Code != "REQUEST_TIMEOUT" {
+		t.Fatalf("expected a REQUEST_TIMEOUT error, got %v", err)
+	}
+}

@@ -551,7 +551,17 @@ func (r *AppendSession) submitInflightBatches() {
 		}
 		r.inflightMu.Unlock()
 
-		if err := session.writeFrame(writer, frame); err != nil {
+		// The write blocks while the server reads nothing, and the pump
+		// cannot check timeouts until it returns (spec T7c).
+		var watchdog *time.Timer
+		if deadline := r.nextPumpDeadline(); !deadline.IsZero() {
+			watchdog = time.AfterFunc(time.Until(deadline), r.checkTimeouts)
+		}
+		err = session.writeFrame(writer, frame)
+		if watchdog != nil {
+			watchdog.Stop()
+		}
+		if err != nil {
 			r.handleSessionError(session, err)
 			return
 		}
@@ -1129,7 +1139,9 @@ func (r *AppendSession) checkTimeouts() {
 	if session == nil {
 		return
 	}
-	r.closeSessionIfUnused(session)
+	// The attempt is over even while batches still reference it. Closing it
+	// also unblocks a write stalled on it.
+	session.Close()
 
 	elapsed := now.Sub(attemptStart)
 	r.stateMu.RLock()
