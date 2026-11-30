@@ -280,16 +280,18 @@ func TestProducer_FlushPropagatesTerminalAckError(t *testing.T) {
 	second.accept()
 	conditionErr := newSeqNumMismatchError(http.StatusPreconditionFailed, `{"seq_num_mismatch":0}`, 0)
 	first.resolve(nil, conditionErr)
-	// The session fails every batch it accepted once it fails.
-	second.resolve(nil, conditionErr)
+	if _, err := tickets[0].Ack(ctx); err != conditionErr {
+		t.Fatalf("first record error: %v", err)
+	}
+	// A batch behind a definite rejection gets SessionClosedError (spec A6a),
+	// and its records must get that error, not the first one.
+	second.resolve(nil, ErrSessionClosed)
 
 	if err := waitFlush(t, flushDone); err != conditionErr {
 		t.Fatalf("flush error: %v", err)
 	}
-	for i, ticket := range tickets {
-		if err := readyOutcome(t, ticket).err; err != conditionErr {
-			t.Fatalf("ticket %d error: %v", i, err)
-		}
+	if _, err := tickets[1].Ack(ctx); err != ErrSessionClosed {
+		t.Fatalf("second record error: %v", err)
 	}
 	if err := waitFlush(t, startFlush(producer, ctx)); err != conditionErr {
 		t.Fatalf("repeated flush error: %v", err)
