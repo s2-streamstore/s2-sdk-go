@@ -128,6 +128,7 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxInflightBytes: c.Value.uint64Value(t)})
 			if session != nil {
 				_ = NewProducer(ctx, NewBatcher(ctx, nil), session).Close()
+				_ = session.Close()
 			}
 			expectOutcome(t, "AppendSession for NewProducer", openOutcome(err), want)
 
