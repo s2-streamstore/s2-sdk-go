@@ -1,0 +1,241 @@
+//go:build specvectors
+
+// Runners for the shared conformance vectors in s2-specs/sdk/vectors. They
+// run in their own CI job and fail until the SDK conforms (spec Conformance).
+
+package s2
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"math/big"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const vectorsDir = "../s2-specs/sdk/vectors"
+
+const (
+	outcomeValid      = "valid"
+	outcomeValidation = "ValidationError"
+)
+
+type vectorCase struct {
+	Rule string `json:"rule"`
+	Name string `json:"name"`
+}
+
+func (c vectorCase) label() string { return c.Rule + " " + c.Name }
+
+// runVectors runs every case in file as its own subtest, so one failing case
+// doesn't hide the rest.
+func runVectors[T interface{ label() string }](t *testing.T, file string, run func(t *testing.T, c T)) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(vectorsDir, file))
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	var doc struct {
+		Cases []T `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("decode %s: %v", file, err)
+	}
+	for i, c := range doc.Cases {
+		t.Run(fmt.Sprintf("%03d %s", i, c.label()), func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("panicked: %v", r)
+				}
+			}()
+			run(t, c)
+		})
+	}
+}
+
+func isValidationError(err error) bool {
+	var s2Err *S2Error
+	return errors.As(err, &s2Err) && s2Err.Origin == errorOriginSDK && s2Err.Code == validationErrorCode
+}
+
+// requestRecorder answers every request with a 400 and keeps it for
+// inspection, so a call that passes validation shows up as a sent request.
+type requestRecorder struct {
+	mu   sync.Mutex
+	reqs []*http.Request
+}
+
+func (r *requestRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_, _ = io.Copy(io.Discard, req.Body)
+	}
+	r.mu.Lock()
+	r.reqs = append(r.reqs, req)
+	r.mu.Unlock()
+	return &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"code":"invalid","message":"vector runner"}`)),
+		Request:    req,
+	}, nil
+}
+
+func (r *requestRecorder) take() []*http.Request {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	reqs := r.reqs
+	r.reqs = nil
+	return reqs
+}
+
+func (r *requestRecorder) clientOptions() *ClientOptions {
+	return &ClientOptions{
+		HTTPClient:  &http.Client{Transport: r},
+		RetryConfig: &RetryConfig{MaxAttempts: 1},
+	}
+}
+
+func newRecordingClient() (*Client, *requestRecorder) {
+	rec := &requestRecorder{}
+	client := New("token", rec.clientOptions())
+	client.streamingClient = &http.Client{Transport: rec}
+	return client, rec
+}
+
+// catchPanic turns a panic from f into an error that never counts as a
+// ValidationError, since C1 requires construction to return one.
+func catchPanic(f func()) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panicked: %v", r)
+		}
+	}()
+	f()
+	return nil
+}
+
+// sendOutcome classifies a call that sends a request once its input is valid.
+func sendOutcome(err error, rec *requestRecorder) string {
+	sent := len(rec.take())
+	switch {
+	case isValidationError(err) && sent == 0:
+		return outcomeValidation
+	case isValidationError(err):
+		return fmt.Sprintf("ValidationError after sending %d request(s)", sent)
+	case sent > 0:
+		return outcomeValid
+	case err != nil:
+		return fmt.Sprintf("error without sending: %v", err)
+	default:
+		return "no request sent"
+	}
+}
+
+// openOutcome classifies a constructor or open call, which sends nothing.
+func openOutcome(err error) string {
+	switch {
+	case err == nil:
+		return outcomeValid
+	case isValidationError(err):
+		return outcomeValidation
+	default:
+		return fmt.Sprintf("error: %v", err)
+	}
+}
+
+func expectOutcome(t *testing.T, call, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Errorf("%s: got %s, want %s", call, got, want)
+	}
+}
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatalf("bad hex %q: %v", s, err)
+	}
+	return b
+}
+
+func hexHeaders(t *testing.T, pairs [][2]string) []Header {
+	t.Helper()
+	headers := make([]Header, 0, len(pairs))
+	for _, p := range pairs {
+		headers = append(headers, Header{Name: mustHex(t, p[0]), Value: mustHex(t, p[1])})
+	}
+	return headers
+}
+
+// vectorNumber is a numeric vector value: a decimal string that may also be
+// "NaN", "Infinity", "-Infinity", or a decimal fraction.
+type vectorNumber string
+
+// integer returns the value as an integer, or false if it is not finite and
+// whole.
+func (n vectorNumber) integer() (*big.Int, bool) {
+	return new(big.Int).SetString(string(n), 10)
+}
+
+// uint64Value skips the case when the value can't be expressed as a Go
+// uint64, which the vectors allow for type-system limits.
+func (n vectorNumber) uint64Value(t *testing.T) uint64 {
+	t.Helper()
+	v, ok := n.integer()
+	if !ok || !v.IsUint64() {
+		t.Skipf("%s is not expressible as uint64", n)
+	}
+	return v.Uint64()
+}
+
+// intValue converts for a field the SDK types as a signed integer. A value the
+// type can't hold is skipped, unless the spec says it is valid: then the type
+// is too narrow and the case fails.
+func (n vectorNumber) intValue(t *testing.T, field string, bits int, valid bool) int64 {
+	t.Helper()
+	v, ok := n.integer()
+	limit := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+	if ok && v.Cmp(limit) < 0 && v.Cmp(new(big.Int).Neg(limit)) >= 0 {
+		return v.Int64()
+	}
+	if ok && valid {
+		t.Fatalf("%s is int%d and can't hold the valid value %s", field, bits, n)
+	}
+	t.Skipf("%s is not expressible as int%d", n, bits)
+	return 0
+}
+
+// millis converts a duration in milliseconds.
+func (n vectorNumber) millis(t *testing.T) time.Duration {
+	t.Helper()
+	v, ok := n.integer()
+	if !ok || !v.IsInt64() || v.Int64() > math.MaxInt64/int64(time.Millisecond) || v.Int64() < math.MinInt64/int64(time.Millisecond) {
+		t.Skipf("%s ms is not expressible as time.Duration", n)
+	}
+	return time.Duration(v.Int64()) * time.Millisecond
+}
+
+// wholeSeconds converts milliseconds for a field the SDK types as integer
+// seconds, where a fractional second can't be expressed.
+func (n vectorNumber) wholeSeconds(t *testing.T) vectorNumber {
+	t.Helper()
+	v, ok := n.integer()
+	if !ok {
+		t.Skipf("%s ms is not expressible as integer seconds", n)
+	}
+	secs, rem := new(big.Int).QuoRem(v, big.NewInt(1000), new(big.Int))
+	if rem.Sign() != 0 {
+		t.Skipf("%s ms is not a whole number of seconds", n)
+	}
+	return vectorNumber(secs.String())
+}
