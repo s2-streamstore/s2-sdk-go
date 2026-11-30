@@ -644,7 +644,7 @@ func TestReadSessionCaughtUpFutureStaysPendingAcrossRetry(t *testing.T) {
 		{SeqNum: 0, Body: []byte("a")},
 	}, &pb.StreamPosition{SeqNum: 5, Timestamp: 10})
 	var second bytes.Buffer
-	second.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 1, Timestamp: 20}))
+	second.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 5, Timestamp: 20}))
 
 	read := newRetryRead(t, first, second.Bytes())
 	future := read.session.CaughtUp()
@@ -673,7 +673,7 @@ func TestReadSessionCaughtUpFutureStaysPendingAcrossRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to catch up after retry: %v", err)
 	}
-	want := StreamPosition{SeqNum: 1, Timestamp: 20}
+	want := StreamPosition{SeqNum: 5, Timestamp: 20}
 	if tail != want {
 		t.Fatalf("expected tail %+v, got %+v", want, tail)
 	}
@@ -921,7 +921,7 @@ func TestReadSession_ServerDrainingRespectsProgress(t *testing.T) {
 
 		var secondBody bytes.Buffer
 		secondBody.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{
-			{SeqNum: 0, Body: []byte("after-drain")},
+			{SeqNum: 0, Timestamp: 10, Body: []byte("after-drain")},
 		}, &pb.StreamPosition{SeqNum: 1, Timestamp: 20}))
 
 		calls := 0
@@ -974,7 +974,7 @@ func TestReadSessionResumesBySeqNumAfterResolvingStart(t *testing.T) {
 	))
 	var secondBody bytes.Buffer
 	secondBody.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{
-		{SeqNum: 10, Body: []byte("r10")},
+		{SeqNum: 10, Timestamp: 105, Body: []byte("r10")},
 	}, &pb.StreamPosition{SeqNum: 11, Timestamp: 110}))
 
 	var queries []string
@@ -1321,37 +1321,40 @@ func TestReadSessionCloseDuringReaderShutdownKeepsCleanEnd(t *testing.T) {
 	}
 }
 
-func TestReadSessionRejectsRecordsBelowCursor(t *testing.T) {
-	heartbeat := &pb.StreamPosition{SeqNum: 5, Timestamp: 50}
+func TestReadSessionRejectsInvalidBatches(t *testing.T) {
+	heartbeat := buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 5, Timestamp: 50})
+	records := func(tail *pb.StreamPosition, positions ...uint64) []byte {
+		var recs []*pb.SequencedRecord
+		for i := 0; i < len(positions); i += 2 {
+			recs = append(recs, &pb.SequencedRecord{SeqNum: positions[i], Timestamp: positions[i+1]})
+		}
+		return buildReadBatchFrameWithTail(t, recs, tail)
+	}
+	later := &pb.StreamPosition{SeqNum: 9, Timestamp: 90}
+
 	for _, tc := range []struct {
-		name   string
-		frames [][]byte
+		name    string
+		invalid []byte
 	}{
-		{"below a heartbeat's tail", [][]byte{
-			buildReadBatchFrameWithTail(t, nil, heartbeat),
-			buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 3}}, &pb.StreamPosition{SeqNum: 9, Timestamp: 90}),
-		}},
-		{"repeated across batches", [][]byte{
-			buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 4}}, heartbeat),
-			buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 4}}, &pb.StreamPosition{SeqNum: 9, Timestamp: 90}),
-		}},
-		{"no successor", [][]byte{
-			buildReadBatchFrameWithTail(t, nil, heartbeat),
-			buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: math.MaxUint64}}),
-		}},
+		{"seq_num below the cursor", records(later, 3, 60)},
+		{"seq_num repeated", records(later, 5, 60, 5, 60)},
+		{"no successor", records(nil, math.MaxUint64, 60)},
+		{"empty with no tail", records(nil)},
+		{"tail regresses", records(&pb.StreamPosition{SeqNum: 6, Timestamp: 40})},
+		{"timestamp below the cursor", records(later, 5, 40)},
+		{"timestamp decreases", records(later, 5, 60, 6, 55)},
+		{"tail not past the last record", records(&pb.StreamPosition{SeqNum: 5, Timestamp: 60}, 5, 60)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rt := &staticStatusRoundTripper{status: http.StatusOK, body: bytes.Join(tc.frames, nil)}
+			rt := &staticStatusRoundTripper{status: http.StatusOK, body: append(append([]byte{}, heartbeat...), tc.invalid...)}
 			session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
 			if err != nil {
 				t.Fatalf("open read session: %v", err)
 			}
 			defer session.Close()
 
-			for session.Next() {
-				if seq := session.Record().SeqNum; seq != 4 {
-					t.Fatalf("delivered invalid record seq_num %d", seq)
-				}
+			if session.Next() {
+				t.Fatalf("delivered record seq_num %d from an invalid batch", session.Record().SeqNum)
 			}
 			var s2Err *S2Error
 			if !errors.As(session.Err(), &s2Err) || s2Err.Code != protocolErrorCode {
