@@ -25,6 +25,11 @@ tasks:
     cmds:
       - go test ./...
 
+  test:vectors:
+    desc: "Run the s2-specs conformance vectors (fails until the SDK conforms)"
+    cmds:
+      - go test -tags specvectors -run '^TestSpecVectors' -count=1 ./s2
+
   test:integration:
     desc: "Run integration tests"
     deps: [gen]
