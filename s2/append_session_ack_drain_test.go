@@ -307,16 +307,23 @@ func TestAppendSession_MaxAttemptsKeepsFinalErrorReachable(t *testing.T) {
 			final := tc.errs[len(tc.errs)-1]
 			for i, entry := range entries {
 				result := <-entry.resultCh
-				if result == nil || !errors.Is(result.err, ErrMaxAttemptsExhausted) {
-					t.Fatalf("batch %d: expected max attempts error, got %+v", i, result)
-				}
-				var s2Err *S2Error
-				if !errors.As(result.err, &s2Err) || s2Err != final {
-					t.Fatalf("batch %d: final S2Error not reachable from %v", i, result.err)
+				if result == nil {
+					t.Fatalf("batch %d: no result", i)
 				}
 				var indefinite *AppendIndefiniteFailureError
 				if errors.As(result.err, &indefinite) != tc.wantIndefinite {
 					t.Fatalf("batch %d: indefinite = %v, want %v (%v)", i, !tc.wantIndefinite, tc.wantIndefinite, result.err)
+				}
+				inner := result.err
+				if indefinite != nil {
+					inner = indefinite.FinalAttemptError
+				}
+				if !errors.Is(inner, ErrMaxAttemptsExhausted) {
+					t.Fatalf("batch %d: expected max attempts error, got %v", i, inner)
+				}
+				var s2Err *S2Error
+				if !errors.As(inner, &s2Err) || s2Err != final {
+					t.Fatalf("batch %d: final S2Error not reachable from %v", i, inner)
 				}
 				if HasNoSideEffects(result.err) == tc.wantIndefinite {
 					t.Fatalf("batch %d: HasNoSideEffects = %v, want %v", i, tc.wantIndefinite, !tc.wantIndefinite)

@@ -69,9 +69,11 @@ func TestWithPriorUncertainty(t *testing.T) {
 	if HasNoSideEffects(wrapped) || !HasNoSideEffects(definite) || HasNoSideEffects(indefinite) {
 		t.Fatal("HasNoSideEffects classification wrong")
 	}
+	// A caller that finds the definite final error would retry an append
+	// that may have taken effect (spec E5b).
 	var s2Err *S2Error
-	if !errors.As(wrapped, &s2Err) || s2Err != definite {
-		t.Fatalf("final attempt error not reachable through wrapper: %v", wrapped)
+	if errors.As(wrapped, &s2Err) {
+		t.Fatalf("errors.As found the final attempt error through the wrapper: %v", wrapped)
 	}
 	if got := withPriorUncertainty(wrapped, true); got != wrapped {
 		t.Fatal("wrapper must not be wrapped twice")
