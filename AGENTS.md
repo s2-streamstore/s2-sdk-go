@@ -5,12 +5,18 @@
   - Don't test a lone guard, branch, ordering, or one-line rule; a comment explaining why guards it better.
   - A test must fail when what it guards breaks. Check by breaking the code or running against the base branch, and make it fail fast rather than hang.
   - Prefer one test that pins an invariant over several that restate its steps.
-- Before opening a PR, review your own diff as a reviewer would:
-  - Check it against the rules it touches in `s2-specs/sdk/spec.md`, on every code path that handles the same input, not only the one you edited.
-  - For concurrent code, consider every interleaving and every caller, including repeated and concurrent ones.
+- Work in a fresh git worktree from `origin/main`, and run `git submodule update --init` in it. Don't check out, stash, or reset in a clone you didn't create; it may hold someone's work.
+- Before opening a PR, check your diff as a reviewer would. Do every step, even for a small change:
+  - Find every code path that handles the same input, such as both retry loops, and check each against the rules it touches in `s2-specs/sdk/spec.md`.
   - When changing shared code, check its other callers.
-  - Make sure each test fails without your fix, and that nothing else could make it pass.
+  - For concurrent code, consider every interleaving and every caller, including repeated and concurrent ones. Also consider state that changes while code waits, such as a deadline that moves, a new head batch, or a close.
+  - Revert each behavior change on its own and rerun the tests. Each revert must make a test fail, unless the test rules above say not to test it.
+  - Make sure each new test fails without your fix. Assert exact results, such as the full list of delivered records or each batch's own error, so that nothing else could make it pass.
+  - Run at least `task test`, `golangci-lint run` at the version pinned in `.github/workflows/ci.yml`, and `task specsync:check`. For concurrent code, also run `go test -race -timeout 5m` on the changed packages.
   - Keep doc comments true to the new behavior.
+  - When changing instructions such as this file or a skill, check that they don't conflict with existing ones.
+  - Have a fresh reviewer that hasn't seen your reasoning review the diff, with read access to the repo and the spec. Fix or answer every finding.
+- After opening a PR, wait for CI and the Greptile review, and fix valid findings before calling the PR ready. Release PRs follow the release skill instead.
 - Keep each PR to one behavior change. If the summary needs "and also", split it.
 - Titles use `type(scope): what changes for the caller`:
   - Describe the new behavior, not where the code came from or why you wrote it.
@@ -24,4 +30,4 @@
 - Comments must tell the reader something the code can't:
   - Write a comment for a non-obvious reason, a constraint, or a spec rule ID.
   - Don't restate the code or an assertion. Don't say where the code came from, such as another SDK or a review.
-  - Don't reword existing comments unless the behavior they describe changed.
+  - Don't reword existing comments unless the behavior they describe changed, or they mirror spec text that changed (`task specsync:check`).
