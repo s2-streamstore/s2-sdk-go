@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"sync"
 	"testing"
@@ -1317,5 +1318,49 @@ func TestReadSessionCloseDuringReaderShutdownKeepsCleanEnd(t *testing.T) {
 	}
 	if err := session.Err(); err != nil {
 		t.Fatalf("expected the locked-in clean end, got %v", err)
+	}
+}
+
+func TestReadSessionRejectsRecordsBelowCursor(t *testing.T) {
+	heartbeat := &pb.StreamPosition{SeqNum: 5, Timestamp: 50}
+	for _, tc := range []struct {
+		name   string
+		frames [][]byte
+	}{
+		{"below a heartbeat's tail", [][]byte{
+			buildReadBatchFrameWithTail(t, nil, heartbeat),
+			buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 3}}, &pb.StreamPosition{SeqNum: 9, Timestamp: 90}),
+		}},
+		{"repeated across batches", [][]byte{
+			buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 4}}, heartbeat),
+			buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 4}}, &pb.StreamPosition{SeqNum: 9, Timestamp: 90}),
+		}},
+		{"no successor", [][]byte{
+			buildReadBatchFrameWithTail(t, nil, heartbeat),
+			buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: math.MaxUint64}}),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &staticStatusRoundTripper{status: http.StatusOK, body: bytes.Join(tc.frames, nil)}
+			session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+			if err != nil {
+				t.Fatalf("open read session: %v", err)
+			}
+			defer session.Close()
+
+			for session.Next() {
+				if seq := session.Record().SeqNum; seq != 4 {
+					t.Fatalf("delivered invalid record seq_num %d", seq)
+				}
+			}
+			var s2Err *S2Error
+			if !errors.As(session.Err(), &s2Err) || s2Err.Code != protocolErrorCode {
+				t.Fatalf("expected a PROTOCOL error, got %v", session.Err())
+			}
+			// The rejected batch must not update state (spec R6).
+			if tail := session.LastObservedTail(); tail == nil || *tail != (StreamPosition{SeqNum: 5, Timestamp: 50}) {
+				t.Errorf("expected last observed tail 5/50, got %v", tail)
+			}
+		})
 	}
 }

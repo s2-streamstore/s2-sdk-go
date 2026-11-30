@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -196,14 +197,12 @@ type streamReader struct {
 
 	baseOpts *ReadOptions
 
-	stateMu          sync.RWMutex
-	lastTail         *StreamPosition
-	lastTailAt       time.Time
-	nextSeq          uint64
-	nextTS           uint64
-	hasNextSeq       bool
-	hasLastRecordSeq bool
-	lastRecordSeq    uint64
+	stateMu    sync.RWMutex
+	lastTail   *StreamPosition
+	lastTailAt time.Time
+	nextSeq    uint64
+	nextTS     uint64
+	hasNextSeq bool
 
 	respBody    io.ReadCloser
 	bodyMu      sync.Mutex
@@ -710,6 +709,10 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 		}
 		logInfo(r.logger, "s2 read session batch", "stream", string(r.streamClient.name), "records", len(batch.Records))
 
+		if err := r.checkBatchRecords(batch); err != nil {
+			return err
+		}
+
 		if batch.Tail != nil {
 			logInfo(r.logger, "s2 read session batch tail", "stream", string(r.streamClient.name), "seq_num", batch.Tail.SeqNum)
 			r.stateMu.Lock()
@@ -726,25 +729,12 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 
 		var next *StreamPosition
 		if len(batch.Records) > 0 {
-			r.stateMu.RLock()
-			prevHas := r.hasLastRecordSeq
-			prevSeq := r.lastRecordSeq
-			r.stateMu.RUnlock()
-
 			// Snapshot full-batch accounting before filtering: limits and the
 			// resume position must reflect every record read, including command
 			// records that are filtered out of delivery.
 			recordCount := uint64(len(batch.Records))
 			var meteredBytes uint64
 			for _, record := range batch.Records {
-				if prevHas && record.SeqNum <= prevSeq {
-					return makeProtocolError(
-						fmt.Errorf("read session record seq_num %d is not greater than previous %d", record.SeqNum, prevSeq),
-						"read session record ordering",
-					)
-				}
-				prevHas = true
-				prevSeq = record.SeqNum
 				meteredBytes += MeteredSequencedRecordBytes(record)
 			}
 			last := batch.Records[len(batch.Records)-1]
@@ -790,6 +780,31 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 	}
 }
 
+// checkBatchRecords rejects a batch, before it changes any session state,
+// unless its records strictly increase from the read cursor and the last one
+// has a representable successor (spec R6).
+func (r *streamReader) checkBatchRecords(batch *ReadBatch) error {
+	r.stateMu.RLock()
+	next, known := r.nextSeq, r.hasNextSeq
+	r.stateMu.RUnlock()
+	for _, record := range batch.Records {
+		if known && record.SeqNum < next {
+			return makeProtocolError(
+				fmt.Errorf("read session record seq_num %d is below the expected %d", record.SeqNum, next),
+				"read session record ordering",
+			)
+		}
+		if record.SeqNum == math.MaxUint64 {
+			return makeProtocolError(
+				fmt.Errorf("read session record seq_num %d has no successor", record.SeqNum),
+				"read session record ordering",
+			)
+		}
+		next, known = record.SeqNum+1, true
+	}
+	return nil
+}
+
 func (r *streamReader) advanceState(recordCount, meteredBytes uint64, last SequencedRecord) {
 	r.stateMu.Lock()
 	r.recordsRead += recordCount
@@ -797,8 +812,6 @@ func (r *streamReader) advanceState(recordCount, meteredBytes uint64, last Seque
 	r.nextSeq = last.SeqNum + 1
 	r.hasNextSeq = true
 	r.nextTS = last.Timestamp
-	r.hasLastRecordSeq = true
-	r.lastRecordSeq = last.SeqNum
 	r.lastTailAt = time.Now()
 	r.stateMu.Unlock()
 }
