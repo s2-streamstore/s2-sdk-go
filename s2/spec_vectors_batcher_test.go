@@ -3,9 +3,9 @@
 package s2
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"slices"
 	"testing"
 	"time"
 )
@@ -52,9 +52,12 @@ func TestSpecVectorsBatcher(t *testing.T) {
 			opts.MaxMeteredBytes = *c.Options.MaxBatchBytes
 		}
 		opts.MatchSeqNum = c.Options.MatchSeqNum.optionalUint64(t)
+		// Distinct body bytes let the checks below tell records apart
+		// without changing their metered size.
 		records := make([]AppendRecord, len(c.Records))
 		for i, r := range c.Records {
-			records[i] = AppendRecord{Body: make([]byte, r.BodyLen), Timestamp: r.Timestamp.optionalUint64(t)}
+			body := bytes.Repeat([]byte{byte(i + 1)}, r.BodyLen)
+			records[i] = AppendRecord{Body: body, Timestamp: r.Timestamp.optionalUint64(t)}
 		}
 
 		var batcher *Batcher
@@ -83,16 +86,17 @@ func TestSpecVectorsBatcher(t *testing.T) {
 		if len(got) != len(want.Batches) {
 			t.Fatalf("got %d batches, want %d", len(got), len(want.Batches))
 		}
-		next := 0
 		for i, batch := range got {
 			wantBatch := want.Batches[i]
-			indices := make([]int, len(batch.Records))
-			for j := range indices {
-				indices[j] = next + j
+			if len(batch.Records) != len(wantBatch.Records) {
+				t.Errorf("batch %d: got %d records, want records %v", i, len(batch.Records), wantBatch.Records)
+				continue
 			}
-			next += len(batch.Records)
-			if !slices.Equal(indices, wantBatch.Records) {
-				t.Errorf("batch %d: got records %v, want %v", i, indices, wantBatch.Records)
+			for j, index := range wantBatch.Records {
+				gotRecord, wantRecord := batch.Records[j], records[index]
+				if !bytes.Equal(gotRecord.Body, wantRecord.Body) || fmtUint64(gotRecord.Timestamp) != fmtUint64(wantRecord.Timestamp) || len(gotRecord.Headers) != 0 {
+					t.Errorf("batch %d record %d: does not match input record %d", i, j, index)
+				}
 			}
 			if got, want := fmtUint64(batch.MatchSeqNum), fmtUint64(wantBatch.MatchSeqNum.optionalUint64(t)); got != want {
 				t.Errorf("batch %d: got match_seq_num %s, want %s", i, got, want)
