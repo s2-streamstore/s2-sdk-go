@@ -280,14 +280,18 @@ func TestProducer_FlushPropagatesTerminalAckError(t *testing.T) {
 	second.accept()
 	conditionErr := newSeqNumMismatchError(http.StatusPreconditionFailed, `{"seq_num_mismatch":0}`, 0)
 	first.resolve(nil, conditionErr)
+	if _, err := tickets[0].Ack(ctx); err != conditionErr {
+		t.Fatalf("first record error: %v", err)
+	}
+	// A batch behind a definite rejection gets SessionClosedError (spec A6a),
+	// and its records must get that error, not the first one.
+	second.resolve(nil, ErrSessionClosed)
 
 	if err := waitFlush(t, flushDone); err != conditionErr {
 		t.Fatalf("flush error: %v", err)
 	}
-	for i, ticket := range tickets {
-		if err := readyOutcome(t, ticket).err; err != conditionErr {
-			t.Fatalf("ticket %d error: %v", i, err)
-		}
+	if _, err := tickets[1].Ack(ctx); err != ErrSessionClosed {
+		t.Fatalf("second record error: %v", err)
 	}
 	if err := waitFlush(t, startFlush(producer, ctx)); err != conditionErr {
 		t.Fatalf("repeated flush error: %v", err)
@@ -362,7 +366,7 @@ func TestProducer_FlushSucceedsWhenParentCanceledAfterCoveredAck(t *testing.T) {
 	}
 }
 
-func TestProducer_SynchronousFailureReleasesCoveredTickets(t *testing.T) {
+func TestProducer_KeepsSessionOutcomeAfterLaterFailure(t *testing.T) {
 	ctx := context.Background()
 	terminalErr := errors.New("acceptance failed")
 	batcher := NewBatcher(ctx, &BatchingOptions{
@@ -373,7 +377,7 @@ func TestProducer_SynchronousFailureReleasesCoveredTickets(t *testing.T) {
 	session := newControlledAppendSession()
 	producer := newProducerWithSession(ctx, batcher, session)
 	tickets := []*RecordSubmitTicket{
-		submitRecord(t, producer, "ack pending"),
+		submitRecord(t, producer, "acked"),
 		submitRecord(t, producer, "acceptance fails"),
 	}
 
@@ -383,13 +387,23 @@ func TestProducer_SynchronousFailureReleasesCoveredTickets(t *testing.T) {
 	second := nextAppendCall(t, session)
 	second.reject(terminalErr)
 
+	// The second batch's failure closes the Producer. The session acks the
+	// first batch afterwards, and that ack is its outcome (spec A6d).
+	deadline := time.Now().Add(flushTestTimeout)
+	for producer.ctx.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	first.resolve(appendAck(0, 1), nil)
+
 	if err := waitFlush(t, flushDone); err != terminalErr {
 		t.Fatalf("flush error: %v", err)
 	}
-	for i, ticket := range tickets {
-		if err := readyOutcome(t, ticket).err; err != terminalErr {
-			t.Fatalf("ticket %d error: %v", i, err)
-		}
+	if outcome := readyOutcome(t, tickets[0]); outcome.err != nil || outcome.indexedAck == nil {
+		t.Fatalf("expected the session's ack for the first record, got error %v", outcome.err)
+	}
+	if err := readyOutcome(t, tickets[1]).err; err != terminalErr {
+		t.Fatalf("second record error: %v", err)
 	}
 	if err := producer.Close(); err != terminalErr {
 		t.Fatalf("close error: %v", err)
