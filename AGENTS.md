@@ -11,3 +11,17 @@
   - When changing shared code, check its other callers.
   - Make sure each test fails without your fix, and that nothing else could make it pass.
   - Keep doc comments true to the new behavior.
+- Keep each PR to one behavior change. If the summary needs "and also", split it.
+- Titles use `type(scope): what changes for the caller`:
+  - Describe the new behavior, not where the code came from or why you wrote it.
+  - Leave out references to other SDKs, reviews, or audits. Those go in the description if they matter.
+  - Good: `fix(read): reject invalid read batches`. Bad: `fix(read): validate batches as the Rust SDK does`.
+- Descriptions are read by people skimming:
+  - Start with what changed and what was wrong before, in plain words, in two or three sentences.
+  - Then add only what the reader needs: the spec rule link, a non-obvious decision, how it's tested, and what's left out.
+  - Use short sentences and simple bullets. No tables, no file-by-file tours, and no list of commands you ran.
+  - Under about 200 words. When the scope changes, rewrite it rather than appending to it.
+- Comments must tell the reader something the code can't:
+  - Write a comment for a non-obvious reason, a constraint, or a spec rule ID.
+  - Don't restate the code or an assertion. Don't say where the code came from, such as another SDK or a review.
+  - Don't reword existing comments unless the behavior they describe changed.
