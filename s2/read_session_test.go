@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -643,7 +645,7 @@ func TestReadSessionCaughtUpFutureStaysPendingAcrossRetry(t *testing.T) {
 		{SeqNum: 0, Body: []byte("a")},
 	}, &pb.StreamPosition{SeqNum: 5, Timestamp: 10})
 	var second bytes.Buffer
-	second.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 1, Timestamp: 20}))
+	second.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 5, Timestamp: 20}))
 
 	read := newRetryRead(t, first, second.Bytes())
 	future := read.session.CaughtUp()
@@ -672,7 +674,7 @@ func TestReadSessionCaughtUpFutureStaysPendingAcrossRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to catch up after retry: %v", err)
 	}
-	want := StreamPosition{SeqNum: 1, Timestamp: 20}
+	want := StreamPosition{SeqNum: 5, Timestamp: 20}
 	if tail != want {
 		t.Fatalf("expected tail %+v, got %+v", want, tail)
 	}
@@ -920,7 +922,7 @@ func TestReadSession_ServerDrainingRespectsProgress(t *testing.T) {
 
 		var secondBody bytes.Buffer
 		secondBody.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{
-			{SeqNum: 0, Body: []byte("after-drain")},
+			{SeqNum: 0, Timestamp: 10, Body: []byte("after-drain")},
 		}, &pb.StreamPosition{SeqNum: 1, Timestamp: 20}))
 
 		calls := 0
@@ -973,7 +975,7 @@ func TestReadSessionResumesBySeqNumAfterResolvingStart(t *testing.T) {
 	))
 	var secondBody bytes.Buffer
 	secondBody.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{
-		{SeqNum: 10, Body: []byte("r10")},
+		{SeqNum: 10, Timestamp: 105, Body: []byte("r10")},
 	}, &pb.StreamPosition{SeqNum: 11, Timestamp: 110}))
 
 	var queries []string
@@ -1317,5 +1319,67 @@ func TestReadSessionCloseDuringReaderShutdownKeepsCleanEnd(t *testing.T) {
 	}
 	if err := session.Err(); err != nil {
 		t.Fatalf("expected the locked-in clean end, got %v", err)
+	}
+}
+
+func TestReadSessionRejectsInvalidBatches(t *testing.T) {
+	heartbeat := buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 5, Timestamp: 50})
+	records := func(tail *pb.StreamPosition, positions ...uint64) []byte {
+		var recs []*pb.SequencedRecord
+		for i := 0; i < len(positions); i += 2 {
+			recs = append(recs, &pb.SequencedRecord{SeqNum: positions[i], Timestamp: positions[i+1]})
+		}
+		return buildReadBatchFrameWithTail(t, recs, tail)
+	}
+	later := &pb.StreamPosition{SeqNum: 9, Timestamp: 90}
+
+	for _, tc := range []struct {
+		name      string
+		valid     []byte // defaults to the heartbeat
+		delivered []uint64
+		invalid   []byte
+	}{
+		{name: "seq_num below the cursor", invalid: records(later, 3, 60)},
+		{
+			name:      "seq_num repeated across batches",
+			valid:     records(&pb.StreamPosition{SeqNum: 5, Timestamp: 50}, 4, 40),
+			delivered: []uint64{4},
+			invalid:   records(later, 4, 45),
+		},
+		{name: "seq_num repeated", invalid: records(later, 5, 60, 5, 60)},
+		{name: "no successor", invalid: records(nil, math.MaxUint64, 60)},
+		{name: "empty with no tail", invalid: records(nil)},
+		{name: "tail regresses", invalid: records(&pb.StreamPosition{SeqNum: 6, Timestamp: 40})},
+		{name: "timestamp below the cursor", invalid: records(later, 5, 40)},
+		{name: "timestamp decreases", invalid: records(later, 5, 60, 6, 55)},
+		{name: "tail not past the last record", invalid: records(&pb.StreamPosition{SeqNum: 5, Timestamp: 60}, 5, 60)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			valid := tc.valid
+			if valid == nil {
+				valid = heartbeat
+			}
+			rt := &staticStatusRoundTripper{status: http.StatusOK, body: append(append([]byte{}, valid...), tc.invalid...)}
+			session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+			if err != nil {
+				t.Fatalf("open read session: %v", err)
+			}
+			defer session.Close()
+
+			var delivered []uint64
+			for session.Next() {
+				delivered = append(delivered, session.Record().SeqNum)
+			}
+			if !slices.Equal(delivered, tc.delivered) {
+				t.Fatalf("expected only the valid records %v delivered, got %v", tc.delivered, delivered)
+			}
+			var s2Err *S2Error
+			if !errors.As(session.Err(), &s2Err) || s2Err.Code != protocolErrorCode {
+				t.Fatalf("expected a PROTOCOL error, got %v", session.Err())
+			}
+			if tail := session.LastObservedTail(); tail == nil || *tail != (StreamPosition{SeqNum: 5, Timestamp: 50}) {
+				t.Errorf("expected last observed tail 5/50, got %v", tail)
+			}
+		})
 	}
 }

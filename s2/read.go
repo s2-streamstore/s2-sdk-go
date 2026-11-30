@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -196,14 +197,12 @@ type streamReader struct {
 
 	baseOpts *ReadOptions
 
-	stateMu          sync.RWMutex
-	lastTail         *StreamPosition
-	lastTailAt       time.Time
-	nextSeq          uint64
-	nextTS           uint64
-	hasNextSeq       bool
-	hasLastRecordSeq bool
-	lastRecordSeq    uint64
+	stateMu    sync.RWMutex
+	lastTail   *StreamPosition
+	lastTailAt time.Time
+	nextSeq    uint64
+	nextTS     uint64
+	hasNextSeq bool
 
 	respBody    io.ReadCloser
 	bodyMu      sync.Mutex
@@ -710,15 +709,17 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 		}
 		logInfo(r.logger, "s2 read session batch", "stream", string(r.streamClient.name), "records", len(batch.Records))
 
+		if err := r.checkBatch(batch); err != nil {
+			return err
+		}
+
 		if batch.Tail != nil {
 			logInfo(r.logger, "s2 read session batch tail", "stream", string(r.streamClient.name), "seq_num", batch.Tail.SeqNum)
 			r.stateMu.Lock()
 			if r.lastTailAt.IsZero() {
 				r.lastTailAt = time.Now()
 			}
-			if r.lastTail == nil || batch.Tail.SeqNum >= r.lastTail.SeqNum {
-				r.lastTail = batch.Tail
-			}
+			r.lastTail = batch.Tail
 			r.stateMu.Unlock()
 		}
 
@@ -726,25 +727,12 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 
 		var next *StreamPosition
 		if len(batch.Records) > 0 {
-			r.stateMu.RLock()
-			prevHas := r.hasLastRecordSeq
-			prevSeq := r.lastRecordSeq
-			r.stateMu.RUnlock()
-
 			// Snapshot full-batch accounting before filtering: limits and the
 			// resume position must reflect every record read, including command
 			// records that are filtered out of delivery.
 			recordCount := uint64(len(batch.Records))
 			var meteredBytes uint64
 			for _, record := range batch.Records {
-				if prevHas && record.SeqNum <= prevSeq {
-					return makeProtocolError(
-						fmt.Errorf("read session record seq_num %d is not greater than previous %d", record.SeqNum, prevSeq),
-						"read session record ordering",
-					)
-				}
-				prevHas = true
-				prevSeq = record.SeqNum
 				meteredBytes += MeteredSequencedRecordBytes(record)
 			}
 			last := batch.Records[len(batch.Records)-1]
@@ -790,6 +778,75 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 	}
 }
 
+// checkBatch rejects an invalid batch before it changes any session state
+// (spec R6).
+func (r *streamReader) checkBatch(batch *ReadBatch) error {
+	r.stateMu.RLock()
+	cursor := readCursor{seqNum: r.nextSeq, timestamp: r.nextTS, known: r.hasNextSeq}
+	lastTail := r.lastTail
+	r.stateMu.RUnlock()
+	if err := validateReadBatch(batch, cursor, lastTail); err != nil {
+		return makeProtocolError(err, "read session batch validation")
+	}
+	return nil
+}
+
+// readCursor is the position the next record must be at or past: the last
+// record's seq_num + 1 and its timestamp, or the latest heartbeat's tail.
+type readCursor struct {
+	seqNum    uint64
+	timestamp uint64
+	known     bool
+}
+
+func validateReadBatch(batch *ReadBatch, cursor readCursor, lastTail *StreamPosition) error {
+	tail := batch.Tail
+	if len(batch.Records) == 0 && tail == nil {
+		return errors.New("read batch was empty with no tail")
+	}
+	if tail != nil && lastTail != nil && (tail.SeqNum < lastTail.SeqNum || tail.Timestamp < lastTail.Timestamp) {
+		return fmt.Errorf("read batch tail (%d, %d) regressed below last observed tail (%d, %d)",
+			tail.SeqNum, tail.Timestamp, lastTail.SeqNum, lastTail.Timestamp)
+	}
+
+	if len(batch.Records) == 0 {
+		if cursor.known && tail.SeqNum < cursor.seqNum {
+			return fmt.Errorf("read heartbeat tail seq_num %d is below next_seq_num %d", tail.SeqNum, cursor.seqNum)
+		}
+		if cursor.known && tail.Timestamp < cursor.timestamp {
+			return fmt.Errorf("read heartbeat tail timestamp %d is below cursor timestamp %d", tail.Timestamp, cursor.timestamp)
+		}
+		return nil
+	}
+
+	first := batch.Records[0]
+	if cursor.known && first.SeqNum < cursor.seqNum {
+		return fmt.Errorf("read batch contained seq_num %d below resolved cursor %d", first.SeqNum, cursor.seqNum)
+	}
+	if cursor.known && first.Timestamp < cursor.timestamp {
+		return fmt.Errorf("read batch contained timestamp %d below cursor timestamp %d", first.Timestamp, cursor.timestamp)
+	}
+	for i := 1; i < len(batch.Records); i++ {
+		prev, cur := batch.Records[i-1], batch.Records[i]
+		if cur.SeqNum <= prev.SeqNum {
+			return fmt.Errorf("read batch contained out-of-order or duplicate seq_num %d after %d", cur.SeqNum, prev.SeqNum)
+		}
+		if cur.Timestamp < prev.Timestamp {
+			return fmt.Errorf("read batch contained decreasing timestamp %d after %d", cur.Timestamp, prev.Timestamp)
+		}
+	}
+
+	last := batch.Records[len(batch.Records)-1]
+	if last.SeqNum == math.MaxUint64 {
+		return errors.New("read batch record seq_num MaxUint64 has no representable successor")
+	}
+	if tail != nil && (tail.SeqNum <= last.SeqNum || tail.Timestamp < last.Timestamp) {
+		return fmt.Errorf("read batch tail (%d, %d) is not at or past last record (%d, %d)",
+			tail.SeqNum, tail.Timestamp, last.SeqNum, last.Timestamp)
+	}
+	return nil
+}
+
 func (r *streamReader) advanceState(recordCount, meteredBytes uint64, last SequencedRecord) {
 	r.stateMu.Lock()
 	r.recordsRead += recordCount
@@ -797,8 +854,6 @@ func (r *streamReader) advanceState(recordCount, meteredBytes uint64, last Seque
 	r.nextSeq = last.SeqNum + 1
 	r.hasNextSeq = true
 	r.nextTS = last.Timestamp
-	r.hasLastRecordSeq = true
-	r.lastRecordSeq = last.SeqNum
 	r.lastTailAt = time.Now()
 	r.stateMu.Unlock()
 }
@@ -806,11 +861,9 @@ func (r *streamReader) advanceState(recordCount, meteredBytes uint64, last Seque
 func (r *streamReader) advanceStateFromTail(tail *StreamPosition) StreamPosition {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
-	if !r.hasNextSeq || tail.SeqNum > r.nextSeq {
-		r.nextSeq = tail.SeqNum
-		r.nextTS = tail.Timestamp
-		r.hasNextSeq = true
-	}
+	r.nextSeq = tail.SeqNum
+	r.nextTS = tail.Timestamp
+	r.hasNextSeq = true
 	return StreamPosition{SeqNum: r.nextSeq, Timestamp: r.nextTS}
 }
 
