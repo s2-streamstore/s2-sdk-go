@@ -169,22 +169,15 @@ func (e *S2Error) IsNetworkError() bool {
 // definitively, but an earlier attempt may have taken effect, so the entire
 // append operation is indefinite.
 //
-// FinalAttemptError describes why retries stopped. It is exposed via Unwrap,
-// so errors.As can still reach the underlying *S2Error for diagnostics; use
-// HasNoSideEffects on the outer error to classify the operation as a whole.
+// FinalAttemptError describes why retries stopped. It is deliberately not
+// returned by Unwrap: errors.As would then find that definite error, and the
+// append would look safe to retry (spec E5b).
 type AppendIndefiniteFailureError struct {
 	FinalAttemptError error
 }
 
 func (e *AppendIndefiniteFailureError) Error() string {
 	return fmt.Sprintf("append may have taken effect in an earlier attempt; final attempt failed: %v", e.FinalAttemptError)
-}
-
-func (e *AppendIndefiniteFailureError) Unwrap() error {
-	if e == nil {
-		return nil
-	}
-	return e.FinalAttemptError
 }
 
 // HasNoSideEffects reports whether err guarantees that no append took effect

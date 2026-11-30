@@ -744,8 +744,9 @@ func TestAppendSession_AbortReportsSentBatchAsIndefinite(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected ack error after abort")
 	}
-	if !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected error to match ErrSessionClosed, got %v", err)
+	var sentIndefinite *AppendIndefiniteFailureError
+	if !errors.As(err, &sentIndefinite) || !errors.Is(sentIndefinite.FinalAttemptError, ErrSessionClosed) {
+		t.Fatalf("expected an indefinite error around ErrSessionClosed, got %v", err)
 	}
 	if HasNoSideEffects(err) {
 		t.Fatalf("sent batch reported as side-effect free after abort: %v", err)
