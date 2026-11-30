@@ -560,7 +560,7 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 	}
 	timeoutErr := &S2Error{
 		Message: fmt.Sprintf("read session request timed out after %v", requestTimeout),
-		Code:    "REQUEST_TIMEOUT",
+		Code:    requestTimeoutCode,
 		Status:  408,
 		Origin:  errorOriginSDK,
 	}

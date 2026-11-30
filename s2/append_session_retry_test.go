@@ -917,7 +917,7 @@ func TestAppendSession_IgnoresTimeoutAfterTransportFailure(t *testing.T) {
 				Status: 429, Code: "rate_limited", Origin: "server",
 			})
 			session.handleSessionError(nil, &S2Error{
-				Status: 408, Code: "REQUEST_TIMEOUT", Origin: "sdk",
+				Status: 408, Code: requestTimeoutCode, Origin: "sdk",
 			})
 
 			if session.currentAttempt != 1 {
@@ -1310,7 +1310,7 @@ func TestAppendSessionUploadStallTimesOut(t *testing.T) {
 	}
 	_ = session.Close()
 	var s2Err *S2Error
-	if !errors.As(err, &s2Err) || s2Err.Code != "REQUEST_TIMEOUT" {
+	if !errors.As(err, &s2Err) || s2Err.Code != requestTimeoutCode {
 		t.Fatalf("expected a REQUEST_TIMEOUT error, got %v", err)
 	}
 }
@@ -1384,7 +1384,7 @@ func TestAppendSessionUploadStallTimesOutAfterEarlierAck(t *testing.T) {
 	}
 	_ = session.Close()
 	var s2Err *S2Error
-	if !errors.As(err, &s2Err) || s2Err.Code != "REQUEST_TIMEOUT" {
+	if !errors.As(err, &s2Err) || s2Err.Code != requestTimeoutCode {
 		t.Fatalf("expected a REQUEST_TIMEOUT error, got %v", err)
 	}
 }

@@ -1095,10 +1095,10 @@ func (r *AppendSession) scheduleRetry() {
 	r.wakeupPump()
 }
 
-// watchTimeouts checks timeouts from another goroutine until stop is called.
-// A write blocks while the server reads nothing, and the pump cannot check
-// timeouts until it returns (spec T7c).
-func (r *AppendSession) watchTimeouts() (stop func()) {
+// watchTimeouts checks timeouts from another goroutine until the returned
+// function is called. A write blocks while the server reads nothing, and the
+// pump cannot check timeouts until it returns (spec T7b, T7c).
+func (r *AppendSession) watchTimeouts() func() {
 	requestTimeout := r.streamClient.basinClient.requestTimeout
 	if requestTimeout <= 0 {
 		return func() {}
@@ -1188,7 +1188,7 @@ func (r *AppendSession) checkTimeouts() {
 
 	r.handleClaimedSessionError(session, &S2Error{
 		Message: fmt.Sprintf("append request timed out after %v (attempt %d)", elapsed, attempt),
-		Code:    "REQUEST_TIMEOUT",
+		Code:    requestTimeoutCode,
 		Status:  408,
 		Origin:  "sdk",
 	})
