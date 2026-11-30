@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -1333,28 +1334,44 @@ func TestReadSessionRejectsInvalidBatches(t *testing.T) {
 	later := &pb.StreamPosition{SeqNum: 9, Timestamp: 90}
 
 	for _, tc := range []struct {
-		name    string
-		invalid []byte
+		name      string
+		valid     []byte // defaults to the heartbeat
+		delivered []uint64
+		invalid   []byte
 	}{
-		{"seq_num below the cursor", records(later, 3, 60)},
-		{"seq_num repeated", records(later, 5, 60, 5, 60)},
-		{"no successor", records(nil, math.MaxUint64, 60)},
-		{"empty with no tail", records(nil)},
-		{"tail regresses", records(&pb.StreamPosition{SeqNum: 6, Timestamp: 40})},
-		{"timestamp below the cursor", records(later, 5, 40)},
-		{"timestamp decreases", records(later, 5, 60, 6, 55)},
-		{"tail not past the last record", records(&pb.StreamPosition{SeqNum: 5, Timestamp: 60}, 5, 60)},
+		{name: "seq_num below the cursor", invalid: records(later, 3, 60)},
+		{
+			name:      "seq_num repeated across batches",
+			valid:     records(&pb.StreamPosition{SeqNum: 5, Timestamp: 50}, 4, 40),
+			delivered: []uint64{4},
+			invalid:   records(later, 4, 45),
+		},
+		{name: "seq_num repeated", invalid: records(later, 5, 60, 5, 60)},
+		{name: "no successor", invalid: records(nil, math.MaxUint64, 60)},
+		{name: "empty with no tail", invalid: records(nil)},
+		{name: "tail regresses", invalid: records(&pb.StreamPosition{SeqNum: 6, Timestamp: 40})},
+		{name: "timestamp below the cursor", invalid: records(later, 5, 40)},
+		{name: "timestamp decreases", invalid: records(later, 5, 60, 6, 55)},
+		{name: "tail not past the last record", invalid: records(&pb.StreamPosition{SeqNum: 5, Timestamp: 60}, 5, 60)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rt := &staticStatusRoundTripper{status: http.StatusOK, body: append(append([]byte{}, heartbeat...), tc.invalid...)}
+			valid := tc.valid
+			if valid == nil {
+				valid = heartbeat
+			}
+			rt := &staticStatusRoundTripper{status: http.StatusOK, body: append(append([]byte{}, valid...), tc.invalid...)}
 			session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
 			if err != nil {
 				t.Fatalf("open read session: %v", err)
 			}
 			defer session.Close()
 
-			if session.Next() {
-				t.Fatalf("delivered record seq_num %d from an invalid batch", session.Record().SeqNum)
+			var delivered []uint64
+			for session.Next() {
+				delivered = append(delivered, session.Record().SeqNum)
+			}
+			if !slices.Equal(delivered, tc.delivered) {
+				t.Fatalf("expected only the valid records %v delivered, got %v", tc.delivered, delivered)
 			}
 			var s2Err *S2Error
 			if !errors.As(session.Err(), &s2Err) || s2Err.Code != protocolErrorCode {
