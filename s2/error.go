@@ -91,6 +91,7 @@ func isRetryableStatus(status int) bool {
 const (
 	validationErrorCode = "VALIDATION"
 	protocolErrorCode   = "PROTOCOL"
+	requestTimeoutCode  = "REQUEST_TIMEOUT"
 	errorOriginSDK      = "sdk"
 )
 

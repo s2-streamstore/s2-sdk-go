@@ -300,19 +300,24 @@ func (r *AppendSession) nextPumpDeadline() time.Time {
 	deadline := r.retryAt
 	r.stateMu.RUnlock()
 
-	r.inflightMu.RLock()
-	if len(r.inflightQueue) > 0 {
-		head := r.inflightQueue[0]
-		if head.requestTimeout > 0 && !head.attemptStart.IsZero() {
-			timeoutAt := head.attemptStart.Add(head.requestTimeout)
-			if deadline.IsZero() || timeoutAt.Before(deadline) {
-				deadline = timeoutAt
-			}
-		}
+	if timeoutAt := r.headTimeoutDeadline(); !timeoutAt.IsZero() && (deadline.IsZero() || timeoutAt.Before(deadline)) {
+		deadline = timeoutAt
 	}
-	r.inflightMu.RUnlock()
-
 	return deadline
+}
+
+// headTimeoutDeadline is when the oldest unacked batch times out, or zero.
+func (r *AppendSession) headTimeoutDeadline() time.Time {
+	r.inflightMu.RLock()
+	defer r.inflightMu.RUnlock()
+	if len(r.inflightQueue) == 0 {
+		return time.Time{}
+	}
+	head := r.inflightQueue[0]
+	if head.requestTimeout <= 0 || head.attemptStart.IsZero() {
+		return time.Time{}
+	}
+	return head.attemptStart.Add(head.requestTimeout)
 }
 
 func resetAppendPumpTimer(timer *time.Timer, deadline time.Time) <-chan time.Time {
@@ -551,7 +556,10 @@ func (r *AppendSession) submitInflightBatches() {
 		}
 		r.inflightMu.Unlock()
 
-		if err := session.writeFrame(writer, frame); err != nil {
+		stopWatch := r.watchTimeouts()
+		err = session.writeFrame(writer, frame)
+		stopWatch()
+		if err != nil {
 			r.handleSessionError(session, err)
 			return
 		}
@@ -1087,6 +1095,42 @@ func (r *AppendSession) scheduleRetry() {
 	r.wakeupPump()
 }
 
+// watchTimeouts checks timeouts from another goroutine until the returned
+// function is called. A write blocks while the server reads nothing, and the
+// pump cannot check timeouts until it returns (spec T7b, T7c).
+func (r *AppendSession) watchTimeouts() func() {
+	requestTimeout := r.streamClient.basinClient.requestTimeout
+	if requestTimeout <= 0 {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		timer := time.NewTimer(time.Hour)
+		defer timer.Stop()
+		var checked time.Time
+		for {
+			// An ack can move the deadline while the write blocks. A deadline
+			// set after now ends no sooner than now + requestTimeout, so
+			// checking again by then never misses one.
+			wait := requestTimeout
+			deadline := r.headTimeoutDeadline()
+			if !deadline.IsZero() && !deadline.Equal(checked) {
+				wait = min(wait, time.Until(deadline))
+			}
+			stopAppendPumpTimer(timer)
+			timer.Reset(wait)
+			select {
+			case <-done:
+				return
+			case <-timer.C:
+				checked = deadline
+				r.checkTimeouts()
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
 func (r *AppendSession) checkTimeouts() {
 	select {
 	case <-r.pumpCtx.Done():
@@ -1129,7 +1173,9 @@ func (r *AppendSession) checkTimeouts() {
 	if session == nil {
 		return
 	}
-	r.closeSessionIfUnused(session)
+	// The attempt is over even while batches still reference it. Closing it
+	// also unblocks a write stalled on it.
+	session.Close()
 
 	elapsed := now.Sub(attemptStart)
 	r.stateMu.RLock()
@@ -1142,7 +1188,7 @@ func (r *AppendSession) checkTimeouts() {
 
 	r.handleClaimedSessionError(session, &S2Error{
 		Message: fmt.Sprintf("append request timed out after %v (attempt %d)", elapsed, attempt),
-		Code:    "REQUEST_TIMEOUT",
+		Code:    requestTimeoutCode,
 		Status:  408,
 		Origin:  "sdk",
 	})
