@@ -743,8 +743,7 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 				batch.filterCommandRecords()
 			}
 		} else if batch.Tail != nil {
-			// A heartbeat moves the cursor to its tail and resolves a relative or
-			// timestamp start (spec R7a, R11b).
+			// An empty batch with a tail resolves a relative or timestamp start (spec R7a, R11b).
 			pos := r.advanceStateFromTail(batch.Tail)
 			next = &pos
 		}
@@ -780,7 +779,7 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 }
 
 // checkBatch rejects an invalid batch before it changes any session state
-// (spec R6). It mirrors validate_read_batch in the Rust SDK.
+// (spec R6).
 func (r *streamReader) checkBatch(batch *ReadBatch) error {
 	r.stateMu.RLock()
 	cursor := readCursor{seqNum: r.nextSeq, timestamp: r.nextTS, known: r.hasNextSeq}

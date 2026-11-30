@@ -1377,7 +1377,6 @@ func TestReadSessionRejectsInvalidBatches(t *testing.T) {
 			if !errors.As(session.Err(), &s2Err) || s2Err.Code != protocolErrorCode {
 				t.Fatalf("expected a PROTOCOL error, got %v", session.Err())
 			}
-			// The rejected batch must not update state (spec R6).
 			if tail := session.LastObservedTail(); tail == nil || *tail != (StreamPosition{SeqNum: 5, Timestamp: 50}) {
 				t.Errorf("expected last observed tail 5/50, got %v", tail)
 			}
