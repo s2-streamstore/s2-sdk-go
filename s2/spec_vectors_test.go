@@ -27,6 +27,7 @@ const vectorsDir = "../s2-specs/sdk/vectors"
 const (
 	outcomeValid      = "valid"
 	outcomeValidation = "ValidationError"
+	unsetLabel        = "unset"
 )
 
 type vectorCase struct {
@@ -63,13 +64,24 @@ func runVectors[T interface{ label() string }](t *testing.T, file string, run fu
 }
 
 func isValidationError(err error) bool {
-	var s2Err *S2Error
-	return errors.As(err, &s2Err) && s2Err.Origin == errorOriginSDK && s2Err.Code == validationErrorCode
+	return isSDKError(err, validationErrorCode)
 }
 
-// requestRecorder answers every request with a 400 and keeps it for
-// inspection, so a call that passes validation shows up as a sent request.
+func isProtocolError(err error) bool {
+	return isSDKError(err, protocolErrorCode)
+}
+
+func isSDKError(err error, code string) bool {
+	var s2Err *S2Error
+	return errors.As(err, &s2Err) && s2Err.Origin == errorOriginSDK && s2Err.Code == code
+}
+
+// requestRecorder keeps every request for inspection and answers it with
+// respond, or with a 400 when respond is nil, so a call that passes validation
+// shows up as a sent request.
 type requestRecorder struct {
+	respond func() *http.Response
+
 	mu   sync.Mutex
 	reqs []*http.Request
 }
@@ -81,12 +93,16 @@ func (r *requestRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.mu.Lock()
 	r.reqs = append(r.reqs, req)
 	r.mu.Unlock()
-	return &http.Response{
+	resp := &http.Response{
 		StatusCode: http.StatusBadRequest,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(`{"code":"invalid","message":"vector runner"}`)),
-		Request:    req,
-	}, nil
+	}
+	if r.respond != nil {
+		resp = r.respond()
+	}
+	resp.Request = req
+	return resp, nil
 }
 
 func (r *requestRecorder) take() []*http.Request {
@@ -157,6 +173,24 @@ func expectOutcome(t *testing.T, call, got, want string) {
 	if got != want {
 		t.Errorf("%s: got %s, want %s", call, got, want)
 	}
+}
+
+// expectString reads an expected outcome, taking the if_representable branch
+// when there is one: callers use it only where a uint64 represents every
+// value the case derives.
+func expectString(t *testing.T, expect json.RawMessage) string {
+	t.Helper()
+	var s string
+	if json.Unmarshal(expect, &s) == nil {
+		return s
+	}
+	var branches struct {
+		IfRepresentable string `json:"if_representable"`
+	}
+	if err := json.Unmarshal(expect, &branches); err != nil || branches.IfRepresentable == "" {
+		t.Fatalf("unexpected expect: %s", expect)
+	}
+	return branches.IfRepresentable
 }
 
 func mustHex(t *testing.T, s string) []byte {
