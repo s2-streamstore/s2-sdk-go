@@ -591,13 +591,20 @@ func (h *appendHarness) finish(abort context.CancelFunc) {
 	case <-time.After(vectorWaitTimeout):
 		h.t.Errorf("end: close did not finish after abort")
 	}
+	// Closing the server ends every request, so once each body reader has
+	// stopped, every batch the session sent has been counted.
+	h.server.close()
 	for _, a := range h.attempts {
+		select {
+		case <-a.bodyDone:
+		case <-time.After(vectorWaitTimeout):
+			h.t.Errorf("end: a request body was never closed")
+		}
 		h.checkUnexpectedSends("end", a)
 	}
 	if n := h.server.unclaimed(); n > 0 {
 		h.t.Errorf("end: opened %d unexpected request(s)", n)
 	}
-	h.server.close()
 }
 
 // checkUnexpectedSends reports batches a request carried beyond the case's
@@ -899,10 +906,16 @@ func (s *appendServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if proto.Unmarshal(payload, input) != nil {
 				return
 			}
+			// Deliver a batch whenever there is room, even once the request
+			// has ended, so the final check counts it.
 			select {
 			case a.sends <- input:
-			case <-ctx.Done():
-				return
+			default:
+				select {
+				case a.sends <- input:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 	}()
