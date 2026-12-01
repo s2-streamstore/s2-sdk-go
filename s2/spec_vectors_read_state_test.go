@@ -91,11 +91,10 @@ func TestSpecVectorsReadState(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadSession: %v", err)
 		}
-		defer session.Close()
 
 		h := &readStateHarness{t: t, session: session, server: server}
 		// Also runs when a step stops the case early.
-		defer h.checkRequests("end")
+		defer h.finish()
 		for i, step := range c.Steps {
 			label := fmt.Sprintf("step %d %s", i, step.Op)
 			h.run(label, step, abort)
@@ -171,6 +170,24 @@ type readStateHarness struct {
 	pending chan pullResult
 	// reported is how many unexpected requests have been reported so far.
 	reported int
+}
+
+// finish closes the session and waits for its reader goroutine to stop, so
+// the final request check also counts requests the reader opened late.
+func (h *readStateHarness) finish() {
+	_ = h.session.Close()
+	stopped := make(chan struct{})
+	go func() {
+		for range h.session.reader.recordsCh {
+		}
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(vectorWaitTimeout):
+		h.t.Errorf("end: reader did not stop after Close")
+	}
+	h.checkRequests("end")
 }
 
 // checkRequests reports any request the case doesn't allow that opened since
