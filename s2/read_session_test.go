@@ -1245,12 +1245,12 @@ func TestReadSessionHeartbeatTimeout(t *testing.T) {
 // spec: r1 R10d
 func TestReadSessionWaitContinuesOnlyWhenCaughtUp(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		tail     uint64
-		requests int
+		name  string
+		tail  uint64
+		waits []string
 	}{
-		{"caught up", 1, 3},
-		{"behind", 5, 2},
+		{"caught up", 1, []string{"10", "7", "10"}},
+		{"behind", 5, []string{"10", "7"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var session *ReadSession
@@ -1291,8 +1291,8 @@ func TestReadSessionWaitContinuesOnlyWhenCaughtUp(t *testing.T) {
 			if err := session.Err(); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if len(waits) != tc.requests || waits[1] != "7" {
-				t.Fatalf("expected %d requests with the second sending wait=7, got waits %v", tc.requests, waits)
+			if !slices.Equal(waits, tc.waits) {
+				t.Fatalf("waits sent: got %v, want %v", waits, tc.waits)
 			}
 		})
 	}

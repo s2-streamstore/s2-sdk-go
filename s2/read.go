@@ -249,7 +249,8 @@ func (r *streamReader) checkBatch(batch *ReadBatch) error {
 }
 
 // readCursor is the position the next record must be at or past: the last
-// record's seq_num + 1 and its timestamp, or the latest heartbeat's tail.
+// record's seq_num + 1 and its timestamp, the latest heartbeat's tail, or an
+// unclamped seq_num start with timestamp 0.
 type readCursor struct {
 	seqNum    uint64
 	timestamp uint64
