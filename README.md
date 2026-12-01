@@ -63,7 +63,10 @@ The Go SDK provides ergonomic wrappers and utilities to interact with the
    )
 
    func main() {
-       client := s2.New(os.Getenv("S2_ACCESS_TOKEN"), nil)
+       client, err := s2.New(os.Getenv("S2_ACCESS_TOKEN"), nil)
+       if err != nil {
+           log.Fatal(err)
+       }
 
        basins := client.Basins.Iter(context.Background(), nil)
        for basins.Next() {

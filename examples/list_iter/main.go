@@ -9,7 +9,10 @@ import (
 )
 
 func main() {
-	client := s2.NewFromEnvironment(nil)
+	client, err := s2.FromEnv(nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 	limit := 3
 

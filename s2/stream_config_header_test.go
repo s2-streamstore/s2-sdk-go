@@ -220,8 +220,8 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 			stream := newTestStreamClientWithTransport(rt)
 			stream.basinClient.retryConfig = &RetryConfig{
 				MaxAttempts:       2,
-				MinBaseDelay:      time.Millisecond,
-				MaxBaseDelay:      time.Millisecond,
+				MinBaseDelay:      Ptr(time.Millisecond),
+				MaxBaseDelay:      Ptr(time.Millisecond),
 				AppendRetryPolicy: AppendRetryPolicyAll,
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)

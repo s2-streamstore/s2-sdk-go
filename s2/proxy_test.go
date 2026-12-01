@@ -61,13 +61,13 @@ func streamingGet(t *testing.T, client *Client, target string) error {
 func TestStreamingClientUsesUserTLSConfig(t *testing.T) {
 	server := newHTTP2TLSServer(t)
 
-	client := New("token", &ClientOptions{HTTPClient: &http.Client{Transport: trustingTransport(server)}})
+	client := newTestClient(t, &ClientOptions{HTTPClient: &http.Client{Transport: trustingTransport(server)}})
 	if err := streamingGet(t, client, server.URL); err != nil {
 		t.Fatalf("streaming request with user TLS config failed: %v", err)
 	}
 
 	// Without the user's roots the test certificate is not trusted.
-	if err := streamingGet(t, New("token", nil), server.URL); err == nil {
+	if err := streamingGet(t, newTestClient(t, nil), server.URL); err == nil {
 		t.Fatal("expected certificate verification to fail with default TLS config")
 	}
 }
@@ -124,7 +124,7 @@ func TestStreamingClientUsesUserProxy(t *testing.T) {
 		return nil
 	}
 
-	client := New("token", &ClientOptions{HTTPClient: &http.Client{Transport: transport}})
+	client := newTestClient(t, &ClientOptions{HTTPClient: &http.Client{Transport: transport}})
 	if err := streamingGet(t, client, server.URL); err != nil {
 		t.Fatalf("streaming request through proxy failed: %v", err)
 	}
@@ -160,14 +160,13 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	newStream := func(policy AppendRetryPolicy) *StreamClient {
-		client := New("token", &ClientOptions{
-			BaseURL:          origin.URL,
-			MakeBasinBaseURL: func(string) string { return origin.URL },
-			HTTPClient:       &http.Client{Transport: trustingTransport(origin, target)},
+		client := newTestClient(t, &ClientOptions{
+			Endpoints:  &Endpoints{Account: origin.URL, Basin: origin.URL},
+			HTTPClient: &http.Client{Transport: trustingTransport(origin, target)},
 			RetryConfig: &RetryConfig{
 				MaxAttempts:       3,
-				MinBaseDelay:      time.Millisecond,
-				MaxBaseDelay:      time.Millisecond,
+				MinBaseDelay:      Ptr(time.Millisecond),
+				MaxBaseDelay:      Ptr(time.Millisecond),
 				AppendRetryPolicy: policy,
 			},
 		})

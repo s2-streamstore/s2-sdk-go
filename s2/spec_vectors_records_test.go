@@ -42,7 +42,7 @@ type recordVector struct {
 func TestSpecVectorsRecords(t *testing.T) {
 	runVectors(t, "records.json", func(t *testing.T, c recordVector) {
 		appendOutcome := func(input *AppendInput) string {
-			client, rec := newRecordingClient()
+			client, rec := newRecordingClient(t)
 			_, err := client.Basin("my-basin").Stream("s").Append(context.Background(), input)
 			return sendOutcome(err, rec)
 		}

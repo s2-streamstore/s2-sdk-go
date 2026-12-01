@@ -162,15 +162,15 @@ func (r *requestRecorder) clientOptions() *ClientOptions {
 	}
 }
 
-func newRecordingClient() (*Client, *requestRecorder) {
+func newRecordingClient(t testing.TB) (*Client, *requestRecorder) {
 	rec := &requestRecorder{}
-	client := New("token", rec.clientOptions())
+	client := newTestClient(t, rec.clientOptions())
 	client.streamingClient = &http.Client{Transport: rec}
 	return client, rec
 }
 
 // catchPanic turns a panic from f into an error that never counts as a
-// ValidationError, since C1 requires construction to return one.
+// ValidationError, since C2 requires construction to return one.
 func catchPanic(f func()) (err error) {
 	defer func() {
 		if r := recover(); r != nil {

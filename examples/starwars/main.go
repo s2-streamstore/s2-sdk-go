@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"time"
@@ -29,7 +30,10 @@ func main() {
 }
 
 func run(ctx context.Context, basinName, streamName string) error {
-	client := s2.NewFromEnvironment(nil)
+	client, err := s2.FromEnv(nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin(basinName).Stream(s2.StreamName(streamName))
 
 	readSession, err := stream.ReadSession(ctx, &s2.ReadOptions{TailOffset: s2.Int64(0)})

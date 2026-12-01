@@ -26,7 +26,7 @@ func newFrameServedStreamClient(rt http.RoundTripper) *StreamClient {
 	basinClient := &BasinClient{
 		baseURL:     "http://example.com/v1",
 		accessToken: "token",
-		retryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+		retryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
 	}
 	basinClient.client = &Client{
 		streamingClient: &http.Client{Transport: rt},

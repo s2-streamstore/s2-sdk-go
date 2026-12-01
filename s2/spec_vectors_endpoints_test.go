@@ -29,33 +29,25 @@ func TestSpecVectorsEndpoints(t *testing.T) {
 			t.Setenv(key, "")
 			os.Unsetenv(key)
 		}
-		// The environment is the only place the SDK parses endpoint strings.
-		env := c.Env
-		if c.Endpoints != nil {
-			env = map[string]string{envAccessToken: "token"}
-			if v, ok := c.Endpoints["account"]; ok {
-				env[envAccountEndpoint] = v
-			}
-			if v, ok := c.Endpoints["basin"]; ok {
-				env[envBasinEndpoint] = v
-			}
-		}
-		for key, value := range env {
+		for key, value := range c.Env {
 			t.Setenv(key, value)
 		}
 
 		rec := &requestRecorder{}
+		opts := rec.clientOptions()
+		if c.Endpoints != nil {
+			opts.Endpoints = &Endpoints{Account: c.Endpoints["account"], Basin: c.Endpoints["basin"]}
+		}
 		var client *Client
-		err := catchPanic(func() {
-			switch {
-			case env != nil:
-				client = NewFromEnvironment(rec.clientOptions())
-			case c.AccessToken != nil:
-				client = New(*c.AccessToken, rec.clientOptions())
-			default:
-				client = New("token", rec.clientOptions())
-			}
-		})
+		var err error
+		switch {
+		case c.Env != nil:
+			client, err = FromEnv(opts)
+		case c.AccessToken != nil:
+			client, err = New(*c.AccessToken, opts)
+		default:
+			client, err = New("token", opts)
+		}
 		if c.Expect.Error != "" {
 			expectOutcome(t, "construction", openOutcome(err), c.Expect.Error)
 			return

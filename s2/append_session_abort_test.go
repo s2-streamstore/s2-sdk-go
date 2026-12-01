@@ -11,7 +11,7 @@ import (
 // A batch sent only on an attempt that failed definitely was not appended,
 // so an abort during the backoff closes the session on it (spec A6a).
 func TestAppendSession_AbortAfterDefiniteFailureClosesOnSentBatch(t *testing.T) {
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: 10 * time.Second, MaxBaseDelay: 10 * time.Second})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(10 * time.Second), MaxBaseDelay: Ptr(10 * time.Second)})
 	requests := 0
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		requests++
@@ -92,7 +92,7 @@ func TestAppendSession_AbortIsNotReportedAsTransportError(t *testing.T) {
 func TestAppendSession_TLSErrorAfterWriteMarksUncertainty(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)})
 	requests := 0
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		requests++

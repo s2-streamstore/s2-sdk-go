@@ -51,10 +51,9 @@ func TestAccountMetricsEstimatedBillableUsage(t *testing.T) {
 				]}`, wantInterval, wantInterval)
 				return jsonResponse(http.StatusOK, "", body), nil
 			})
-			client := New("token", &ClientOptions{
-				BaseURL:          "http://account.test",
-				MakeBasinBaseURL: testBasinBaseURL,
-				HTTPClient:       &http.Client{Transport: rt},
+			client := newTestClient(t, &ClientOptions{
+				Endpoints:  testEndpoints,
+				HTTPClient: &http.Client{Transport: rt},
 			})
 			response, err := client.Metrics.Account(context.Background(), &AccountMetricsArgs{
 				Set:      AccountMetricSetEstimatedBillableUsage,
@@ -113,11 +112,10 @@ func TestMetricsDecompressesResponsesPastFrameLimit(t *testing.T) {
 				resp.Body = io.NopCloser(bytes.NewReader(compressed))
 				return resp, nil
 			})
-			client := New("token", &ClientOptions{
-				BaseURL:          "http://account.test",
-				MakeBasinBaseURL: testBasinBaseURL,
-				HTTPClient:       &http.Client{Transport: rt},
-				Compression:      compression,
+			client := newTestClient(t, &ClientOptions{
+				Endpoints:   testEndpoints,
+				HTTPClient:  &http.Client{Transport: rt},
+				Compression: compression,
 			})
 			response, err := client.Metrics.Account(context.Background(), &AccountMetricsArgs{Set: AccountMetricSetAccountOps})
 			if err != nil {

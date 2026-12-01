@@ -24,7 +24,10 @@ func main() {
 		log.Fatal("S2_BASIN is required")
 	}
 
-	client := s2.New(accessToken, nil)
+	client, err := s2.New(accessToken, nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	basin := client.Basin(basinName)
 
 	// Create a temporary stream for examples
@@ -177,7 +180,7 @@ func main() {
 	// ANCHOR_END: read-session-until
 
 	// ANCHOR: read-session-wait
-    // Read all available records, and once reaching the current tail, wait an additional 30 seconds for new ones
+	// Read all available records, and once reaching the current tail, wait an additional 30 seconds for new ones
 	waitSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
 		SeqNum: s2.Uint64(0),
 		Wait:   s2.Int32(30),

@@ -25,7 +25,10 @@ Generate an authentication token by logging onto the web console at s2.dev.
 
 	func main() {
 		ctx := context.Background()
-		client := s2.New("your-access-token", nil)
+		client, err := s2.New("your-access-token", nil)
+		if err != nil {
+			log.Fatal(err)
+		}
 
 		stream := client.Basin("my-basin").Stream("my-stream")
 
@@ -67,9 +70,21 @@ The SDK has three levels of clients:
 
 The clients can be accessed like so:
 
-	client := s2.New("token", nil)           // account level
+	client, err := s2.New("token", nil)      // account level
 	basin := client.Basin("my-basin")        // basin level
 	stream := basin.Stream("my-stream")      // stream level
+
+[New] fails with a [ValidationError] for an invalid token or option. [FromEnv]
+reads the token and endpoints from S2_ACCESS_TOKEN, S2_ACCOUNT_ENDPOINT and
+S2_BASIN_ENDPOINT. To connect somewhere other than S2 Cloud, such as s2-lite,
+set [ClientOptions.Endpoints]:
+
+	client, err := s2.New("token", &s2.ClientOptions{
+		Endpoints: &s2.Endpoints{
+			Account: "http://localhost:8080",
+			Basin:   "http://localhost:8080",
+		},
+	})
 
 # Reading Records
 

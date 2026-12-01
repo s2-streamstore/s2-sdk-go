@@ -67,11 +67,14 @@ func TestPrefixedDiscoveryPagesAcrossCalls(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	basin := s2.New("token", &s2.ClientOptions{
-		BaseURL:          srv.URL,
-		MakeBasinBaseURL: func(string) string { return srv.URL },
-		RetryConfig:      &s2.RetryConfig{MaxAttempts: 1},
-	}).Basin("my-basin")
+	client, err := s2.New("token", &s2.ClientOptions{
+		Endpoints:   &s2.Endpoints{Account: srv.URL, Basin: srv.URL},
+		RetryConfig: &s2.RetryConfig{MaxAttempts: 1},
+	})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	basin := client.Basin("my-basin")
 
 	ctx := context.Background()
 	d := newStreamDiscovery(PrefixedInputStreams{Prefix: prefix})

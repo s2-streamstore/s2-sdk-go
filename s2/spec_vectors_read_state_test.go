@@ -76,9 +76,9 @@ type readStateVector struct {
 func TestSpecVectorsReadState(t *testing.T) {
 	runVectors(t, "read_state.json", func(t *testing.T, c readStateVector) {
 		server := newReadStateServer(c.expectedRequests())
-		client := New("token", &ClientOptions{
+		client := newTestClient(t, &ClientOptions{
 			HTTPClient:  &http.Client{Transport: server},
-			RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+			RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
 		})
 		client.streamingClient = &http.Client{Transport: server}
 

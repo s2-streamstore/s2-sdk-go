@@ -29,7 +29,7 @@ func TestSpecVectorsDates(t *testing.T) {
 			if err := json.Unmarshal(c.Expect, &want); err != nil {
 				t.Fatalf("unexpected expect: %s", c.Expect)
 			}
-			client, rec := newRecordingClient()
+			client, rec := newRecordingClient(t)
 			_, err := client.AccessTokens.Issue(context.Background(), IssueAccessTokenArgs{ID: "token", ExpiresAt: &date})
 			expectOutcome(t, "AccessTokens.Issue", sendOutcome(err, rec), want)
 

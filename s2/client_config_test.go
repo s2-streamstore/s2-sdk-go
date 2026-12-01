@@ -40,16 +40,9 @@ func (r *basinHeaderRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 	}, nil
 }
 
-func TestClient_DefaultBaseURL(t *testing.T) {
-	client := New("token", nil)
-	if client.baseURL != DefaultBaseURL {
-		t.Fatalf("expected base URL %q, got %q", DefaultBaseURL, client.baseURL)
-	}
-}
-
 func TestClient_DefaultHTTPTransport(t *testing.T) {
 	const requestTimeout = 17 * time.Second
-	client := New("token", &ClientOptions{
+	client := newTestClient(t, &ClientOptions{
 		RequestTimeout:    requestTimeout,
 		ConnectionTimeout: 11 * time.Second,
 	})
@@ -121,7 +114,7 @@ func TestClient_CustomHTTPClientPreserved(t *testing.T) {
 		Timeout:   23 * time.Second,
 	}
 
-	client := New("token", &ClientOptions{
+	client := newTestClient(t, &ClientOptions{
 		HTTPClient:        customClient,
 		RequestTimeout:    time.Second,
 		ConnectionTimeout: time.Second,
@@ -139,86 +132,13 @@ func TestClient_CustomHTTPClientPreserved(t *testing.T) {
 	}
 }
 
-func TestClient_NormalizesBaseURL(t *testing.T) {
-	testCases := []struct {
-		name    string
-		baseURL string
-		want    string
-	}{
-		{
-			name:    "infers /v1 when path missing",
-			baseURL: "example.com:8443",
-			want:    "https://example.com:8443/v1",
-		},
-		{
-			name:    "preserves explicit path",
-			baseURL: "https://example.com/test/here",
-			want:    "https://example.com/test/here",
-		},
-		{
-			name:    "preserves trailing slash",
-			baseURL: "https://example.com/",
-			want:    "https://example.com/",
-		},
-		{
-			name:    "defaults localhost to http",
-			baseURL: "localhost:8080",
-			want:    "http://localhost:8080/v1",
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			client := New("token", &ClientOptions{BaseURL: tc.baseURL, MakeBasinBaseURL: testBasinBaseURL})
-			if client.baseURL != tc.want {
-				t.Fatalf("expected base URL %q, got %q", tc.want, client.baseURL)
-			}
-		})
-	}
-}
-
-func TestClient_NormalizesMakeBasinBaseURL(t *testing.T) {
-	testCases := []struct {
-		name             string
-		makeBasinBaseURL func(string) string
-		want             string
-	}{
-		{
-			name: "infers /v1 when path missing",
-			makeBasinBaseURL: func(string) string {
-				return "https://shared.test"
-			},
-			want: "https://shared.test/v1",
-		},
-		{
-			name: "preserves explicit path",
-			makeBasinBaseURL: func(string) string {
-				return "https://shared.test/api"
-			},
-			want: "https://shared.test/api",
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			client := New("token", &ClientOptions{BaseURL: "http://account.test", MakeBasinBaseURL: tc.makeBasinBaseURL})
-			if client.Basin("my-basin").baseURL != tc.want {
-				t.Fatalf("expected basin base URL %q, got %q", tc.want, client.Basin("my-basin").baseURL)
-			}
-		})
-	}
-}
-
 func TestSharedBasinEndpoint_UsesBasinHeader(t *testing.T) {
 	rt := &basinHeaderRoundTripper{}
 	httpClient := &http.Client{Transport: rt, Timeout: 1 * time.Second}
 
-	client := New("token", &ClientOptions{
-		BaseURL:    "http://account.test",
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  &Endpoints{Account: "http://account.test", Basin: "http://shared.test"},
 		HTTPClient: httpClient,
-		MakeBasinBaseURL: func(_ string) string {
-			return "http://shared.test"
-		},
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -237,34 +157,77 @@ func TestSharedBasinEndpoint_UsesBasinHeader(t *testing.T) {
 	if rt.url != "http://shared.test/v1/streams" {
 		t.Fatalf("expected request URL %q, got %q", "http://shared.test/v1/streams", rt.url)
 	}
+
+	client = newTestClient(t, &ClientOptions{
+		Endpoints:  &Endpoints{Account: "http://account.test", Basin: "http://{basin}.basin.test:8080"},
+		HTTPClient: httpClient,
+	})
+	if _, err := client.Basin("my-basin").Streams.List(ctx, nil); err != nil {
+		t.Fatalf("list streams failed: %v", err)
+	}
+	if rt.header != "" || rt.url != "http://my-basin.basin.test:8080/v1/streams" {
+		t.Fatalf("placeholder endpoint: expected no basin header and the basin in the host, got header %q, URL %q", rt.header, rt.url)
+	}
 }
 
-func TestClient_RequiresBothEndpoints(t *testing.T) {
-	expectValidationPanic := func(name string, construct func()) {
-		t.Helper()
-		defer func() {
-			err, _ := recover().(*ValidationError)
-			if err == nil {
-				t.Errorf("%s: expected validation panic, got %v", name, err)
+// spec: r1 C2
+func TestInvalidSettingsFailConstruction(t *testing.T) {
+	cases := []struct {
+		name string
+		opts ClientOptions
+	}{
+		{"negative request timeout", ClientOptions{RequestTimeout: -time.Second}},
+		{"negative connection timeout", ClientOptions{ConnectionTimeout: -time.Second}},
+		{"unknown compression", ClientOptions{Compression: CompressionType(9)}},
+		{"negative max attempts", ClientOptions{RetryConfig: &RetryConfig{MaxAttempts: -1}}},
+		{"min delay above the default max", ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: Ptr(2 * time.Second)}}},
+		{"unknown append retry policy", ClientOptions{RetryConfig: &RetryConfig{AppendRetryPolicy: "sometimes"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := New("token", &tc.opts)
+			var validationErr *ValidationError
+			if client != nil || !errors.As(err, &validationErr) {
+				t.Fatalf("expected ValidationError, got %v, %v", client, err)
 			}
-		}()
-		construct()
+		})
 	}
 
-	expectValidationPanic("account only", func() {
-		New("token", &ClientOptions{BaseURL: "http://localhost:8080"})
-	})
-	expectValidationPanic("basin only", func() {
-		New("token", &ClientOptions{MakeBasinBaseURL: testBasinBaseURL})
-	})
 	t.Setenv(envAccessToken, "token")
-	t.Setenv(envAccountEndpoint, "")
-	t.Setenv(envBasinEndpoint, "localhost:8080")
-	expectValidationPanic("basin env only", func() { NewFromEnvironment(nil) })
-	NewFromEnvironment(&ClientOptions{BaseURL: "http://localhost:9000", MakeBasinBaseURL: testBasinBaseURL})
+	t.Setenv(envAccountEndpoint, "http://localhost:8080")
+	t.Setenv(envBasinEndpoint, "http://localhost:8080")
+	if client, err := FromEnv(&ClientOptions{Endpoints: testEndpoints}); client != nil || !errors.As(err, new(*ValidationError)) {
+		t.Fatalf("FromEnv with endpoints in both places: expected ValidationError, got %v, %v", client, err)
+	}
 
-	if got := New("token", &ClientOptions{BaseURL: DefaultBaseURL}).Basin("my-basin").baseURL; got != "https://my-basin.b.s2.dev/v1" {
-		t.Fatalf("expected default basin endpoint with explicit DefaultBaseURL, got %q", got)
+	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
+	_, err := client.Basin("my-basin").Stream("s").AppendSession(context.Background(), &AppendSessionOptions{
+		RetryConfig: &RetryConfig{MinBaseDelay: Ptr(2 * time.Second)},
+	})
+	var validationErr *ValidationError
+	if !errors.As(err, &validationErr) {
+		t.Fatalf("append session with min delay above the client's max: expected ValidationError, got %v", err)
+	}
+}
+
+func TestZeroBaseDelayRetriesWithoutWaiting(t *testing.T) {
+	attempts := 0
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"retry"}`), nil
+	})
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  &http.Client{Transport: rt},
+		RetryConfig: &RetryConfig{MaxAttempts: 5, MinBaseDelay: Ptr(time.Duration(0)), MaxBaseDelay: Ptr(time.Duration(0))},
+	})
+	start := time.Now()
+	_, _ = client.Basins.List(context.Background(), nil)
+	if attempts != 5 {
+		t.Fatalf("expected 5 attempts, got %d", attempts)
+	}
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("expected no backoff, took %v", elapsed)
 	}
 }
 
@@ -286,7 +249,7 @@ func TestClient_CompressesJSONRequests(t *testing.T) {
 			Request:    req,
 		}, nil
 	})
-	client := New("token", &ClientOptions{
+	client := newTestClient(t, &ClientOptions{
 		HTTPClient:  &http.Client{Transport: rt},
 		Compression: CompressionZstd,
 	})
@@ -314,10 +277,13 @@ func TestClient_InvalidBasinNameSendsNothing(t *testing.T) {
 	t.Setenv(envAccessToken, "token")
 	t.Setenv(envAccountEndpoint, "https://a.example.com")
 	t.Setenv(envBasinEndpoint, "https://{basin}.b.example.com")
-	client := NewFromEnvironment(&ClientOptions{
+	client, err := FromEnv(&ClientOptions{
 		HTTPClient:  &http.Client{Transport: transport},
-		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
 	})
+	if err != nil {
+		t.Fatalf("from env: %v", err)
+	}
 	client.streamingClient = &http.Client{Transport: transport}
 
 	expectValidation := func(name string, err error) {
@@ -352,7 +318,10 @@ func TestClient_InvalidBasinNameSendsNothing(t *testing.T) {
 }
 
 func TestClientFormattingRedactsAccessToken(t *testing.T) {
-	client := New("secret-token", nil)
+	client, err := New("secret-token", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	basin := client.Basin("my-basin")
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%d", "%x", "%q"} {
 		for name, value := range map[string]any{"client": client, "*client": *client, "basin": basin, "*basin": *basin} {
@@ -377,12 +346,16 @@ func TestCallerInputsAreReadOnce(t *testing.T) {
 		return jsonResponse(http.StatusCreated, "", `{"name":"s","created_at":"2026-01-01T00:00:00Z"}`), nil
 	})
 	hc := &http.Client{Transport: rt, Timeout: time.Second}
-	client := New("token", &ClientOptions{
-		BaseURL:          "http://account.test",
-		MakeBasinBaseURL: testBasinBaseURL,
-		HTTPClient:       hc,
-		RetryConfig:      &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+	delay := time.Millisecond
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  hc,
+		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: &delay, MaxBaseDelay: &delay},
 	})
+	delay = time.Hour
+	if minDelay, maxDelay := client.retryConfig.delays(); minDelay != time.Millisecond || maxDelay != time.Millisecond {
+		t.Fatalf("changing the caller's delay after New changed the client's to %v, %v", minDelay, maxDelay)
+	}
 	if _, wrapped := hc.Transport.(userAgentRoundTripper); wrapped {
 		t.Fatal("New modified the caller's http.Client")
 	}

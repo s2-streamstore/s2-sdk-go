@@ -130,7 +130,7 @@ func provision(t *testing.T, endpoint string) (string, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	client := testClient(endpoint, s2.CompressionNone)
+	client := testClient(t, endpoint, s2.CompressionNone)
 	basin := s2.BasinName(fmt.Sprintf("sdk-fault-%d", time.Now().UnixNano()))
 	if _, err := client.Basins.Create(ctx, s2.CreateBasinArgs{Basin: basin}); err != nil {
 		t.Fatal(err)
@@ -147,16 +147,21 @@ func provision(t *testing.T, endpoint string) (string, string) {
 	return string(basin), string(name)
 }
 
-func testClient(endpoint string, compression s2.CompressionType) *s2.Client {
+func testClient(t testing.TB, endpoint string, compression s2.CompressionType) *s2.Client {
+	t.Helper()
 	token := os.Getenv("S2_FAULT_ACCESS_TOKEN")
 	if token == "" {
 		token = "test"
 	}
-	return s2.New(token, &s2.ClientOptions{
-		BaseURL: endpoint, MakeBasinBaseURL: func(string) string { return endpoint },
+	client, err := s2.New(token, &s2.ClientOptions{
+		Endpoints:   &s2.Endpoints{Account: endpoint, Basin: endpoint},
 		Compression: compression, RequestTimeout: 3 * time.Second,
-		RetryConfig: &s2.RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: s2.AppendRetryPolicyNoSideEffects},
+		RetryConfig: &s2.RetryConfig{MaxAttempts: 3, MinBaseDelay: s2.Ptr(time.Millisecond), MaxBaseDelay: s2.Ptr(time.Millisecond), AppendRetryPolicy: s2.AppendRetryPolicyNoSideEffects},
 	})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	return client
 }
 
 func resultDir(t testing.TB) string {

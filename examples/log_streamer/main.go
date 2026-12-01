@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"log/slog"
 	"os"
 	"time"
@@ -28,7 +29,10 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	client := s2.NewFromEnvironment(nil)
+	client, err := s2.FromEnv(nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	streamClient := client.Basin(basin).Stream(s2.StreamName(stream))
 
 	streamer, err := NewLogStreamer(context.Background(), logger, streamClient, LogStreamerConfig{

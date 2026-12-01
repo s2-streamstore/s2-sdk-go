@@ -645,8 +645,8 @@ type AppendSessionOptions struct {
 	MaxInflightBytes uint64
 	// Maximum number of batches allowed in-flight before applying backpressure.
 	MaxInflightBatches uint32
-	// Retry configuration for handling transient failures.
-	// Applies to management operations (basins, streams, tokens) and stream operations (read, append).
+	// Retry configuration for this session. Fields left unset keep the
+	// client's values.
 	RetryConfig *RetryConfig
 	// Stream configuration to apply if the stream is created on append.
 	// Unset fields inherit the basin's default stream configuration.

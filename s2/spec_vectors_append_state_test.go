@@ -101,17 +101,16 @@ func TestSpecVectorsAppendState(t *testing.T) {
 		if c.ConnectError {
 			baseURL = refusedURL(t)
 		}
-		retry := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
+		retry := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
 		if c.MaxAttempts != nil {
 			retry.MaxAttempts = *c.MaxAttempts
 		}
 		if c.AppendRetryPolicy != "" {
 			retry.AppendRetryPolicy = AppendRetryPolicy(c.AppendRetryPolicy)
 		}
-		client := New("token", &ClientOptions{
-			BaseURL:          baseURL,
-			MakeBasinBaseURL: func(string) string { return baseURL },
-			RetryConfig:      retry,
+		client := newTestClient(t, &ClientOptions{
+			Endpoints:   &Endpoints{Account: baseURL, Basin: baseURL},
+			RetryConfig: retry,
 		})
 		stream := client.Basin("my-basin").Stream("s")
 
@@ -803,7 +802,7 @@ func refusedURL(t *testing.T) string {
 	}
 	addr := ln.Addr().String()
 	_ = ln.Close()
-	return "http://" + addr + "/v1"
+	return "http://" + addr
 }
 
 type connKey struct{}
@@ -853,7 +852,7 @@ func startAppendServer(t *testing.T) *appendServer {
 		t.Fatalf("listen: %v", err)
 	}
 	s := &appendServer{
-		url:      "http://" + ln.Addr().String() + "/v1",
+		url:      "http://" + ln.Addr().String(),
 		requests: make(chan *appendAttempt, 16),
 		conns:    map[string]bool{},
 	}

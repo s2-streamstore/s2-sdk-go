@@ -19,7 +19,7 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 		}{{"none", s2.CompressionNone}, {"gzip", s2.CompressionGzip}, {"zstd", s2.CompressionZstd}} {
 			t.Run(fmt.Sprintf("%s/%s", policy, compression.name), func(t *testing.T) {
 				basin, name := provision(t, lite.endpoint)
-				client := testClient(lite.endpoint, compression.typ)
+				client := testClient(t, lite.endpoint, compression.typ)
 				stream := client.Basin(basin).Stream(s2.StreamName(name))
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()

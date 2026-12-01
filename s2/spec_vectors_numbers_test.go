@@ -27,7 +27,7 @@ func (c numberVector) label() string {
 func TestSpecVectorsNumbers(t *testing.T) {
 	runVectors(t, "numbers.json", func(t *testing.T, c numberVector) {
 		ctx := context.Background()
-		client, rec := newRecordingClient()
+		client, rec := newRecordingClient(t)
 		stream := client.Basin("my-basin").Stream("s")
 		// Reaching a call means the value was expressible, and
 		// valid_if_representable means valid for every expressible value.
@@ -45,12 +45,20 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			expectOutcome(t, "Read", sendOutcome(err, rec), want)
 		}
 		construct := func(opts *ClientOptions) {
-			err := catchPanic(func() { New("token", opts) })
+			_, err := New("token", opts)
 			expectOutcome(t, "New", openOutcome(err), want)
 		}
 		batcher := func(opts *BatchingOptions) {
 			err := catchPanic(func() { NewBatcher(ctx, opts).Close() })
 			expectOutcome(t, "NewBatcher", openOutcome(err), want)
+		}
+
+		zero := (c.Millis != nil && *c.Millis == "0") || (c.Value != nil && *c.Value == "0")
+		switch c.Field {
+		case "client.connection_timeout", "client.request_timeout", "client.max_attempts":
+			if zero {
+				t.Skip("a zero Go option leaves the setting at its default, so zero can't be passed")
+			}
 		}
 
 		switch c.Field {
@@ -114,9 +122,9 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			attempts := int(c.Value.intValue(t, "RetryConfig.MaxAttempts", 64, want == outcomeValid))
 			construct(&ClientOptions{RetryConfig: &RetryConfig{MaxAttempts: attempts}})
 		case "client.min_base_delay":
-			construct(&ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: c.Millis.millis(t), MaxBaseDelay: time.Second}})
+			construct(&ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: Ptr(c.Millis.millis(t)), MaxBaseDelay: Ptr(time.Second)}})
 		case "client.max_base_delay":
-			construct(&ClientOptions{RetryConfig: &RetryConfig{MaxBaseDelay: c.Millis.millis(t)}})
+			construct(&ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: Ptr(time.Duration(0)), MaxBaseDelay: Ptr(c.Millis.millis(t))}})
 
 		case "session.max_unacked_bytes":
 			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxInflightBytes: c.Value.uint64Value(t)})

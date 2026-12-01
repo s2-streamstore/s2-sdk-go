@@ -29,7 +29,11 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	client := s2.New(accessToken, nil)
+	client, err := s2.New(accessToken, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create client: %v\n", err)
+		os.Exit(1)
+	}
 
 	switch action {
 	case "create":

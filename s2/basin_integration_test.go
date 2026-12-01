@@ -19,12 +19,24 @@ func testClient(t *testing.T) *s2.Client {
 	if os.Getenv("S2_ACCESS_TOKEN") == "" {
 		t.Skip("S2_ACCESS_TOKEN not set")
 	}
-	return s2.NewFromEnvironment(nil)
+	client, err := s2.FromEnv(nil)
+	if err != nil {
+		t.Fatalf("client from env: %v", err)
+	}
+	return client
 }
 
 func testClientWithToken(t *testing.T, token string) *s2.Client {
 	t.Helper()
-	return s2.New(token, s2.LoadConfigFromEnv())
+	endpoints, err := s2.EndpointsFromEnv()
+	if err != nil {
+		t.Fatalf("endpoints from env: %v", err)
+	}
+	client, err := s2.New(token, &s2.ClientOptions{Endpoints: endpoints})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	return client
 }
 
 func uniqueBasinName(prefix string) s2.BasinName {

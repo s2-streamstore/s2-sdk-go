@@ -40,7 +40,7 @@ func TestSpecVectorsErrors(t *testing.T) {
 			t.Fatalf("unexpected expect: %s", c.Expect)
 		}
 
-		client, rec := newRecordingClient()
+		client, rec := newRecordingClient(t)
 		rec.respond = func() *http.Response {
 			header := http.Header{}
 			if c.Status >= 300 && c.Status < 400 {

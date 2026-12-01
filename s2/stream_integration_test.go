@@ -36,11 +36,16 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 
-	sharedTestClient = s2.NewFromEnvironment(nil)
+	client, err := s2.FromEnv(nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to create client: %v\n", err)
+		os.Exit(1)
+	}
+	sharedTestClient = client
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	sharedTestBasinName = s2.BasinName(fmt.Sprintf("test-strm-%d", time.Now().UnixNano()))
-	_, err := sharedTestClient.Basins.Create(ctx, s2.CreateBasinArgs{Basin: sharedTestBasinName})
+	_, err = sharedTestClient.Basins.Create(ctx, s2.CreateBasinArgs{Basin: sharedTestBasinName})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to create shared test basin: %v\n", err)
 		cancel()
@@ -3120,11 +3125,7 @@ func TestClient_Initialization(t *testing.T) {
 		t.Skip("S2_ACCESS_TOKEN not set")
 	}
 
-	client := s2.NewFromEnvironment(nil)
-
-	if client == nil {
-		t.Fatal("Client should not be nil")
-	}
+	client := testClient(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
@@ -3140,7 +3141,7 @@ func TestClient_Initialization(t *testing.T) {
 func TestClient_InvalidToken(t *testing.T) {
 	t.Log("Testing: Client with invalid token")
 
-	client := s2.New("invalid-token", s2.LoadConfigFromEnv())
+	client := testClientWithToken(t, "invalid-token")
 
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
@@ -3162,8 +3163,8 @@ func TestClient_MultipleInstances(t *testing.T) {
 		t.Skip("S2_ACCESS_TOKEN not set")
 	}
 
-	client1 := s2.NewFromEnvironment(nil)
-	client2 := s2.NewFromEnvironment(nil)
+	client1 := testClient(t)
+	client2 := testClient(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()

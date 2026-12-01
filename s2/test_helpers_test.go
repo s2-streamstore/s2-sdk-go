@@ -1,6 +1,9 @@
 package s2
 
-import "errors"
+import (
+	"errors"
+	"testing"
+)
 
 type fakeAppendSession struct {
 	nextSeq   uint64
@@ -38,8 +41,15 @@ func (f *fakeAppendSession) Close() error {
 	return nil
 }
 
-func testBasinBaseURL(string) string {
-	return "http://basin.test"
+var testEndpoints = &Endpoints{Account: "http://account.test", Basin: "http://basin.test"}
+
+func newTestClient(t testing.TB, opts *ClientOptions) *Client {
+	t.Helper()
+	client, err := New("token", opts)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	return client
 }
 
 // isAborted reports whether err is an *AbortedError around want (spec T8).

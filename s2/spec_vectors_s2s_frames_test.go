@@ -75,7 +75,7 @@ func TestSpecVectorsS2SFrames(t *testing.T) {
 			}
 		}
 
-		client, rec := newRecordingClient()
+		client, rec := newRecordingClient(t)
 		rec.respond = func() *http.Response {
 			return &http.Response{
 				StatusCode: http.StatusOK,

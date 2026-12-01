@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/rand"
 	"net"
@@ -12,15 +13,17 @@ import (
 
 // Retry configuration.
 type RetryConfig struct {
-	// Total number of attempts, including the initial try. A value of 1 means no retries. Defaults to 3.
+	// Total number of attempts, including the initial try. A value of 1 means
+	// no retries. Must not be negative; 0 leaves it unset (3 on a client).
 	MaxAttempts int
 	// Minimum base delay for exponential backoff. Defaults to 100ms.
-	MinBaseDelay time.Duration
-	// Maximum base delay for exponential backoff. Defaults to 1s.
+	MinBaseDelay *time.Duration
+	// Maximum base delay for exponential backoff. Defaults to 1s, and must
+	// not be less than MinBaseDelay.
 	// Note: actual delay with jitter can be up to 2x this value.
 	// A unary call waits longer when the server sends a larger retry-after-ms.
-	MaxBaseDelay time.Duration
-	// Policy for retrying append operations.
+	MaxBaseDelay *time.Duration
+	// Policy for retrying append operations. Defaults to AppendRetryPolicyAll.
 	AppendRetryPolicy AppendRetryPolicy
 }
 
@@ -30,36 +33,82 @@ const (
 	defaultMaxBaseDelay = 1 * time.Second
 )
 
-// Default retry configuration.
-// It retries up to 3 times with exponential backoff between 100ms and 1s.
+// Default retry configuration: 3 attempts, with exponential backoff between
+// 100ms and 1s. Treat it as read-only; changing it changes the default for
+// every client created afterwards.
 var DefaultRetryConfig = &RetryConfig{
 	MaxAttempts:       defaultMaxAttempts,
-	MinBaseDelay:      defaultMinBaseDelay,
-	MaxBaseDelay:      defaultMaxBaseDelay,
+	MinBaseDelay:      Ptr(defaultMinBaseDelay),
+	MaxBaseDelay:      Ptr(defaultMaxBaseDelay),
 	AppendRetryPolicy: AppendRetryPolicyAll,
 }
 
-// withRetryDefaults returns a copy of cfg with each unset field at its default,
-// so a partial config such as {MinBaseDelay: 10ms} still makes 3 attempts
-// (spec C2).
-func withRetryDefaults(cfg *RetryConfig) *RetryConfig {
+// resolveRetryConfig returns a copy of base with each field that override
+// sets replaced, and unset fields at their defaults. It fails with a
+// ValidationError if the result is out of range (spec C2).
+func resolveRetryConfig(base, override *RetryConfig) (*RetryConfig, error) {
 	var out RetryConfig
-	if cfg != nil {
-		out = *cfg
+	if base != nil {
+		out = *base
 	}
-	if out.MaxAttempts <= 0 {
+	if o := override; o != nil {
+		if o.MaxAttempts != 0 {
+			out.MaxAttempts = o.MaxAttempts
+		}
+		if o.MinBaseDelay != nil {
+			out.MinBaseDelay = o.MinBaseDelay
+		}
+		if o.MaxBaseDelay != nil {
+			out.MaxBaseDelay = o.MaxBaseDelay
+		}
+		if o.AppendRetryPolicy != "" {
+			out.AppendRetryPolicy = o.AppendRetryPolicy
+		}
+	}
+	if out.MaxAttempts == 0 {
 		out.MaxAttempts = defaultMaxAttempts
 	}
-	if out.MinBaseDelay <= 0 {
-		out.MinBaseDelay = defaultMinBaseDelay
+	if out.MinBaseDelay == nil {
+		out.MinBaseDelay = Ptr(defaultMinBaseDelay)
 	}
-	if out.MaxBaseDelay <= 0 {
-		out.MaxBaseDelay = defaultMaxBaseDelay
+	if out.MaxBaseDelay == nil {
+		out.MaxBaseDelay = Ptr(defaultMaxBaseDelay)
 	}
 	if out.AppendRetryPolicy == "" {
 		out.AppendRetryPolicy = AppendRetryPolicyAll
 	}
-	return &out
+	// Copy the delays so later changes to the caller's values have no
+	// effect (spec C10).
+	out.MinBaseDelay = Ptr(*out.MinBaseDelay)
+	out.MaxBaseDelay = Ptr(*out.MaxBaseDelay)
+
+	switch {
+	case out.MaxAttempts < 0:
+		return nil, newValidationError(fmt.Sprintf("MaxAttempts must not be negative, got %d", out.MaxAttempts))
+	case *out.MinBaseDelay < 0:
+		return nil, newValidationError(fmt.Sprintf("MinBaseDelay must not be negative, got %v", *out.MinBaseDelay))
+	case *out.MaxBaseDelay < 0:
+		return nil, newValidationError(fmt.Sprintf("MaxBaseDelay must not be negative, got %v", *out.MaxBaseDelay))
+	case *out.MinBaseDelay > *out.MaxBaseDelay:
+		return nil, newValidationError(fmt.Sprintf("MinBaseDelay (%v) must not exceed MaxBaseDelay (%v)", *out.MinBaseDelay, *out.MaxBaseDelay))
+	}
+	switch out.AppendRetryPolicy {
+	case AppendRetryPolicyAll, AppendRetryPolicyNoSideEffects, appendRetryPolicyNoSideEffectsSpec:
+	default:
+		return nil, newValidationError(fmt.Sprintf("unknown AppendRetryPolicy %q", out.AppendRetryPolicy))
+	}
+	return &out, nil
+}
+
+func (c *RetryConfig) delays() (time.Duration, time.Duration) {
+	minBase, maxBase := defaultMinBaseDelay, defaultMaxBaseDelay
+	if c.MinBaseDelay != nil {
+		minBase = *c.MinBaseDelay
+	}
+	if c.MaxBaseDelay != nil {
+		maxBase = *c.MaxBaseDelay
+	}
+	return minBase, maxBase
 }
 
 func withRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
@@ -208,13 +257,10 @@ func calculateRetryBackoff(config *RetryConfig, attempt int) time.Duration {
 		return 0
 	}
 
-	minBaseDelay := config.MinBaseDelay
-	if minBaseDelay <= 0 {
-		minBaseDelay = defaultMinBaseDelay
-	}
-	maxBaseDelay := config.MaxBaseDelay
-	if maxBaseDelay <= 0 {
-		maxBaseDelay = defaultMaxBaseDelay
+	minBaseDelay, maxBaseDelay := config.delays()
+	// Doubling never moves a zero delay, and rand.Int63n panics on zero.
+	if minBaseDelay <= 0 || maxBaseDelay <= 0 {
+		return 0
 	}
 
 	// baseDelay = min((minBaseDelay * 2^(n-1)), maxBaseDelay) without int64 shift overflow.

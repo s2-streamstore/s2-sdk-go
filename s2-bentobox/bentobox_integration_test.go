@@ -22,7 +22,12 @@ func getAccessToken(t *testing.T) string {
 }
 
 func newTestClient(t *testing.T) *s2.Client {
-	return s2.NewFromEnvironment(nil)
+	t.Helper()
+	client, err := s2.FromEnv(nil)
+	if err != nil {
+		t.Fatalf("client from env: %v", err)
+	}
+	return client
 }
 
 func uniqueBasinName(prefix string) string {

@@ -36,15 +36,14 @@ func TestSDKLogsAtDebugOnly(t *testing.T) {
 	unavailable := roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"try later"}`), nil
 	})
-	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
+	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
 
 	// A unary call that retries, then fails.
-	client := New("token", &ClientOptions{
-		BaseURL:          "http://account.test",
-		MakeBasinBaseURL: testBasinBaseURL,
-		HTTPClient:       &http.Client{Transport: unavailable},
-		RetryConfig:      retryCfg,
-		Logger:           logger,
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  &http.Client{Transport: unavailable},
+		RetryConfig: retryCfg,
+		Logger:      logger,
 	})
 	if _, err := client.Basin("my-basin").Stream("s").CheckTail(ctx); err == nil {
 		t.Fatal("expected check tail to fail")

@@ -22,10 +22,9 @@ func TestLocationsClientList(t *testing.T) {
 		return jsonResponse(http.StatusOK, "", `[{"name":"default","is_private":false},{"name":"private-a","is_private":true,"private_net":{"aws":{"service_name":"com.amazonaws.vpce.us-east-1.vpce-svc-0123456789abcdef0"}}}]`), nil
 	})
 
-	client := New("token", &ClientOptions{
-		BaseURL:          "http://account.test",
-		MakeBasinBaseURL: testBasinBaseURL,
-		HTTPClient:       &http.Client{Transport: rt, Timeout: time.Second},
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  testEndpoints,
+		HTTPClient: &http.Client{Transport: rt, Timeout: time.Second},
 	})
 
 	locations, err := client.Locations.List(context.Background())
@@ -61,10 +60,9 @@ func TestLocationsClientGetDefault(t *testing.T) {
 		return jsonResponse(http.StatusOK, "", `{"name":"default","is_private":false}`), nil
 	})
 
-	client := New("token", &ClientOptions{
-		BaseURL:          "http://account.test",
-		MakeBasinBaseURL: testBasinBaseURL,
-		HTTPClient:       &http.Client{Transport: rt, Timeout: time.Second},
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  testEndpoints,
+		HTTPClient: &http.Client{Transport: rt, Timeout: time.Second},
 	})
 
 	location, err := client.Locations.GetDefault(context.Background())
@@ -101,10 +99,9 @@ func TestLocationsClientSetDefault(t *testing.T) {
 		return jsonResponse(http.StatusOK, "", `{"name":"private-a","is_private":true}`), nil
 	})
 
-	client := New("token", &ClientOptions{
-		BaseURL:          "http://account.test",
-		MakeBasinBaseURL: testBasinBaseURL,
-		HTTPClient:       &http.Client{Transport: rt, Timeout: time.Second},
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  testEndpoints,
+		HTTPClient: &http.Client{Transport: rt, Timeout: time.Second},
 	})
 
 	location, err := client.Locations.SetDefault(context.Background(), want)
@@ -117,7 +114,7 @@ func TestLocationsClientSetDefault(t *testing.T) {
 }
 
 func TestLocationsClientSetDefaultEmptyLocation(t *testing.T) {
-	client := New("token", &ClientOptions{BaseURL: "http://account.test", MakeBasinBaseURL: testBasinBaseURL})
+	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
 	if _, err := client.Locations.SetDefault(context.Background(), ""); err == nil {
 		t.Fatal("expected error for empty location")
 	}
