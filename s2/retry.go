@@ -258,6 +258,10 @@ func calculateRetryBackoff(config *RetryConfig, attempt int) time.Duration {
 	}
 
 	minBaseDelay, maxBaseDelay := config.delays()
+	// Doubling never moves a zero delay, and rand.Int63n panics on zero.
+	if minBaseDelay <= 0 || maxBaseDelay <= 0 {
+		return 0
+	}
 
 	// baseDelay = min((minBaseDelay * 2^(n-1)), maxBaseDelay) without int64 shift overflow.
 	baseDelay := minBaseDelay
@@ -270,10 +274,6 @@ func calculateRetryBackoff(config *RetryConfig, attempt int) time.Duration {
 	}
 	if baseDelay > maxBaseDelay {
 		baseDelay = maxBaseDelay
-	}
-
-	if baseDelay <= 0 {
-		return 0
 	}
 
 	// jitter = random(0, baseDelay)
