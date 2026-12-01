@@ -5,6 +5,7 @@
   - Don't test a lone guard, branch, ordering, or one-line rule; a comment explaining why guards it better.
   - A test must fail when what it guards breaks. Check by breaking the code or running against the base branch, and make it fail fast rather than hang.
   - Prefer one test that pins an invariant over several that restate its steps.
+  - Tag a test that checks a rule in `s2-specs/sdk/spec.md` with `// spec: r1 <ID>`, listing several IDs with commas. `task spec:rules` reports untagged rules and unknown tags.
 - Work in a fresh git worktree from `origin/main`, and run `git submodule update --init` in it. Don't check out, stash, or reset in a clone you didn't create; it may hold someone's work.
 - Before opening a PR, check your diff as a reviewer would. Do every step, even for a small change:
   - Find every code path that handles the same input, such as both retry loops, and check each against the rules it touches in `s2-specs/sdk/spec.md`.

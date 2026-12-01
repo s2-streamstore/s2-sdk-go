@@ -30,6 +30,11 @@ tasks:
     cmds:
       - go test -tags specvectors -run '^TestSpecVectors' -count=1 ./s2
 
+  spec:rules:
+    desc: "Report which s2-specs rules have a tagged test (fails until all do)"
+    cmds:
+      - go run ./internal/specrules
+
   test:integration:
     desc: "Run integration tests"
     deps: [gen]
