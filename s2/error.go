@@ -45,7 +45,8 @@ type ServerError struct {
 
 	call errorContext
 
-	// retryAfter is the server's retry-after-ms hint, or zero if absent.
+	// retryAfter is the response's retry-after-ms delay, already capped,
+	// or zero if the header was absent or ignored (see parseRetryAfter).
 	retryAfter time.Duration
 }
 

@@ -478,32 +478,63 @@ func TestIssueRetriesTLSHandshakeTimeout(t *testing.T) {
 	}
 }
 
-// A 429's retry-after-ms raises the retry delay past MaxBaseDelay (spec T3).
+// A 429's retry-after-ms raises the retry delay past MaxBaseDelay.
+//
+// spec: r1 T3
 func TestRetryHonorsRetryAfterMs(t *testing.T) {
 	const retryAfter = 200 * time.Millisecond
 
-	var firstAttempt time.Time
+	var starts []time.Time
 	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
-		if firstAttempt.IsZero() {
-			firstAttempt = time.Now()
+		starts = append(starts, time.Now())
+		if len(starts) == 1 {
 			resp := jsonResponse(http.StatusTooManyRequests, "", `{"code":"rate_limited","message":"slow down"}`)
 			resp.Header.Set("retry-after-ms", "200")
 			return resp, nil
 		}
-		if waited := time.Since(firstAttempt); waited < retryAfter {
-			t.Errorf("retried after %v, want at least %v", waited, retryAfter)
-		}
 		return jsonResponse(http.StatusOK, "", `[]`), nil
 	})
-
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: rt, Timeout: time.Second},
 		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
 	})
-
-	if _, err := client.Locations.List(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := client.Locations.List(ctx); err != nil {
 		t.Fatalf("list locations: %v", err)
+	}
+	if len(starts) != 2 {
+		t.Fatalf("expected 2 attempts, got %d", len(starts))
+	}
+	if waited := starts[1].Sub(starts[0]); waited < retryAfter {
+		t.Fatalf("retried after %v, want at least %v", waited, retryAfter)
+	}
+}
+
+// spec: r1 T3
+func TestRetryAfterHeaderGrammar(t *testing.T) {
+	cases := []struct {
+		values []string
+		want   time.Duration // 0 when the header is ignored
+	}{
+		{[]string{" \t250\t "}, 250 * time.Millisecond},
+		{[]string{"60001"}, 60 * time.Second},
+		{[]string{"18446744073709551616"}, 60 * time.Second},
+		{[]string{"100", "100"}, 0},
+		{[]string{"250\n"}, 0},
+		{[]string{"+100"}, 0},
+	}
+	for _, tc := range cases {
+		resp := jsonResponse(http.StatusTooManyRequests, "", `{"code":"rate_limited","message":"slow down"}`)
+		resp.Header[http.CanonicalHeaderKey(retryAfterMsHeader)] = tc.values
+		var serverErr *ServerError
+		if !errors.As(parseHTTPError(resp), &serverErr) {
+			t.Fatalf("%q: expected a ServerError", tc.values)
+		}
+		if serverErr.retryAfter != tc.want {
+			t.Errorf("%q: delay %v, want %v", tc.values, serverErr.retryAfter, tc.want)
+		}
 	}
 }
 

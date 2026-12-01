@@ -1134,6 +1134,8 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	return sessionsToClose
 }
 
+// scheduleRetry backs off without retry-after-ms: S2 throttles a session by
+// pausing admission instead of rejecting it with one.
 func (r *AppendSession) scheduleRetry() {
 	r.stateMu.RLock()
 	attempt := r.currentAttempt

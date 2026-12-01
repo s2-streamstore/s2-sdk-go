@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -137,19 +135,41 @@ func parseHTTPError(resp *http.Response) error {
 	return withRetryAfter(decodeAPIError(resp.StatusCode, body), resp.Header)
 }
 
-// withRetryAfter records a valid retry-after-ms response header on err; a
-// malformed value is ignored (spec T3).
+// withRetryAfter records the response's retry-after-ms delay on err.
 func withRetryAfter(err error, header http.Header) error {
 	var s2Err *ServerError
 	if !errors.As(err, &s2Err) {
 		return err
 	}
-	ms, parseErr := strconv.ParseUint(header.Get(retryAfterMsHeader), 10, 64)
-	if parseErr != nil || ms > uint64(math.MaxInt64/time.Millisecond) {
-		return err
+	if delay, ok := parseRetryAfter(header); ok {
+		s2Err.retryAfter = delay
 	}
-	s2Err.retryAfter = time.Duration(ms) * time.Millisecond
 	return err
+}
+
+// parseRetryAfter reads a single retry-after-ms header: ASCII digits after
+// trimming spaces and tabs, saturating at 60 s. A repeated or malformed
+// header is ignored (spec T3).
+func parseRetryAfter(header http.Header) (time.Duration, bool) {
+	values := header.Values(retryAfterMsHeader)
+	if len(values) != 1 {
+		return 0, false
+	}
+	digits := strings.Trim(values[0], " \t")
+	if digits == "" {
+		return 0, false
+	}
+	var ms uint64
+	for i := range len(digits) {
+		c := digits[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		if ms <= maxRetryAfterMs {
+			ms = ms*10 + uint64(c-'0')
+		}
+	}
+	return time.Duration(min(ms, maxRetryAfterMs)) * time.Millisecond, true
 }
 
 func decompressResponseBody(resp *http.Response, data []byte) ([]byte, error) {
