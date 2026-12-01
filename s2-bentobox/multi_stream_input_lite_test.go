@@ -29,10 +29,18 @@ func TestStreamsManagerPagedDiscovery(t *testing.T) {
 	t.Cleanup(func() { listStreamsPageLimit = prevLimit })
 
 	lists := &listRecorder{failAt: 2}
-	opts := s2.LoadConfigFromEnv()
-	opts.HTTPClient = &http.Client{Timeout: 10 * time.Second, Transport: lists}
-	opts.RetryConfig = &s2.RetryConfig{MaxAttempts: 1}
-	client := s2.New(token, opts)
+	endpoints, err := s2.EndpointsFromEnv()
+	if err != nil {
+		t.Fatalf("endpoints from env: %v", err)
+	}
+	client, err := s2.New(token, &s2.ClientOptions{
+		Endpoints:   endpoints,
+		HTTPClient:  &http.Client{Timeout: 10 * time.Second, Transport: lists},
+		RetryConfig: &s2.RetryConfig{MaxAttempts: 1},
+	})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

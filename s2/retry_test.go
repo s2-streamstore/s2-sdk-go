@@ -12,8 +12,8 @@ func TestCalculateRetryBackoff_ZeroAttempt(t *testing.T) {
 	// The guard returns 0 for invalid attempt values as a defensive measure.
 
 	cfg := &RetryConfig{
-		MinBaseDelay: 100 * time.Millisecond,
-		MaxBaseDelay: 1 * time.Second,
+		MinBaseDelay: Ptr(100 * time.Millisecond),
+		MaxBaseDelay: Ptr(1 * time.Second),
 	}
 
 	// This should not panic and should return 0
@@ -27,8 +27,8 @@ func TestCalculateRetryBackoff_ZeroAttempt(t *testing.T) {
 func TestCalculateRetryBackoff_NegativeAttempt(t *testing.T) {
 	// Edge case: negative attempt should not panic and should return 0
 	cfg := &RetryConfig{
-		MinBaseDelay: 100 * time.Millisecond,
-		MaxBaseDelay: 1 * time.Second,
+		MinBaseDelay: Ptr(100 * time.Millisecond),
+		MaxBaseDelay: Ptr(1 * time.Second),
 	}
 
 	// This should not panic and should return 0
@@ -41,8 +41,8 @@ func TestCalculateRetryBackoff_NegativeAttempt(t *testing.T) {
 
 func TestCalculateRetryBackoff_ExponentialGrowth(t *testing.T) {
 	cfg := &RetryConfig{
-		MinBaseDelay: 100 * time.Millisecond,
-		MaxBaseDelay: 10 * time.Second,
+		MinBaseDelay: Ptr(100 * time.Millisecond),
+		MaxBaseDelay: Ptr(10 * time.Second),
 	}
 
 	// Test exponential backoff behavior
@@ -72,8 +72,8 @@ func TestCalculateRetryBackoff_ExponentialGrowth(t *testing.T) {
 
 func TestCalculateRetryBackoff_CapsAtMaxDelay(t *testing.T) {
 	cfg := &RetryConfig{
-		MinBaseDelay: 100 * time.Millisecond,
-		MaxBaseDelay: 500 * time.Millisecond,
+		MinBaseDelay: Ptr(100 * time.Millisecond),
+		MaxBaseDelay: Ptr(500 * time.Millisecond),
 	}
 
 	// With a high attempt number, the delay should be capped at maxBaseDelay
@@ -82,19 +82,13 @@ func TestCalculateRetryBackoff_CapsAtMaxDelay(t *testing.T) {
 
 	// delay = baseDelay + jitter, where jitter is in [0, baseDelay]
 	// so max delay is 2 * maxBaseDelay
-	if delay < cfg.MaxBaseDelay || delay > 2*cfg.MaxBaseDelay {
-		t.Errorf("expected delay in [%v, %v], got %v",
-			cfg.MaxBaseDelay, 2*cfg.MaxBaseDelay, delay)
+	if maxDelay := *cfg.MaxBaseDelay; delay < maxDelay || delay > 2*maxDelay {
+		t.Errorf("expected delay in [%v, %v], got %v", maxDelay, 2*maxDelay, delay)
 	}
 }
 
-func TestCalculateRetryBackoff_DefaultsForZeroConfig(t *testing.T) {
-	cfg := &RetryConfig{
-		MinBaseDelay: 0, // Should default to 100ms
-		MaxBaseDelay: 0, // Should default to 1s
-	}
-
-	delay := calculateRetryBackoff(cfg, 1)
+func TestCalculateRetryBackoff_DefaultsForUnsetDelays(t *testing.T) {
+	delay := calculateRetryBackoff(&RetryConfig{}, 1)
 
 	// Should use defaults: minBaseDelay=100ms, so delay in [100ms, 200ms]
 	if delay < defaultMinBaseDelay || delay > 2*defaultMinBaseDelay {
@@ -110,11 +104,11 @@ func TestDefaultRetryConfig_Values(t *testing.T) {
 	if DefaultRetryConfig.MaxAttempts != 3 {
 		t.Fatalf("expected max attempts 3, got %d", DefaultRetryConfig.MaxAttempts)
 	}
-	if DefaultRetryConfig.MinBaseDelay != 100*time.Millisecond {
-		t.Fatalf("expected min base delay 100ms, got %v", DefaultRetryConfig.MinBaseDelay)
+	if *DefaultRetryConfig.MinBaseDelay != 100*time.Millisecond {
+		t.Fatalf("expected min base delay 100ms, got %v", *DefaultRetryConfig.MinBaseDelay)
 	}
-	if DefaultRetryConfig.MaxBaseDelay != time.Second {
-		t.Fatalf("expected max base delay 1s, got %v", DefaultRetryConfig.MaxBaseDelay)
+	if *DefaultRetryConfig.MaxBaseDelay != time.Second {
+		t.Fatalf("expected max base delay 1s, got %v", *DefaultRetryConfig.MaxBaseDelay)
 	}
 	if DefaultRetryConfig.AppendRetryPolicy != AppendRetryPolicyAll {
 		t.Fatalf("expected append retry policy %q, got %q", AppendRetryPolicyAll, DefaultRetryConfig.AppendRetryPolicy)

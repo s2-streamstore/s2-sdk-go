@@ -20,13 +20,13 @@ func TestEnsureAgainstS2Lite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 
-	client := s2.New("ignored", &s2.ClientOptions{
-		BaseURL: endpoint,
-		MakeBasinBaseURL: func(string) string {
-			return endpoint
-		},
+	client, err := s2.New("ignored", &s2.ClientOptions{
+		Endpoints:      &s2.Endpoints{Account: endpoint, Basin: endpoint},
 		RequestTimeout: 5 * time.Second,
 	})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
 
 	basinName := uniqueBasinName("ensure")
 	defer deleteBasin(ctx, client, basinName)

@@ -54,6 +54,36 @@ if errors.As(err, &closed) {
 }
 ```
 
+### Creating a client
+
+- `New` returns `(*Client, error)` and fails with `*ValidationError` instead of panicking.
+- `NewFromEnvironment` is now `FromEnv`, which also returns an error. It fails if `ClientOptions.Endpoints` is set while the endpoint variables are.
+- `ClientOptions.Endpoints` replaces `BaseURL` and `MakeBasinBaseURL`. An endpoint is a host with an optional `http://` or `https://`, port and trailing `/`. Paths are no longer allowed, and the SDK adds `/v1` itself. A basin endpoint that starts with `{basin}.` gets the basin name in its place.
+- An endpoint without a scheme uses https, including `localhost`. Write `http://localhost:8080` for a local s2-lite.
+- `EndpointsFromEnv` replaces `LoadConfigFromEnv`. `Config` and `DefaultBaseURL` are removed.
+- `RetryConfig.MinBaseDelay` and `MaxBaseDelay` are `*time.Duration`, so 0 is a valid delay. Leave them nil for the defaults.
+- Invalid settings fail construction: negative timeouts or `MaxAttempts`, `MinBaseDelay` above `MaxBaseDelay` (including the 1s default), and unknown `Compression` or `AppendRetryPolicy` values. Append session retry settings are checked the same way when the session opens.
+
+#### Before
+```go
+client := s2.New(token, &s2.ClientOptions{
+    BaseURL:          "http://localhost:8080",
+    MakeBasinBaseURL: func(string) string { return "http://localhost:8080" },
+    RetryConfig:      &s2.RetryConfig{MinBaseDelay: 10 * time.Millisecond},
+})
+```
+
+#### After
+```go
+client, err := s2.New(token, &s2.ClientOptions{
+    Endpoints:   &s2.Endpoints{Account: "http://localhost:8080", Basin: "http://localhost:8080"},
+    RetryConfig: &s2.RetryConfig{MinBaseDelay: s2.Ptr(10 * time.Millisecond)},
+})
+if err != nil {
+    return err
+}
+```
+
 ## Client Initialization
 
 ### Before
@@ -72,8 +102,7 @@ client, err := s2.NewClient(
 ```go
 import "github.com/s2-streamstore/s2-sdk-go/s2"
 
-client := s2.New(authToken, &s2.ClientOptions{
-    BaseURL:           s2.DefaultBaseURL,
+client, err := s2.New(authToken, &s2.ClientOptions{
     ConnectionTimeout: 3 * time.Second,
     RetryConfig: &s2.RetryConfig{
         MaxAttempts: 3,
@@ -81,7 +110,7 @@ client := s2.New(authToken, &s2.ClientOptions{
 })
 
 // Or from environment variables (S2_ACCESS_TOKEN, S2_ACCOUNT_ENDPOINT, S2_BASIN_ENDPOINT)
-client := s2.NewFromEnvironment(nil)
+client, err := s2.FromEnv(nil)
 ```
 
 ## Basin and Stream Clients

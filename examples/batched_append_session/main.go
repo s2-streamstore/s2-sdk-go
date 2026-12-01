@@ -14,7 +14,10 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	client := s2.NewFromEnvironment(nil)
+	client, err := s2.FromEnv(nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	basin := client.Basin("<your-basin>")
 	if _, err := basin.Streams.Create(ctx, s2.CreateStreamArgs{Stream: "<your-stream>"}); err != nil {
 		log.Printf("create stream (may already exist): %v", err)

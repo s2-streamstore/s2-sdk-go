@@ -17,11 +17,10 @@ func TestDeleteSucceedsOnOwnNotFoundAfterRetry(t *testing.T) {
 			responses = responses[1:]
 			return resp, nil
 		})
-		return New("token", &ClientOptions{
-			BaseURL:          "http://account.test",
-			MakeBasinBaseURL: testBasinBaseURL,
-			HTTPClient:       &http.Client{Transport: rt, Timeout: time.Second},
-			RetryConfig:      &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+		return newTestClient(t, &ClientOptions{
+			Endpoints:   testEndpoints,
+			HTTPClient:  &http.Client{Transport: rt, Timeout: time.Second},
+			RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
 		})
 	}
 	notFound := func(code string) *http.Response {

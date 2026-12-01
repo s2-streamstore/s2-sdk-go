@@ -63,7 +63,7 @@ func unaryAckOutcome(t *testing.T, c ackVector) string {
 	if err != nil {
 		t.Fatalf("marshal ack: %v", err)
 	}
-	client, rec := newRecordingClient()
+	client, rec := newRecordingClient(t)
 	rec.respond = func() *http.Response {
 		return &http.Response{
 			StatusCode: http.StatusOK,

@@ -10,7 +10,10 @@ import (
 )
 
 func ExampleStreamClient_ReadSession() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin("my-basin").Stream("my-stream")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -39,7 +42,10 @@ func ExampleStreamClient_ReadSession() {
 }
 
 func ExampleStreamClient_AppendSession() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin("my-basin").Stream("my-stream")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -75,7 +81,10 @@ func ExampleStreamClient_AppendSession() {
 }
 
 func ExampleProducer() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin("my-basin").Stream("my-stream")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -121,7 +130,10 @@ func ExampleProducer() {
 }
 
 func ExampleBatchSubmitTicket_Ack() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin("my-basin").Stream("my-stream")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -158,7 +170,10 @@ func ExampleBatchSubmitTicket_Ack() {
 // Basins
 
 func ExampleBasinsClient_Create() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 
 	info, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
@@ -178,7 +193,10 @@ func ExampleBasinsClient_Create() {
 }
 
 func ExampleBasinsClient_List() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 
 	resp, err := client.Basins.List(ctx, &s2.ListBasinsArgs{
@@ -196,7 +214,10 @@ func ExampleBasinsClient_List() {
 }
 
 func ExampleBasinsClient_Iter() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 
 	iter := client.Basins.Iter(ctx, &s2.ListBasinsArgs{
@@ -219,7 +240,10 @@ func locationName(location *s2.LocationName) string {
 }
 
 func ExampleBasinsClient_GetConfig() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 
 	config, err := client.Basins.GetConfig(ctx, "my-basin")
@@ -231,7 +255,10 @@ func ExampleBasinsClient_GetConfig() {
 }
 
 func ExampleBasinsClient_Reconfigure() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 
 	config, err := client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
@@ -248,7 +275,10 @@ func ExampleBasinsClient_Reconfigure() {
 }
 
 func ExampleBasinsClient_Delete() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 
 	if err := client.Basins.Delete(ctx, "my-basin"); err != nil {
@@ -259,7 +289,10 @@ func ExampleBasinsClient_Delete() {
 }
 
 func ExampleStreamsClient_Create() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	basin := client.Basin("my-basin")
 	ctx := context.Background()
 
@@ -280,7 +313,10 @@ func ExampleStreamsClient_Create() {
 }
 
 func ExampleStreamsClient_List() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	basin := client.Basin("my-basin")
 	ctx := context.Background()
 
@@ -299,7 +335,10 @@ func ExampleStreamsClient_List() {
 }
 
 func ExampleStreamsClient_Iter() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	basin := client.Basin("my-basin")
 	ctx := context.Background()
 
@@ -316,7 +355,10 @@ func ExampleStreamsClient_Iter() {
 }
 
 func ExampleStreamsClient_GetConfig() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	basin := client.Basin("my-basin")
 	ctx := context.Background()
 
@@ -329,7 +371,10 @@ func ExampleStreamsClient_GetConfig() {
 }
 
 func ExampleStreamsClient_Reconfigure() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	basin := client.Basin("my-basin")
 	ctx := context.Background()
 
@@ -349,7 +394,10 @@ func ExampleStreamsClient_Reconfigure() {
 }
 
 func ExampleStreamsClient_Delete() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	basin := client.Basin("my-basin")
 	ctx := context.Background()
 
@@ -361,7 +409,10 @@ func ExampleStreamsClient_Delete() {
 }
 
 func ExampleStreamClient_CheckTail() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin("my-basin").Stream("my-stream")
 	ctx := context.Background()
 
@@ -374,7 +425,10 @@ func ExampleStreamClient_CheckTail() {
 }
 
 func ExampleBasinClient_StreamWithOptions() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 
 	key, err := s2.NewEncryptionKey("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=")
 	if err != nil {
@@ -388,7 +442,10 @@ func ExampleBasinClient_StreamWithOptions() {
 }
 
 func ExampleStreamClient_Append() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin("my-basin").Stream("my-stream")
 	ctx := context.Background()
 
@@ -405,7 +462,10 @@ func ExampleStreamClient_Append() {
 }
 
 func ExampleStreamClient_Append_streamConfig() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin("my-basin").Stream("my-stream")
 	ctx := context.Background()
 
@@ -426,7 +486,10 @@ func ExampleStreamClient_Append_streamConfig() {
 }
 
 func ExampleStreamClient_Read() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin("my-basin").Stream("my-stream")
 	ctx := context.Background()
 
@@ -444,7 +507,10 @@ func ExampleStreamClient_Read() {
 }
 
 func ExampleNewFenceCommandRecord() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin("my-basin").Stream("my-stream")
 	ctx := context.Background()
 
@@ -461,7 +527,10 @@ func ExampleNewFenceCommandRecord() {
 }
 
 func ExampleNewTrimCommandRecord() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	stream := client.Basin("my-basin").Stream("my-stream")
 	ctx := context.Background()
 
@@ -478,7 +547,10 @@ func ExampleNewTrimCommandRecord() {
 }
 
 func ExampleAccessTokensClient_Issue() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
@@ -498,7 +570,10 @@ func ExampleAccessTokensClient_Issue() {
 }
 
 func ExampleAccessTokensClient_List() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 
 	resp, err := client.AccessTokens.List(ctx, &s2.ListAccessTokensArgs{
@@ -516,7 +591,10 @@ func ExampleAccessTokensClient_List() {
 }
 
 func ExampleAccessTokensClient_Iter() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 
 	iter := client.AccessTokens.Iter(ctx, nil)
@@ -530,7 +608,10 @@ func ExampleAccessTokensClient_Iter() {
 }
 
 func ExampleAccessTokensClient_Revoke() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	ctx := context.Background()
 
 	if err := client.AccessTokens.Revoke(ctx, s2.RevokeAccessTokenArgs{
@@ -543,7 +624,10 @@ func ExampleAccessTokensClient_Revoke() {
 }
 
 func ExampleMetricsClient_Account() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 
 	metrics, err := client.Metrics.Account(context.Background(), &s2.AccountMetricsArgs{
 		Set: s2.AccountMetricSetActiveBasins,
@@ -560,7 +644,10 @@ func ExampleMetricsClient_Account() {
 }
 
 func ExampleMetricsClient_Basin() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 
 	metrics, err := client.Metrics.Basin(context.Background(), &s2.BasinMetricsArgs{
 		Basin: "my-basin",
@@ -578,7 +665,10 @@ func ExampleMetricsClient_Basin() {
 }
 
 func ExampleMetricsClient_Stream() {
-	client := s2.New("your-access-token", nil)
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 
 	metrics, err := client.Metrics.Stream(context.Background(), &s2.StreamMetricsArgs{
 		Basin:  "my-basin",

@@ -26,7 +26,11 @@ type Output struct {
 }
 
 func ConnectOutput(ctx context.Context, config *OutputConfig) (*Output, error) {
-	stream := newStreamClient(config.Config, config.Stream)
+	client, err := newClient(config.Config)
+	if err != nil {
+		return nil, err
+	}
+	stream := client.Basin(config.Basin).Stream(s2.StreamName(config.Stream))
 
 	var opts *s2.AppendSessionOptions
 	if config.MaxInFlight > 0 {

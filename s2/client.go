@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -15,7 +16,6 @@ import (
 )
 
 const (
-	DefaultBaseURL             = "https://a.s2.dev/v1"
 	defaultRequestTimeout      = 5 * time.Second
 	defaultConnectionTimeout   = 3 * time.Second
 	defaultTCPKeepAlive        = 30 * time.Second
@@ -35,24 +35,19 @@ const (
 )
 
 type ClientOptions struct {
-	// Endpoint to connect to S2.
-	// Defaults to "https://a.s2.dev/v1".
-	// A custom BaseURL requires MakeBasinBaseURL, and vice versa.
-	BaseURL string
-	// HTTP client used for requests.
+	// Account and basin endpoints. Defaults to S2 Cloud: "a.s2.dev" and
+	// "{basin}.b.s2.dev".
+	Endpoints *Endpoints
+	// HTTP client used for unary requests.
 	HTTPClient *http.Client
-	// Allows customizing how basin endpoints are constructed.
-	// If provided, this function is used to derive the endpoint for a given basin.
-	// When provided, the "s2-basin" HTTP header is automatically included in basin-scoped requests.
-	MakeBasinBaseURL func(basin string) string
 	// Retry configuration.
 	RetryConfig *RetryConfig
 	// Get SDK level logs.
 	Logger *slog.Logger
-	// Overall timeout for HTTP requests.
+	// Overall timeout for HTTP requests. Must not be negative.
 	// Defaults to 5 seconds.
 	RequestTimeout time.Duration
-	// Timeout for establishing TCP connections.
+	// Timeout for establishing TCP connections. Must not be negative.
 	// For streaming HTTPS requests, this also includes the TLS handshake.
 	// Defaults to 3 seconds.
 	ConnectionTimeout time.Duration
@@ -100,24 +95,47 @@ func validateAccessToken(token string) error {
 	return nil
 }
 
-// Create a new Client.
-func New(accessToken string, opts *ClientOptions) *Client {
+// New creates a client that authenticates with accessToken. It fails with
+// a [ValidationError] if the token is empty or not a valid HTTP header
+// value, or if any option is invalid.
+func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	if err := validateAccessToken(accessToken); err != nil {
-		panic(err)
+		return nil, err
 	}
 	if opts == nil {
 		opts = &ClientOptions{}
 	}
-
-	baseURL := DefaultBaseURL
-	if opts.BaseURL != "" {
-		baseURL = normalizeBaseURL(opts.BaseURL)
+	if opts.RequestTimeout < 0 {
+		return nil, newValidationError("RequestTimeout must not be negative")
 	}
-	// Either endpoint alone would send the other kind of request, with this
-	// token, to S2 Cloud. An explicit DefaultBaseURL is S2 Cloud already.
-	if (opts.MakeBasinBaseURL == nil && baseURL != DefaultBaseURL) ||
-		(opts.MakeBasinBaseURL != nil && opts.BaseURL == "") {
-		panic(newValidationError("BaseURL and MakeBasinBaseURL must be set together"))
+	if opts.ConnectionTimeout < 0 {
+		return nil, newValidationError("ConnectionTimeout must not be negative")
+	}
+	switch opts.Compression {
+	case CompressionNone, CompressionGzip, CompressionZstd:
+	default:
+		return nil, newValidationError(fmt.Sprintf("unknown Compression %d", opts.Compression))
+	}
+	retryConfig, err := resolveRetryConfig(DefaultRetryConfig, opts.RetryConfig)
+	if err != nil {
+		return nil, err
+	}
+	endpoints := defaultEndpoints
+	if opts.Endpoints != nil {
+		endpoints = *opts.Endpoints
+	}
+	resolved, err := endpoints.resolve()
+	if err != nil {
+		return nil, err
+	}
+
+	connectionTimeout := opts.ConnectionTimeout
+	if connectionTimeout == 0 {
+		connectionTimeout = defaultConnectionTimeout
+	}
+	requestTimeout := opts.RequestTimeout
+	if requestTimeout == 0 {
+		requestTimeout = defaultRequestTimeout
 	}
 
 	// Work on a copy so the caller's client is never modified (spec C10).
@@ -125,17 +143,7 @@ func New(accessToken string, opts *ClientOptions) *Client {
 	if opts.HTTPClient != nil {
 		clientCopy := *opts.HTTPClient
 		httpClient = &clientCopy
-	}
-	if httpClient == nil {
-		requestTimeout := opts.RequestTimeout
-		if requestTimeout <= 0 {
-			requestTimeout = defaultRequestTimeout
-		}
-		connectionTimeout := opts.ConnectionTimeout
-		if connectionTimeout <= 0 {
-			connectionTimeout = defaultConnectionTimeout
-		}
-
+	} else {
 		httpClient = &http.Client{
 			Timeout:   requestTimeout,
 			Transport: newUnaryHTTPTransport(http.DefaultTransport, connectionTimeout),
@@ -158,43 +166,15 @@ func New(accessToken string, opts *ClientOptions) *Client {
 		userAgent: defaultUserAgent(),
 	}
 
-	customMakeBasinBaseURL := opts.MakeBasinBaseURL
-	var makeBasinBaseURL func(basin string) string
-	if customMakeBasinBaseURL == nil {
-		makeBasinBaseURL = func(basin string) string {
-			return fmt.Sprintf("https://%s.b.s2.dev/v1", basin)
-		}
-	} else {
-		makeBasinBaseURL = func(basin string) string {
-			return normalizeBaseURL(customMakeBasinBaseURL(basin))
-		}
-	}
-
-	retryConfig := opts.RetryConfig
-	if retryConfig == nil {
-		retryConfig = DefaultRetryConfig
-	}
-	retryConfig = withRetryDefaults(retryConfig)
-
-	connectionTimeout := opts.ConnectionTimeout
-	if connectionTimeout <= 0 {
-		connectionTimeout = defaultConnectionTimeout
-	}
-
-	requestTimeout := opts.RequestTimeout
-	if requestTimeout <= 0 {
-		requestTimeout = defaultRequestTimeout
-	}
-
 	c := &Client{
 		accessToken:        accessToken,
-		baseURL:            baseURL,
+		baseURL:            resolved.account.baseURL(""),
 		httpClient:         httpClient,
 		streamingClient:    createStreamingClient(connectionTimeout, streamingTLSConfig, streamingProxy),
-		makeBasinBaseURL:   makeBasinBaseURL,
+		makeBasinBaseURL:   resolved.basin.baseURL,
 		retryConfig:        retryConfig,
 		logger:             opts.Logger,
-		includeBasinHeader: opts.MakeBasinBaseURL != nil,
+		includeBasinHeader: !resolved.basin.basinPlaceholder,
 		connectionTimeout:  connectionTimeout,
 		requestTimeout:     requestTimeout,
 		compression:        opts.Compression,
@@ -206,7 +186,7 @@ func New(accessToken string, opts *ClientOptions) *Client {
 	c.Locations = &LocationsClient{client: c}
 	c.NetworkPolicies = &NetworkPoliciesClient{client: c}
 
-	return c
+	return c, nil
 }
 
 func newUnaryHTTPTransport(base http.RoundTripper, connectionTimeout time.Duration) *http.Transport {
@@ -369,47 +349,31 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 	return &schemeAwareTransport{https: httpsTransport, h2c: h2cTransport}
 }
 
-// Create a client using configuration from environment variables.
-// Environment variables: S2_ACCESS_TOKEN, S2_ACCOUNT_ENDPOINT, S2_BASIN_ENDPOINT.
-// ClientOptions fields override environment variables.
-// Panics if S2_ACCESS_TOKEN is not set, or if only one of S2_ACCOUNT_ENDPOINT
-// and S2_BASIN_ENDPOINT is set.
-func NewFromEnvironment(opts *ClientOptions) *Client {
-	if opts == nil {
-		opts = &ClientOptions{}
+// FromEnv creates a client from the S2_ACCESS_TOKEN, S2_ACCOUNT_ENDPOINT and
+// S2_BASIN_ENDPOINT environment variables, with other settings from opts.
+// Empty variables count as unset. It fails with a [ValidationError] if
+// S2_ACCESS_TOKEN is unset, if only one endpoint variable is set, or if
+// opts also sets Endpoints while the endpoint variables are set.
+func FromEnv(opts *ClientOptions) (*Client, error) {
+	token := os.Getenv(envAccessToken)
+	if token == "" {
+		return nil, newValidationError(envAccessToken + " must be set")
 	}
-
-	envConfig := loadConfigFromEnv()
-
-	if envConfig.AccessToken == "" {
-		panic(newValidationError("S2_ACCESS_TOKEN environment variable is required"))
+	endpoints, err := EndpointsFromEnv()
+	if err != nil {
+		return nil, err
 	}
-	if opts.BaseURL == "" && opts.MakeBasinBaseURL == nil {
-		envConfig.requireEndpointPair()
+	var merged ClientOptions
+	if opts != nil {
+		merged = *opts
 	}
-
-	effectiveOpts := &ClientOptions{
-		HTTPClient:        opts.HTTPClient,
-		RetryConfig:       opts.RetryConfig,
-		Logger:            opts.Logger,
-		RequestTimeout:    opts.RequestTimeout,
-		ConnectionTimeout: opts.ConnectionTimeout,
-		Compression:       opts.Compression,
+	if endpoints != nil {
+		if merged.Endpoints != nil {
+			return nil, newValidationError("Endpoints must not be set when " + envAccountEndpoint + " and " + envBasinEndpoint + " are set")
+		}
+		merged.Endpoints = endpoints
 	}
-
-	if opts.BaseURL != "" {
-		effectiveOpts.BaseURL = opts.BaseURL
-	} else if envConfig.AccountTemplate != nil {
-		effectiveOpts.BaseURL = envConfig.AccountTemplate.baseURL("")
-	}
-
-	if opts.MakeBasinBaseURL != nil {
-		effectiveOpts.MakeBasinBaseURL = opts.MakeBasinBaseURL
-	} else if envConfig.BasinTemplate != nil {
-		effectiveOpts.MakeBasinBaseURL = envConfig.BasinTemplate.baseURL
-	}
-
-	return New(envConfig.AccessToken, effectiveOpts)
+	return New(token, &merged)
 }
 
 // Create a new BasinClient.

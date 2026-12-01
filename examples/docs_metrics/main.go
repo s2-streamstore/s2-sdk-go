@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/s2-streamstore/s2-sdk-go/s2"
@@ -13,7 +14,10 @@ import (
 
 func main() {
 	ctx := context.Background()
-	client := s2.NewFromEnvironment(nil)
+	client, err := s2.FromEnv(nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 
 	// ANCHOR: metrics
 	now := time.Now().Unix()

@@ -22,7 +22,10 @@ func ConnectMultiStreamInput(ctx context.Context, config *InputConfig) (*MultiSt
 		config = &cfg
 	}
 
-	client := newClient(config.Config)
+	client, err := newClient(config.Config)
+	if err != nil {
+		return nil, err
+	}
 	basin := client.Basin(config.Basin)
 
 	sessionCtx, cancelSession := context.WithCancel(ctx)

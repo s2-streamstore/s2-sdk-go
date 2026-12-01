@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -17,16 +15,15 @@ type faultProxy struct {
 	endpoint  string
 	upstream  *url.URL
 	transport *http.Transport
-	ops       int
 }
 
-func newFaultProxy(t *testing.T, endpoint string, operations int) *faultProxy {
+func newFaultProxy(t *testing.T, endpoint string) *faultProxy {
 	t.Helper()
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &faultProxy{upstream: u, ops: operations}
+	p := &faultProxy{upstream: u}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP2(true)
 	protocols.SetUnencryptedHTTP2(true)
@@ -61,16 +58,8 @@ func newFaultProxy(t *testing.T, endpoint string, operations int) *faultProxy {
 }
 
 func (p *faultProxy) serveHTTP(w http.ResponseWriter, req *http.Request) {
-	parts := strings.SplitN(strings.TrimPrefix(req.URL.EscapedPath(), "/op/"), "/", 2)
-	id, err := strconv.Atoi(parts[0])
-	if err != nil || len(parts) != 2 || id < 0 || id >= p.ops {
-		http.Error(w, "invalid operation", http.StatusBadRequest)
-		return
-	}
 	request := req.Clone(req.Context())
 	request.URL.Scheme, request.URL.Host = p.upstream.Scheme, p.upstream.Host
-	request.URL.RawPath = "/" + parts[1]
-	request.URL.Path, _ = url.PathUnescape(request.URL.RawPath)
 	request.Host = p.upstream.Host
 	request.RequestURI = ""
 	response, err := p.transport.RoundTrip(request)

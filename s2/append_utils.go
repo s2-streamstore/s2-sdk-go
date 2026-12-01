@@ -208,32 +208,14 @@ func applyAppendSessionDefaults(opts *AppendSessionOptions, baseRetry *RetryConf
 		return nil, newValidationError(fmt.Sprintf("maxInflightBytes must be at least %d", minInflightBytes))
 	}
 
-	var effective RetryConfig
-	switch {
-	case baseRetry != nil:
-		effective = *baseRetry
-	case DefaultRetryConfig != nil:
-		effective = *DefaultRetryConfig
-	default:
-		effective = *DefaultRetryConfig
+	if baseRetry == nil {
+		baseRetry = DefaultRetryConfig
 	}
-
-	if userCfg := opts.RetryConfig; userCfg != nil {
-		if userCfg.MaxAttempts > 0 {
-			effective.MaxAttempts = userCfg.MaxAttempts
-		}
-		if userCfg.MinBaseDelay > 0 {
-			effective.MinBaseDelay = userCfg.MinBaseDelay
-		}
-		if userCfg.MaxBaseDelay > 0 {
-			effective.MaxBaseDelay = userCfg.MaxBaseDelay
-		}
-		if userCfg.AppendRetryPolicy != "" {
-			effective.AppendRetryPolicy = userCfg.AppendRetryPolicy
-		}
+	retryConfig, err := resolveRetryConfig(baseRetry, opts.RetryConfig)
+	if err != nil {
+		return nil, err
 	}
-
-	opts.RetryConfig = withRetryDefaults(&effective)
+	opts.RetryConfig = retryConfig
 
 	return opts, nil
 }

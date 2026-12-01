@@ -55,10 +55,9 @@ func TestBasinsEnsure(t *testing.T) {
 		return jsonResponse(http.StatusOK, ProvisionResultNoop, `{"name":"ensure-basin","location":"private-placement","created_at":"2026-05-22T00:00:00Z"}`), nil
 	})
 
-	client := New("token", &ClientOptions{
-		BaseURL:          "http://account.test",
-		MakeBasinBaseURL: testBasinBaseURL,
-		HTTPClient:       &http.Client{Transport: rt, Timeout: time.Second},
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  testEndpoints,
+		HTTPClient: &http.Client{Transport: rt, Timeout: time.Second},
 	})
 
 	resp, err := client.Basins.Ensure(context.Background(), EnsureBasinArgs{
@@ -120,12 +119,9 @@ func TestStreamsEnsure(t *testing.T) {
 		return jsonResponse(http.StatusCreated, ProvisionResultCreated, `{"name":"demo"}`), nil
 	})
 
-	client := New("token", &ClientOptions{
-		BaseURL:    "http://account.test",
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  testEndpoints,
 		HTTPClient: &http.Client{Transport: rt, Timeout: time.Second},
-		MakeBasinBaseURL: func(string) string {
-			return "http://basin.test"
-		},
 	})
 
 	resp, err := client.Basin("ensure-basin").Streams.Ensure(context.Background(), EnsureStreamArgs{

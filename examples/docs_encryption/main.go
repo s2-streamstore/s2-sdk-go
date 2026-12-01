@@ -24,7 +24,10 @@ func main() {
 		log.Fatal("S2_BASIN is required")
 	}
 
-	client := s2.New(accessToken, nil)
+	client, err := s2.New(accessToken, nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	basin := client.Basin(string(basinName))
 
 	{

@@ -20,7 +20,7 @@ func newUnaryTestStreamClient(client *http.Client, maxAttempts int) *StreamClien
 		baseURL:     "http://example.com/v1",
 		accessToken: "token",
 		httpClient:  client,
-		retryConfig: &RetryConfig{MaxAttempts: maxAttempts, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+		retryConfig: &RetryConfig{MaxAttempts: maxAttempts, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
 	}
 	return basin.Stream("test")
 }
@@ -142,11 +142,10 @@ func TestUnaryRequestTimeoutRetriesThenFailsWithTimeoutError(t *testing.T) {
 					<-req.Context().Done()
 					return nil, req.Context().Err()
 				})
-				client := New("token", &ClientOptions{
-					BaseURL:          "http://account.test",
-					MakeBasinBaseURL: testBasinBaseURL,
-					HTTPClient:       &http.Client{Transport: rt, Timeout: 20 * time.Millisecond},
-					RetryConfig:      &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+				client := newTestClient(t, &ClientOptions{
+					Endpoints:   testEndpoints,
+					HTTPClient:  &http.Client{Transport: rt, Timeout: 20 * time.Millisecond},
+					RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
 				})
 
 				err := tc.call(client)
@@ -173,11 +172,10 @@ func TestUnaryConnectTimeoutIsAConnectError(t *testing.T) {
 			rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return nil, dialErr
 			})
-			client := New("token", &ClientOptions{
-				BaseURL:          "http://account.test",
-				MakeBasinBaseURL: testBasinBaseURL,
-				HTTPClient:       &http.Client{Transport: rt},
-				RetryConfig:      &RetryConfig{MaxAttempts: 1},
+			client := newTestClient(t, &ClientOptions{
+				Endpoints:   testEndpoints,
+				HTTPClient:  &http.Client{Transport: rt},
+				RetryConfig: &RetryConfig{MaxAttempts: 1},
 			})
 			_, err := client.Basin("my-basin").Stream("s").CheckTail(context.Background())
 			var connectErr *ConnectError
@@ -193,11 +191,10 @@ func TestErrorMessagesNameTheCall(t *testing.T) {
 	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"try later"}`), nil
 	})
-	client := New("token", &ClientOptions{
-		BaseURL:          "http://account.test",
-		MakeBasinBaseURL: testBasinBaseURL,
-		HTTPClient:       &http.Client{Transport: rt},
-		RetryConfig:      &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  &http.Client{Transport: rt},
+		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
 	})
 	ctx := context.Background()
 	_, tailErr := client.Basin("my-basin").Stream("s").CheckTail(ctx)
@@ -248,11 +245,10 @@ func TestReadOnlyCallErrorsHaveNoSideEffects(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				rt := roundTripFunc(func(req *http.Request) (*http.Response, error) { return tc.fail(cancel, req) })
-				client := New("token", &ClientOptions{
-					BaseURL:          "http://account.test",
-					MakeBasinBaseURL: testBasinBaseURL,
-					HTTPClient:       &http.Client{Transport: rt, Timeout: tc.timeout},
-					RetryConfig:      &RetryConfig{MaxAttempts: 1},
+				client := newTestClient(t, &ClientOptions{
+					Endpoints:   testEndpoints,
+					HTTPClient:  &http.Client{Transport: rt, Timeout: tc.timeout},
+					RetryConfig: &RetryConfig{MaxAttempts: 1},
 				})
 				return do(ctx, client.Basin("my-basin").Stream("s"))
 			}
@@ -284,10 +280,9 @@ func TestUnaryTLSFailureIsAConnectError(t *testing.T) {
 		t.Error("request reached the server")
 	}))
 	defer server.Close()
-	client := New("token", &ClientOptions{
-		BaseURL:          server.URL,
-		MakeBasinBaseURL: func(string) string { return server.URL },
-		RetryConfig:      &RetryConfig{MaxAttempts: 1},
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   &Endpoints{Account: server.URL, Basin: server.URL},
+		RetryConfig: &RetryConfig{MaxAttempts: 1},
 	})
 	_, err := client.Basin("my-basin").Stream("s").Append(context.Background(), &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	var connectErr *ConnectError
@@ -307,11 +302,10 @@ func TestIndefiniteAppendFinalErrorNamesTheCall(t *testing.T) {
 		}
 		return jsonResponse(http.StatusForbidden, "", `{"code":"permission_denied","message":"no"}`), nil
 	})
-	client := New("token", &ClientOptions{
-		BaseURL:          "http://account.test",
-		MakeBasinBaseURL: testBasinBaseURL,
-		HTTPClient:       &http.Client{Transport: rt},
-		RetryConfig:      &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  &http.Client{Transport: rt},
+		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
 	})
 	_, err := client.Basin("my-basin").Stream("s").Append(context.Background(), &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	var indefinite *IndefiniteAppendError
@@ -335,11 +329,10 @@ func TestUnaryTLSErrorAfterSendIsNotAConnectError(t *testing.T) {
 		}
 		return nil, tls.RecordHeaderError{Msg: "oversized record received with length 20000"}
 	})
-	client := New("token", &ClientOptions{
-		BaseURL:          "http://account.test",
-		MakeBasinBaseURL: testBasinBaseURL,
-		HTTPClient:       &http.Client{Transport: rt},
-		RetryConfig:      &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyNoSideEffects},
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  &http.Client{Transport: rt},
+		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects},
 	})
 	_, err := client.Basin("my-basin").Stream("s").Append(context.Background(), &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	var lost *ConnectionLostError

@@ -16,7 +16,7 @@ import (
 // s2-attempt is one more than the retries consumed from the current budget,
 // which resets on progress (spec T4).
 func TestAttemptHeaderCountsRetriesInBudget(t *testing.T) {
-	retryCfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
+	retryCfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
 	respond := func(req *http.Request, status int, body []byte) *http.Response {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header), Request: req}
 	}
@@ -43,11 +43,10 @@ func TestAttemptHeaderCountsRetriesInBudget(t *testing.T) {
 				}
 				return respond(req, http.StatusOK, nil), nil
 			})
-			client := New("token", &ClientOptions{
-				BaseURL:          "http://account.test",
-				MakeBasinBaseURL: testBasinBaseURL,
-				HTTPClient:       &http.Client{Transport: rt, Timeout: time.Second},
-				RetryConfig:      retryCfg,
+			client := newTestClient(t, &ClientOptions{
+				Endpoints:   testEndpoints,
+				HTTPClient:  &http.Client{Transport: rt, Timeout: time.Second},
+				RetryConfig: retryCfg,
 			})
 			if err := tc.call(context.Background(), client); err != nil {
 				t.Fatalf("call: %v", err)

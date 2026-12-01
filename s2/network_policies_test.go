@@ -21,10 +21,9 @@ func TestNetworkPoliciesIterPagesBySlug(t *testing.T) {
 			{"id":"b.n2","slug":"b","created_at":"2026-01-01T00:00:00Z","policy":{"public_net":{"some-future-kind":{}},"private_net":{"aws":{"vpce_ids":["vpce-0123456789abcdef0"]}}}}]}`), nil
 	})
 
-	client := New("token", &ClientOptions{
-		BaseURL:          "http://account.test",
-		MakeBasinBaseURL: testBasinBaseURL,
-		HTTPClient:       &http.Client{Transport: rt, Timeout: time.Second},
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  testEndpoints,
+		HTTPClient: &http.Client{Transport: rt, Timeout: time.Second},
 	})
 
 	var policies []NetworkPolicyInfo

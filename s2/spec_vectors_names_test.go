@@ -19,7 +19,7 @@ func (c nameVector) label() string { return c.Rule + " " + c.Basin }
 func TestSpecVectorsNames(t *testing.T) {
 	runVectors(t, "names.json", func(t *testing.T, c nameVector) {
 		ctx := context.Background()
-		client, rec := newRecordingClient()
+		client, rec := newRecordingClient(t)
 
 		_, err := client.Basins.Create(ctx, CreateBasinArgs{Basin: BasinName(c.Basin)})
 		expectOutcome(t, "Basins.Create", sendOutcome(err, rec), c.Expect)

@@ -18,7 +18,7 @@ func main() {
 	defer cancel()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	client := s2.NewFromEnvironment(&s2.ClientOptions{
+	client, err := s2.FromEnv(&s2.ClientOptions{
 		Logger:         logger,
 		RequestTimeout: 12 * time.Second,
 		RetryConfig: &s2.RetryConfig{
@@ -26,6 +26,9 @@ func main() {
 			AppendRetryPolicy: s2.AppendRetryPolicyAll,
 		},
 	})
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
 	basin := client.Basin("<your-basin>")
 
 	if _, err := basin.Streams.Create(ctx, s2.CreateStreamArgs{Stream: "<your-stream>"}); err != nil {

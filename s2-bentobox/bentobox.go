@@ -40,11 +40,10 @@ func (nopLogger) Errorf(string, ...any) {}
 func (nopLogger) Error(string)          {}
 func (nopLogger) With(...any) Logger    { return nopLogger{} }
 
-func newClient(config *Config) *s2.Client {
-	return s2.New(config.AccessToken, s2.LoadConfigFromEnv())
-}
-
-func newStreamClient(config *Config, stream string) *s2.StreamClient {
-	client := newClient(config)
-	return client.Basin(config.Basin).Stream(s2.StreamName(stream))
+func newClient(config *Config) (*s2.Client, error) {
+	endpoints, err := s2.EndpointsFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return s2.New(config.AccessToken, &s2.ClientOptions{Endpoints: endpoints})
 }
