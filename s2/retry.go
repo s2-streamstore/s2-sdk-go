@@ -113,7 +113,7 @@ func (c *RetryConfig) delays() (time.Duration, time.Duration) {
 }
 
 func withRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
-	return labeled(op, operation, func(operation func(context.Context) (T, error)) (T, error) {
+	return labeled(ctx, op, operation, func(ctx context.Context, operation func(context.Context) (T, error)) (T, error) {
 		return retryOperation(ctx, config, logger, nil, operation)
 	})
 }
@@ -122,19 +122,30 @@ func withRetries[T any](ctx context.Context, op opScope, config *RetryConfig, lo
 // such as issuing an access token: an attempt that may have taken effect is
 // never repeated, or a lost success would come back as a conflict (spec T2d).
 func withDefiniteRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
-	return labeled(op, operation, func(operation func(context.Context) (T, error)) (T, error) {
+	return labeled(ctx, op, operation, func(ctx context.Context, operation func(context.Context) (T, error)) (T, error) {
 		return retryOperation(ctx, config, logger, hasNoSideEffects, operation)
 	})
 }
 
 // labeled runs operation through retry, counting its attempts, and labels
-// the final error with op (spec E7).
-func labeled[T any](op opScope, operation func(context.Context) (T, error), retry func(func(context.Context) (T, error)) (T, error)) (T, error) {
+// the final error with op (spec E7). The call fails with ClientClosedError
+// once its client is closed, and with AbortedError if the client closes while
+// it runs (spec C12).
+func labeled[T any](ctx context.Context, op opScope, operation func(context.Context) (T, error), retry func(context.Context, func(context.Context) (T, error)) (T, error)) (T, error) {
+	bound, release, err := op.life.bind(ctx)
+	if err != nil {
+		var zero T
+		return zero, op.fail(err, 0)
+	}
+	defer release()
 	attempts := 0
-	result, err := retry(func(ctx context.Context) (T, error) {
+	result, err := retry(bound, func(ctx context.Context) (T, error) {
 		attempts++
 		return operation(ctx)
 	})
+	if _, aborted := err.(*AbortedError); aborted && closedBy(bound) {
+		err = newAbortedError(nil)
+	}
 	return result, op.fail(err, attempts)
 }
 
@@ -285,7 +296,7 @@ func calculateRetryBackoff(config *RetryConfig, attempt int) time.Duration {
 }
 
 func withAppendRetries(ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
-	return labeled(op, operation, func(operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
+	return labeled(ctx, op, operation, func(ctx context.Context, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
 		return appendRetryLoop(ctx, config, logger, operation)
 	})
 }

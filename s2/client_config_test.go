@@ -93,7 +93,7 @@ func TestUnaryHTTPTransport_FallsBackForCustomDefault(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			transport := newUnaryHTTPTransport(tc.base, 11*time.Second)
+			transport := newUnaryHTTPTransport(tc.base, 11*time.Second, nil)
 
 			if transport.DialContext == nil {
 				t.Fatal("expected a configured dialer")

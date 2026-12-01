@@ -25,7 +25,7 @@ type BasinsIterator struct {
 
 // List basins.
 func (b *BasinsClient) List(ctx context.Context, args *ListBasinsArgs) (*ListBasinsResponse, error) {
-	op := accountOp("list_basins", true)
+	op := accountOp("list_basins", true).on(b.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -114,7 +114,7 @@ func (it *BasinsIterator) Err() error {
 
 // Create a basin.
 func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*BasinInfo, error) {
-	op := basinOp("create_basin", args.Basin, false)
+	op := basinOp("create_basin", args.Basin, false).on(b.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -157,7 +157,7 @@ func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*Basin
 // It returns [ProvisionResultCreated] with the basin info if the basin was newly created,
 // [ProvisionResultUpdated] if its config changed, or [ProvisionResultNoop] if no write was needed.
 func (b *BasinsClient) Ensure(ctx context.Context, args EnsureBasinArgs) (*EnsureBasinResponse, error) {
-	op := basinOp("ensure_basin", args.Basin, false)
+	op := basinOp("ensure_basin", args.Basin, false).on(b.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -202,7 +202,7 @@ func (b *BasinsClient) Ensure(ctx context.Context, args EnsureBasinArgs) (*Ensur
 
 // Delete a basin.
 func (b *BasinsClient) Delete(ctx context.Context, basinName BasinName) error {
-	op := basinOp("delete_basin", basinName, false)
+	op := basinOp("delete_basin", basinName, false).on(b.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -232,7 +232,7 @@ func (b *BasinsClient) Delete(ctx context.Context, basinName BasinName) error {
 
 // Get basin configuration.
 func (b *BasinsClient) GetConfig(ctx context.Context, basinName BasinName) (*BasinConfig, error) {
-	op := basinOp("get_basin_config", basinName, true)
+	op := basinOp("get_basin_config", basinName, true).on(b.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -263,7 +263,7 @@ func (b *BasinsClient) GetConfig(ctx context.Context, basinName BasinName) (*Bas
 
 // Reconfigure a basin.
 func (b *BasinsClient) Reconfigure(ctx context.Context, args ReconfigureBasinArgs) (*BasinConfig, error) {
-	op := basinOp("reconfigure_basin", args.Basin, false)
+	op := basinOp("reconfigure_basin", args.Basin, false).on(b.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}

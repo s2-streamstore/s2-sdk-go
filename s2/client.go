@@ -68,6 +68,7 @@ type Client struct {
 	requestTimeout     time.Duration
 	connectionTimeout  time.Duration
 	compression        CompressionType
+	life               *clientLifecycle
 
 	// Client for access tokens.
 	AccessTokens *AccessTokensClient
@@ -138,6 +139,8 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 		requestTimeout = defaultRequestTimeout
 	}
 
+	life := newClientLifecycle()
+
 	// Work on a copy so the caller's client is never modified (spec C10).
 	var httpClient *http.Client
 	if opts.HTTPClient != nil {
@@ -146,7 +149,7 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	} else {
 		httpClient = &http.Client{
 			Timeout:   requestTimeout,
-			Transport: newUnaryHTTPTransport(http.DefaultTransport, connectionTimeout),
+			Transport: newUnaryHTTPTransport(http.DefaultTransport, connectionTimeout, life),
 		}
 	}
 	baseTransport := httpClient.Transport
@@ -170,7 +173,7 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 		accessToken:        accessToken,
 		baseURL:            resolved.account.baseURL(""),
 		httpClient:         httpClient,
-		streamingClient:    createStreamingClient(connectionTimeout, streamingTLSConfig, streamingProxy),
+		streamingClient:    createStreamingClient(connectionTimeout, streamingTLSConfig, streamingProxy, life),
 		makeBasinBaseURL:   resolved.basin.baseURL,
 		retryConfig:        retryConfig,
 		logger:             opts.Logger,
@@ -178,6 +181,7 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 		connectionTimeout:  connectionTimeout,
 		requestTimeout:     requestTimeout,
 		compression:        opts.Compression,
+		life:               life,
 	}
 
 	c.AccessTokens = &AccessTokensClient{client: c}
@@ -189,7 +193,7 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	return c, nil
 }
 
-func newUnaryHTTPTransport(base http.RoundTripper, connectionTimeout time.Duration) *http.Transport {
+func newUnaryHTTPTransport(base http.RoundTripper, connectionTimeout time.Duration, life *clientLifecycle) *http.Transport {
 	transport, ok := base.(*http.Transport)
 	if ok && transport != nil {
 		// Preserve the base transport's proxy, TLS, connection-pooling, and timeout settings.
@@ -199,10 +203,10 @@ func newUnaryHTTPTransport(base http.RoundTripper, connectionTimeout time.Durati
 		transport = &http.Transport{}
 	}
 
-	transport.DialContext = (&net.Dialer{
+	transport.DialContext = life.trackDial((&net.Dialer{
 		Timeout:   connectionTimeout,
 		KeepAlive: defaultTCPKeepAlive,
-	}).DialContext
+	}).DialContext)
 	transport.TLSHandshakeTimeout = connectionTimeout
 	transport.ForceAttemptHTTP2 = true
 	transport.MaxIdleConnsPerHost = defaultMaxIdleConnsPerHost
@@ -233,9 +237,9 @@ func (t *schemeAwareTransport) CloseIdleConnections() {
 	t.h2c.CloseIdleConnections()
 }
 
-func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig) *http.Client {
+func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig, life *clientLifecycle) *http.Client {
 	newTransport := func() http.RoundTripper {
-		return newStreamingTransport(connectionTimeout, tlsConfig, proxy)
+		return newStreamingTransport(connectionTimeout, tlsConfig, proxy, life)
 	}
 
 	return &http.Client{
@@ -247,7 +251,7 @@ func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Confi
 	}
 }
 
-func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig) http.RoundTripper {
+func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig, life *clientLifecycle) http.RoundTripper {
 	if tlsConfig != nil {
 		tlsConfig = tlsConfig.Clone()
 	}
@@ -257,6 +261,16 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		tlsConfig:   tlsConfig,
 	}
 
+	dialPlain := life.trackDial(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dialer.dial(ctx, schemeHTTP, network, addr)
+	})
+	dialForTLS := life.trackDial(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dialer.dial(ctx, schemeHTTPS, network, addr)
+	})
+
+	// The receive windows keep net/http's defaults, 4 MiB per stream and
+	// 1 GiB per connection, so a connection's full set of paused read sessions
+	// can't stall the rest (spec C13d).
 	newHTTP2Config := func() *http.HTTP2Config {
 		return &http.HTTP2Config{
 			MaxReadFrameSize:            http2MaxReadFrameSize,
@@ -269,7 +283,7 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 	dialContext := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, connectionTimeout)
 		defer cancel()
-		conn, err := dialer.dial(dialCtx, schemeHTTP, network, addr)
+		conn, err := dialPlain(dialCtx, network, addr)
 		if err != nil {
 			if ctx.Err() == nil {
 				return nil, &ConnectError{Message: err.Error(), cause: err}
@@ -292,7 +306,7 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 			return err
 		}
 
-		conn, err := dialer.dial(dialCtx, schemeHTTPS, network, addr)
+		conn, err := dialForTLS(dialCtx, network, addr)
 		if err != nil {
 			return nil, wrapConnectErr(err)
 		}
@@ -449,6 +463,19 @@ var moduleVersion = func() string {
 	}
 	return ""
 }()
+
+// Close closes the client (spec C12). It aborts every session opened from
+// the client, fails calls in progress with [AbortedError], and closes the
+// connections the client opened, without waiting on network I/O. Later calls
+// and sessions on the client or its handles fail with [ClientClosedError].
+// Close always returns nil, and calling it again does nothing.
+//
+// Connections of a caller-supplied ClientOptions.HTTPClient belong to the
+// caller and stay open.
+func (c *Client) Close() error {
+	c.life.close()
+	return nil
+}
 
 // Format keeps the access token out of every fmt verb, including %+v and %#v,
 // which would otherwise print unexported fields (spec L3).

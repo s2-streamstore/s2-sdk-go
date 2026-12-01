@@ -87,7 +87,7 @@ func (s *StreamClient) getHTTPClient() *http.Client {
 // Check the tail of the stream.
 // Returns the next sequence number and timestamp to be assigned (tail).
 func (s *StreamClient) CheckTail(ctx context.Context) (*TailResponse, error) {
-	op := streamOp("check_tail", BasinName(s.basinClient.name), s.name, true)
+	op := streamOp("check_tail", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}

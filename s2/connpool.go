@@ -8,8 +8,9 @@ import (
 	"sync/atomic"
 )
 
-// Sessions allowed to share one connection before another is opened.
-const maxSessionsPerConnection = 4
+// Requests allowed to share one connection before another is opened
+// (spec C13a).
+const maxSessionsPerConnection = 50
 
 // spreadTransport spreads streaming requests across transports per host.
 type spreadTransport struct {

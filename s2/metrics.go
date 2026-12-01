@@ -59,7 +59,7 @@ type MetricsClient struct {
 }
 
 func (m *MetricsClient) Account(ctx context.Context, args *AccountMetricsArgs) (*MetricSetResponse, error) {
-	op := accountOp("get_account_metrics", true)
+	op := accountOp("get_account_metrics", true).on(m.client)
 	resp, err := m.account(ctx, op, args)
 	return resp, op.fail(err, 0)
 }
@@ -78,7 +78,7 @@ func (m *MetricsClient) account(ctx context.Context, op opScope, args *AccountMe
 }
 
 func (m *MetricsClient) Basin(ctx context.Context, args *BasinMetricsArgs) (*MetricSetResponse, error) {
-	op := accountOp("get_basin_metrics", true)
+	op := accountOp("get_basin_metrics", true).on(m.client)
 	if args != nil {
 		op.basin = args.Basin
 	}
@@ -107,7 +107,7 @@ func (m *MetricsClient) basin(ctx context.Context, op opScope, args *BasinMetric
 }
 
 func (m *MetricsClient) Stream(ctx context.Context, args *StreamMetricsArgs) (*MetricSetResponse, error) {
-	op := accountOp("get_stream_metrics", true)
+	op := accountOp("get_stream_metrics", true).on(m.client)
 	if args != nil {
 		op.basin, op.stream = args.Basin, args.Stream
 	}

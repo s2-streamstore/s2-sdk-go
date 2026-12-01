@@ -129,6 +129,27 @@ func (e *ValidationError) HasNoSideEffects() bool {
 	return true
 }
 
+// ClientClosedError reports a call made after [Client.Close] (spec C12).
+// Nothing was sent.
+type ClientClosedError struct {
+	Message string
+	call    errorContext
+}
+
+func (e *ClientClosedError) Error() string {
+	return e.call.format(e.Message)
+}
+
+// IsRetryable is always false: the client stays closed.
+func (e *ClientClosedError) IsRetryable() bool {
+	return false
+}
+
+// HasNoSideEffects is always true: nothing was sent.
+func (e *ClientClosedError) HasNoSideEffects() bool {
+	return true
+}
+
 // TimeoutError reports that a request, an append session's ack, or a read
 // session's next message took longer than its timeout (spec T7b, T7c, T7d).
 type TimeoutError struct {
@@ -520,7 +541,12 @@ type AbortedError struct {
 	call          errorContext
 }
 
+// newAbortedError reports an abort. cause is the context's error, or nil when
+// the client closed (spec C12).
 func newAbortedError(cause error) *AbortedError {
+	if cause == nil {
+		return &AbortedError{Message: "aborted: client closed"}
+	}
 	return &AbortedError{Message: fmt.Sprintf("aborted: %v", cause), cause: cause}
 }
 
@@ -528,7 +554,7 @@ func (e *AbortedError) Error() string {
 	return e.call.format(e.Message)
 }
 
-// Unwrap returns the context's error.
+// Unwrap returns the context's error, or nil when the client closed.
 func (e *AbortedError) Unwrap() error {
 	return e.cause
 }
@@ -658,6 +684,7 @@ func (e *SeqNumMismatchError) RootCause() S2Error       { return e }
 func (e *FencingTokenMismatchError) RootCause() S2Error { return e }
 func (e *ReadUnwrittenError) RootCause() S2Error        { return e }
 func (e *ValidationError) RootCause() S2Error           { return e }
+func (e *ClientClosedError) RootCause() S2Error         { return e }
 func (e *ProtocolError) RootCause() S2Error             { return e }
 func (e *TimeoutError) RootCause() S2Error              { return e }
 func (e *ConnectError) RootCause() S2Error              { return e }
@@ -666,6 +693,7 @@ func (e *AbortedError) RootCause() S2Error              { return e }
 
 func (e *ServerError) callContext() errorContext           { return e.call }
 func (e *ValidationError) callContext() errorContext       { return e.call }
+func (e *ClientClosedError) callContext() errorContext     { return e.call }
 func (e *ProtocolError) callContext() errorContext         { return e.call }
 func (e *TimeoutError) callContext() errorContext          { return e.call }
 func (e *ConnectError) callContext() errorContext          { return e.call }
@@ -699,6 +727,12 @@ func (e *ReadUnwrittenError) withContext(c errorContext) S2Error {
 }
 
 func (e *ValidationError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *ClientClosedError) withContext(c errorContext) S2Error {
 	cp := *e
 	cp.call = c
 	return &cp
@@ -758,6 +792,17 @@ type opScope struct {
 	basin     string
 	stream    string
 	readOnly  bool
+	// life is the client the call runs on, or nil in tests that build
+	// handles without one.
+	life *clientLifecycle
+}
+
+// on binds the call to c, so it fails once c is closed (spec C12).
+func (op opScope) on(c *Client) opScope {
+	if c != nil {
+		op.life = c.life
+	}
+	return op
 }
 
 func accountOp(operation string, readOnly bool) opScope {

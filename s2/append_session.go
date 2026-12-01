@@ -32,12 +32,15 @@ type AppendSession struct {
 
 	// op names the session in its errors (spec E7).
 	op opScope
-	// parentCtx is the context the session was opened with; canceling it
-	// aborts the session (spec A8c).
-	parentCtx  context.Context
-	pumpCtx    context.Context
-	pumpCancel context.CancelFunc
-	pumpDone   chan struct{}
+	// parentCtx is the context the session was opened with, bound to the
+	// client; canceling it or closing the client aborts the session (spec A8c,
+	// C12).
+	parentCtx context.Context
+	// releaseClient stops watching the client once the pump stops.
+	releaseClient func()
+	pumpCtx       context.Context
+	pumpCancel    context.CancelFunc
+	pumpDone      chan struct{}
 
 	readWG sync.WaitGroup
 
@@ -71,7 +74,7 @@ func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOpt
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	op := streamOp("append_session", BasinName(s.basinClient.name), s.name, false)
+	op := streamOp("append_session", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
 	if err := s.basinClient.invalidNameErr; err != nil {
 		return nil, op.fail(err, 0)
 	}
@@ -80,20 +83,25 @@ func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOpt
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
+	ctx, releaseClient, err := op.life.bind(ctx)
+	if err != nil {
+		return nil, op.fail(err, 0)
+	}
 	pumpCtx, pumpCancel := context.WithCancel(ctx)
 
 	session := &AppendSession{
-		streamClient: s,
-		options:      opts,
-		capacity:     newCapacityTracker(int64(opts.MaxInflightBytes), int(opts.MaxInflightBatches)),
-		sessionRefs:  make(map[*transportAppendSession]int),
-		op:           op,
-		parentCtx:    ctx,
-		pumpCtx:      pumpCtx,
-		pumpCancel:   pumpCancel,
-		pumpDone:     make(chan struct{}),
-		closeDone:    make(chan struct{}),
-		wakeup:       make(chan struct{}, 1),
+		streamClient:  s,
+		options:       opts,
+		capacity:      newCapacityTracker(int64(opts.MaxInflightBytes), int(opts.MaxInflightBatches)),
+		sessionRefs:   make(map[*transportAppendSession]int),
+		op:            op,
+		parentCtx:     ctx,
+		releaseClient: releaseClient,
+		pumpCtx:       pumpCtx,
+		pumpCancel:    pumpCancel,
+		pumpDone:      make(chan struct{}),
+		closeDone:     make(chan struct{}),
+		wakeup:        make(chan struct{}, 1),
 	}
 
 	go session.runPump()
@@ -296,6 +304,11 @@ func (r *AppendSession) enqueueReservedEntry(input *AppendInput, size int64) (*i
 // the main session loop that processes the inflight queue
 func (r *AppendSession) runPump() {
 	defer close(r.pumpDone)
+	defer func() {
+		if r.releaseClient != nil {
+			r.releaseClient()
+		}
+	}()
 
 	timer := time.NewTimer(time.Hour)
 	stopAppendPumpTimer(timer)
@@ -307,9 +320,9 @@ func (r *AppendSession) runPump() {
 		select {
 		case <-r.pumpCtx.Done():
 			var err error = newSessionClosedError(nil)
-			if cause := r.parentCtx.Err(); cause != nil {
+			if r.parentCtx.Err() != nil {
 				// An abort is not an attempt failure, so it counts no attempts.
-				err = r.op.fail(newAbortedError(cause), 0)
+				err = r.op.fail(newAbortedError(abortCause(r.parentCtx)), 0)
 			}
 			r.failAllInflight(err)
 			return
