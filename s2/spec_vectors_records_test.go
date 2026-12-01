@@ -38,23 +38,6 @@ type recordVector struct {
 	Expect json.RawMessage `json:"expect"`
 }
 
-// expectedOutcome reads an outcome string, taking the if_representable branch
-// because a uint64 represents every value these cases derive.
-func (c recordVector) expectedOutcome(t *testing.T) string {
-	t.Helper()
-	var s string
-	if json.Unmarshal(c.Expect, &s) == nil {
-		return s
-	}
-	var branches struct {
-		IfRepresentable string `json:"if_representable"`
-	}
-	if err := json.Unmarshal(c.Expect, &branches); err != nil || branches.IfRepresentable == "" {
-		t.Fatalf("unexpected expect: %s", c.Expect)
-	}
-	return branches.IfRepresentable
-}
-
 // spec: r1 A2a, A2b, A2c, A2e, D2, D3
 func TestSpecVectorsRecords(t *testing.T) {
 	runVectors(t, "records.json", func(t *testing.T, c recordVector) {
@@ -80,7 +63,7 @@ func TestSpecVectorsRecords(t *testing.T) {
 				}
 				return
 			}
-			expectOutcome(t, "Append", appendOutcome(&AppendInput{Records: []AppendRecord{record}}), c.expectedOutcome(t))
+			expectOutcome(t, "Append", appendOutcome(&AppendInput{Records: []AppendRecord{record}}), expectString(t, c.Expect))
 
 		case c.Batch != nil:
 			input := &AppendInput{Records: make([]AppendRecord, c.Batch.Count)}
@@ -91,11 +74,11 @@ func TestSpecVectorsRecords(t *testing.T) {
 				v := c.Batch.MatchSeqNum.uint64Value(t)
 				input.MatchSeqNum = &v
 			}
-			expectOutcome(t, "Append", appendOutcome(input), c.expectedOutcome(t))
+			expectOutcome(t, "Append", appendOutcome(input), expectString(t, c.Expect))
 
 		case c.FencingToken != nil:
 			input := &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}, FencingToken: c.FencingToken}
-			expectOutcome(t, "Append", appendOutcome(input), c.expectedOutcome(t))
+			expectOutcome(t, "Append", appendOutcome(input), expectString(t, c.Expect))
 
 		case c.Fence != nil:
 			record := NewFenceCommandRecord(c.Fence.Token, c.Fence.Timestamp.optionalUint64(t))
@@ -158,14 +141,14 @@ func expectCommandRecord(t *testing.T, record AppendRecord, expect json.RawMessa
 	if got := hex.EncodeToString(record.Body); got != want.BodyHex {
 		t.Errorf("body: got %s, want %s", got, want.BodyHex)
 	}
-	if got, wantTS := fmtTimestamp(record.Timestamp), fmtTimestamp(want.Timestamp.optionalUint64(t)); got != wantTS {
+	if got, wantTS := fmtUint64(record.Timestamp), fmtUint64(want.Timestamp.optionalUint64(t)); got != wantTS {
 		t.Errorf("timestamp: got %s, want %s", got, wantTS)
 	}
 }
 
-func fmtTimestamp(ts *uint64) string {
+func fmtUint64(ts *uint64) string {
 	if ts == nil {
-		return "none"
+		return unsetLabel
 	}
 	return fmt.Sprint(*ts)
 }
