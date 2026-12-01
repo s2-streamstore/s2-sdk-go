@@ -139,7 +139,7 @@ func parseHTTPError(resp *http.Response) error {
 // withRetryAfter records a valid retry-after-ms response header on err; a
 // malformed value is ignored (spec T3).
 func withRetryAfter(err error, header http.Header) error {
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(err, &s2Err) {
 		return err
 	}
@@ -460,12 +460,12 @@ func isRetryableReadError(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
-	var classified classifiedError
+	var classified S2Error
 	return errors.As(err, &classified) && classified.IsRetryable()
 }
 
 func shouldRetryError(err error, config *RetryConfig) bool {
-	var classified classifiedError
+	var classified S2Error
 	if !errors.As(err, &classified) || !classified.IsRetryable() {
 		return false
 	}

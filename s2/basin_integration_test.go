@@ -47,7 +47,7 @@ func waitForBasinActive(ctx context.Context, t *testing.T, client *s2.Client, na
 		if err == nil {
 			return
 		}
-		var s2Err *s2.S2Error
+		var s2Err *s2.ServerError
 		if errors.As(err, &s2Err) && s2Err.Code == "unavailable" {
 			time.Sleep(500 * time.Millisecond)
 			continue
@@ -57,7 +57,7 @@ func waitForBasinActive(ctx context.Context, t *testing.T, client *s2.Client, na
 }
 
 func isFreeTierLimitation(err error) bool {
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if errors.As(err, &s2Err) && s2Err.Code == "invalid" {
 		msg := strings.ToLower(s2Err.Message)
 		return strings.Contains(msg, "free tier")
@@ -996,7 +996,7 @@ func TestCreateBasin_DuplicateName(t *testing.T) {
 	waitForBasinActive(ctx, t, client, basinName)
 
 	_, err = client.Basins.Create(ctx, s2.CreateBasinArgs{Basin: basinName})
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 409 {
 		t.Errorf("Expected 409 conflict, got: %v", err)
 	}
@@ -1026,7 +1026,7 @@ func TestCreateBasin_WhileSameNameDeleting(t *testing.T) {
 	}
 
 	_, err = client.Basins.Create(ctx, s2.CreateBasinArgs{Basin: basinName})
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if errors.As(err, &s2Err) {
 		if s2Err.Code == "basin_deletion_pending" {
 			t.Log("Got expected basin_deletion_pending error")
@@ -1065,7 +1065,7 @@ func TestCreateBasin_InvalidRetentionAgeZero(t *testing.T) {
 		},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -1113,7 +1113,7 @@ func TestGetBasinConfig_NonExistent(t *testing.T) {
 	client := testClient(t)
 	_, err := client.Basins.GetConfig(ctx, "nonexistent-basin-name-12345")
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 404 {
 		t.Errorf("Expected 404 error, got: %v", err)
 	}
@@ -1243,7 +1243,7 @@ func TestDeleteBasin_AlreadyDeleting(t *testing.T) {
 
 	err = client.Basins.Delete(ctx, basinName)
 	if err != nil {
-		var s2Err *s2.S2Error
+		var s2Err *s2.ServerError
 		if errors.As(err, &s2Err) && s2Err.Status == 404 {
 			t.Log("Basin already fully deleted")
 			return
@@ -1470,7 +1470,7 @@ func TestCreateStreamOnRead_AutoCreate(t *testing.T) {
 		SeqNum: s2.Ptr[uint64](0),
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
 		t.Fatalf("Expected 416 error for empty stream auto-created on read, got: %v", err)
 	}
@@ -1513,7 +1513,7 @@ func TestCreateStreamOnRead_DefaultStreamConfigApplied(t *testing.T) {
 		SeqNum: s2.Ptr[uint64](0),
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
 		t.Fatalf("Expected 416 error for empty stream auto-created on read, got: %v", err)
 	}
@@ -2004,7 +2004,7 @@ func TestReconfigureBasin_NonExistent(t *testing.T) {
 		},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 404 {
 		t.Errorf("Expected 404 error, got: %v", err)
 	}
@@ -2037,7 +2037,7 @@ func TestReconfigureBasin_DeletingBasin(t *testing.T) {
 		},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if errors.As(err, &s2Err) {
 		if s2Err.Code == "basin_deletion_pending" {
 			t.Log("Got expected basin_deletion_pending error")
@@ -2164,7 +2164,7 @@ func TestReconfigureBasin_InvalidRetentionAgeZero(t *testing.T) {
 		},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}

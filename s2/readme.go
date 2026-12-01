@@ -255,13 +255,13 @@ A network policy restricts where a token may be used from:
 
 # Error Handling
 
-Errors from the server are [*S2Error], which includes the status code and
+Errors from the server are [*ServerError], which includes the status code and
 other info. Invalid input fails with [*ValidationError], a response the SDK
 can't use fails with [*ProtocolError], and a timeout fails with [*TimeoutError].
 
 	ack, err := stream.Append(ctx, input)
 	if err != nil {
-		var s2Err *s2.S2Error
+		var s2Err *s2.ServerError
 		if errors.As(err, &s2Err) {
 			fmt.Printf("S2 error: %s (status %d, retryable: %v)\n",
 				s2Err.Message, s2Err.Status, s2Err.IsRetryable())

@@ -69,7 +69,7 @@ func withRetries[T any](ctx context.Context, config *RetryConfig, logger *slog.L
 // such as issuing an access token: an attempt that may have taken effect is
 // never repeated, or a lost success would come back as a conflict (spec T2d).
 func withDefiniteRetries[T any](ctx context.Context, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
-	return retryOperation(ctx, config, logger, HasNoSideEffects, operation)
+	return retryOperation(ctx, config, logger, hasNoSideEffects, operation)
 }
 
 // retryOperation retries operation per config; a non-nil safeToRepeat must
@@ -108,7 +108,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 			return zero, err
 		}
 
-		var classified classifiedError
+		var classified S2Error
 		if !errors.As(err, &classified) {
 			return zero, err
 		}
@@ -128,7 +128,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 			"delay", delay,
 			"error", err,
 		}
-		var s2Err *S2Error
+		var s2Err *ServerError
 		if errors.As(err, &s2Err) {
 			logArgs = append(logArgs, "status", s2Err.Status, "code", s2Err.Code)
 		}
@@ -179,7 +179,7 @@ func waitForRetryBackoff(ctx context.Context, delay time.Duration) error {
 // MaxBaseDelay (spec T3).
 func retryDelay(config *RetryConfig, attempt int, err error) time.Duration {
 	delay := calculateRetryBackoff(config, attempt)
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if errors.As(err, &s2Err) && s2Err.retryAfter > delay {
 		return s2Err.retryAfter
 	}
@@ -254,7 +254,7 @@ func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Lo
 			return nil, withPriorUncertainty(err, priorUncertainty)
 		}
 
-		if !HasNoSideEffects(err) {
+		if !hasNoSideEffects(err) {
 			priorUncertainty = true
 		}
 		delay := retryDelay(config, attemptNo, err)

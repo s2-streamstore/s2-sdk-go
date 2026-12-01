@@ -23,11 +23,32 @@ var (
 	ErrMaxAttemptsExhausted = errors.New("max attempts exhausted")
 )
 
-type S2Error struct {
+// S2Error is implemented by every error the SDK returns (spec E1). To check
+// for one kind of error, use errors.As with its pointer type, such as
+// *ServerError or *TimeoutError. To check for any SDK error, use errors.As
+// with a variable of type S2Error.
+type S2Error interface {
+	error
+	// IsRetryable reports whether repeating the request may succeed. Whether
+	// repeating it is safe is HasNoSideEffects (spec E4).
+	IsRetryable() bool
+	// HasNoSideEffects reports whether the failed operation certainly had no
+	// side effects (spec E4).
+	HasNoSideEffects() bool
+	// RootCause returns the error inside any wrapper errors, or the error
+	// itself (spec E5c).
+	RootCause() S2Error
+	s2Error()
+}
+
+// ServerError is a non-2xx response, or a session's terminal error (spec E2).
+// Status and Code are the programmatic contract: Code is empty unless the
+// body was the API's error object. Message is for people and must not be
+// parsed.
+type ServerError struct {
 	Message string
 	Code    string
 	Status  int
-	Origin  string // "server" or "network"
 
 	// retryAfter is the server's retry-after-ms hint, or zero if absent.
 	retryAfter time.Duration
@@ -85,14 +106,6 @@ func isRetryableStatus(status int) bool {
 		return true
 	}
 	return false
-}
-
-// classifiedError is an error that reports whether retrying may succeed and
-// whether the failed attempt certainly had no side effects (spec E4).
-type classifiedError interface {
-	error
-	IsRetryable() bool
-	HasNoSideEffects() bool
 }
 
 // ValidationError reports input that failed validation, before any request
@@ -176,14 +189,14 @@ func (e *ProtocolError) HasNoSideEffects() bool {
 	return false
 }
 
-func (e *S2Error) Error() string {
+func (e *ServerError) Error() string {
 	if e.Code != "" {
 		return fmt.Sprintf("S2 API error %s: %s (HTTP %d)", e.Code, e.Message, e.Status)
 	}
 	return fmt.Sprintf("S2 API error: %s (HTTP %d)", e.Message, e.Status)
 }
 
-func (e *S2Error) IsRetryable() bool {
+func (e *ServerError) IsRetryable() bool {
 	if e == nil {
 		return false
 	}
@@ -200,12 +213,8 @@ func (e *S2Error) IsRetryable() bool {
 }
 
 // HasNoSideEffects reports whether this error guarantees no mutation occurred.
-func (e *S2Error) HasNoSideEffects() bool {
+func (e *ServerError) HasNoSideEffects() bool {
 	if e == nil {
-		return false
-	}
-
-	if e.Origin != "server" {
 		return false
 	}
 
@@ -221,16 +230,9 @@ func (e *S2Error) HasNoSideEffects() bool {
 
 // serverCode returns the table entry for a server error's code. A code that
 // arrives without its listed status does not apply (spec E4b).
-func (e *S2Error) serverCode() (errorCodeInfo, bool) {
-	if e.Origin != "server" {
-		return errorCodeInfo{}, false
-	}
+func (e *ServerError) serverCode() (errorCodeInfo, bool) {
 	info, ok := errorCodes[e.Code]
 	return info, ok && info.status == e.Status
-}
-
-func (e *S2Error) IsNetworkError() bool {
-	return e != nil && e.Origin == "network"
 }
 
 // AppendIndefiniteFailureError is returned when the final append attempt failed
@@ -248,9 +250,9 @@ func (e *AppendIndefiniteFailureError) Error() string {
 	return fmt.Sprintf("append may have taken effect in an earlier attempt; final attempt failed: %v", e.FinalAttemptError)
 }
 
-// HasNoSideEffects reports whether err guarantees that no append took effect
+// hasNoSideEffects reports whether err guarantees that no append took effect
 // across every attempt of the operation, not just the final one.
-func HasNoSideEffects(err error) bool {
+func hasNoSideEffects(err error) bool {
 	var indefinite *AppendIndefiniteFailureError
 	if errors.As(err, &indefinite) {
 		return false
@@ -258,8 +260,8 @@ func HasNoSideEffects(err error) bool {
 	if errors.Is(err, ErrSessionClosed) || isConnectError(err) {
 		return true
 	}
-	var classified classifiedError
-	return errors.As(err, &classified) && classified.HasNoSideEffects()
+	var s2Err S2Error
+	return errors.As(err, &s2Err) && s2Err.HasNoSideEffects()
 }
 
 // withPriorUncertainty wraps a definite final error when an earlier attempt may
@@ -269,7 +271,7 @@ func HasNoSideEffects(err error) bool {
 // (spec M4). Any other error, including another 404 or the code with another
 // status, fails as usual.
 func deleteResult(err error, notFoundCode string) error {
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if errors.As(err, &s2Err) && s2Err.Code == notFoundCode {
 		if _, ok := s2Err.serverCode(); ok {
 			return nil
@@ -279,49 +281,53 @@ func deleteResult(err error, notFoundCode string) error {
 }
 
 func withPriorUncertainty(err error, priorUncertainty bool) error {
-	if err == nil || !priorUncertainty || !HasNoSideEffects(err) {
+	if err == nil || !priorUncertainty || !hasNoSideEffects(err) {
 		return err
 	}
 	return &AppendIndefiniteFailureError{FinalAttemptError: err}
 }
 
+// SeqNumMismatchError is a 412 response to an append whose MatchSeqNum did
+// not match (spec E2a). It is also a *ServerError.
 type SeqNumMismatchError struct {
-	*S2Error
-	ExpectedSeqNum uint64
+	*ServerError
+	// AssignableSeqNum is the sequence number the stream will assign next.
+	AssignableSeqNum uint64
 }
 
 func (e *SeqNumMismatchError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
-	return e.S2Error
+	return e.ServerError
 }
 
 // Typed errors keep the body as their message and have no code (spec E2).
-func newSeqNumMismatchError(status int, body string, expectedSeqNum uint64) *SeqNumMismatchError {
+func newSeqNumMismatchError(status int, body string, assignableSeqNum uint64) *SeqNumMismatchError {
 	return &SeqNumMismatchError{
-		S2Error: &S2Error{
+		ServerError: &ServerError{
 			Message: body,
 			Status:  status,
-			Origin:  "server",
 		},
-		ExpectedSeqNum: expectedSeqNum,
+		AssignableSeqNum: assignableSeqNum,
 	}
 }
 
+// FencingTokenMismatchError is a 412 response to an append whose fencing
+// token did not match (spec E2a). It is also a *ServerError.
 type FencingTokenMismatchError struct {
-	*S2Error
-	ExpectedFencingToken string
+	*ServerError
+	// CurrentFencingToken is the stream's current fencing token.
+	CurrentFencingToken string
 }
 
-func newFencingTokenMismatchError(status int, body string, expectedToken string) *FencingTokenMismatchError {
+func newFencingTokenMismatchError(status int, body string, currentToken string) *FencingTokenMismatchError {
 	return &FencingTokenMismatchError{
-		S2Error: &S2Error{
+		ServerError: &ServerError{
 			Message: body,
 			Status:  status,
-			Origin:  "server",
 		},
-		ExpectedFencingToken: expectedToken,
+		CurrentFencingToken: currentToken,
 	}
 }
 
@@ -329,31 +335,32 @@ func (e *FencingTokenMismatchError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
-	return e.S2Error
+	return e.ServerError
 }
 
-type RangeNotSatisfiableError struct {
-	*S2Error
-	// The current tail position of the stream, if available.
-	Tail *StreamPosition
+// ReadUnwrittenError is a 416 response to a read that started past the
+// stream's tail (spec E2b). It is also a *ServerError.
+type ReadUnwrittenError struct {
+	*ServerError
+	// Tail is the stream's tail.
+	Tail StreamPosition
 }
 
-func newRangeNotSatisfiableError(status int, body string, tail *StreamPosition) *RangeNotSatisfiableError {
-	return &RangeNotSatisfiableError{
-		S2Error: &S2Error{
+func newReadUnwrittenError(status int, body string, tail StreamPosition) *ReadUnwrittenError {
+	return &ReadUnwrittenError{
+		ServerError: &ServerError{
 			Message: body,
 			Status:  status,
-			Origin:  "server",
 		},
 		Tail: tail,
 	}
 }
 
-func (e *RangeNotSatisfiableError) Unwrap() error {
+func (e *ReadUnwrittenError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
-	return e.S2Error
+	return e.ServerError
 }
 
 func decodeAPIError(status int, body []byte) error {
@@ -388,7 +395,7 @@ func decodeAPIError(status int, body []byte) error {
 			} `json:"tail"`
 		}
 		if json.Unmarshal(trimmed, &payload) == nil && payload.Tail != nil && payload.Tail.SeqNum != nil && payload.Tail.Timestamp != nil {
-			return newRangeNotSatisfiableError(status, string(trimmed), &StreamPosition{
+			return newReadUnwrittenError(status, string(trimmed), StreamPosition{
 				SeqNum:    *payload.Tail.SeqNum,
 				Timestamp: *payload.Tail.Timestamp,
 			})
@@ -398,24 +405,21 @@ func decodeAPIError(status int, body []byte) error {
 	if len(trimmed) > 0 && utf8.Valid(trimmed) {
 		var apiErr ErrorInfo
 		if json.Unmarshal(trimmed, &apiErr) == nil && apiErr.Message != "" {
-			return &S2Error{
+			return &ServerError{
 				Message: apiErr.Message,
 				Code:    apiErr.Code,
 				Status:  status,
-				Origin:  "server",
 			}
 		}
-		return &S2Error{
+		return &ServerError{
 			Message: string(trimmed),
 			Status:  status,
-			Origin:  "server",
 		}
 	}
 
-	return &S2Error{
+	return &ServerError{
 		Message: statusFallbackMessage(status),
 		Status:  status,
-		Origin:  "server",
 	}
 }
 
@@ -428,11 +432,10 @@ func statusFallbackMessage(status int) string {
 // newBodyReadError reports a non-2xx response whose body could not be read.
 // It is still that server error, with the decimal status as its message
 // (spec E2, T7).
-func newBodyReadError(status int) *S2Error {
-	return &S2Error{
+func newBodyReadError(status int) *ServerError {
+	return &ServerError{
 		Message: statusFallbackMessage(status),
 		Status:  status,
-		Origin:  "server",
 	}
 }
 
@@ -503,7 +506,7 @@ func makeConnectionLostError(err error, context string) *ConnectionLostError {
 // from its dialer or a ValidationError from its round tripper, is returned as
 // is; net/http wraps it in a *url.Error.
 func transportError(err error, context string) error {
-	var classified classifiedError
+	var classified S2Error
 	if errors.As(err, &classified) {
 		return classified
 	}
@@ -520,3 +523,20 @@ func makeProtocolError(err error, context string) *ProtocolError {
 		Message: fmt.Sprintf("Protocol error during %s: %s", context, err.Error()),
 	}
 }
+
+func (e *ServerError) RootCause() S2Error               { return e }
+func (e *SeqNumMismatchError) RootCause() S2Error       { return e }
+func (e *FencingTokenMismatchError) RootCause() S2Error { return e }
+func (e *ReadUnwrittenError) RootCause() S2Error        { return e }
+func (e *ValidationError) RootCause() S2Error           { return e }
+func (e *ProtocolError) RootCause() S2Error             { return e }
+func (e *TimeoutError) RootCause() S2Error              { return e }
+func (e *ConnectError) RootCause() S2Error              { return e }
+func (e *ConnectionLostError) RootCause() S2Error       { return e }
+
+func (*ServerError) s2Error()         {}
+func (*ValidationError) s2Error()     {}
+func (*ProtocolError) s2Error()       {}
+func (*TimeoutError) s2Error()        {}
+func (*ConnectError) s2Error()        {}
+func (*ConnectionLostError) s2Error() {}

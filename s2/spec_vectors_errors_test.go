@@ -67,29 +67,29 @@ func TestSpecVectorsErrors(t *testing.T) {
 		}
 		checkServerError(t, err, want.Type, want.Status, want.Code, &want.Message)
 
-		var s2Err *S2Error
+		var s2Err *ServerError
 		if got := errors.As(err, &s2Err) && s2Err.IsRetryable(); got != want.IsRetryable {
 			t.Errorf("is_retryable: got %t, want %t", got, want.IsRetryable)
 		}
-		if got := HasNoSideEffects(err); got != want.HasNoSideEffects {
+		if got := hasNoSideEffects(err); got != want.HasNoSideEffects {
 			t.Errorf("has_no_side_effects: got %t, want %t", got, want.HasNoSideEffects)
 		}
 
 		var seqNum *SeqNumMismatchError
 		if want.AssignableSeqNum != nil && errors.As(err, &seqNum) {
-			if got, want := seqNum.ExpectedSeqNum, want.AssignableSeqNum.uint64Value(t); got != want {
+			if got, want := seqNum.AssignableSeqNum, want.AssignableSeqNum.uint64Value(t); got != want {
 				t.Errorf("assignable_seq_num: got %d, want %d", got, want)
 			}
 		}
 		var token *FencingTokenMismatchError
 		if want.CurrentFencingToken != nil && errors.As(err, &token) {
-			if got, want := token.ExpectedFencingToken, *want.CurrentFencingToken; got != want {
+			if got, want := token.CurrentFencingToken, *want.CurrentFencingToken; got != want {
 				t.Errorf("current_fencing_token: got %q, want %q", got, want)
 			}
 		}
-		var unwritten *RangeNotSatisfiableError
+		var unwritten *ReadUnwrittenError
 		if want.Tail != nil && errors.As(err, &unwritten) {
-			if got, want := fmtPosition(unwritten.Tail), fmtPosition(want.Tail.position(t)); got != want {
+			if got, want := fmtPosition(&unwritten.Tail), fmtPosition(want.Tail.position(t)); got != want {
 				t.Errorf("tail: got %s, want %s", got, want)
 			}
 		}
@@ -106,7 +106,7 @@ func checkServerError(t *testing.T, err error, wantType string, wantStatus int, 
 	if wantStatus == 0 {
 		return
 	}
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(err, &s2Err) {
 		t.Errorf("status: got none, want %d", wantStatus)
 		return

@@ -498,9 +498,9 @@ func TestReadSessionFatalErrorRejectsCaughtUpFutureWithoutNext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, waitErr := session.CaughtUp().Wait(ctx)
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(waitErr, &s2Err) {
-		t.Fatalf("expected S2Error, got %v", waitErr)
+		t.Fatalf("expected ServerError, got %v", waitErr)
 	}
 	if s2Err.Code != "BAD_READ" || s2Err.Message != "bad read" {
 		t.Fatalf("unexpected fatal error: %+v", s2Err)
@@ -508,7 +508,7 @@ func TestReadSessionFatalErrorRejectsCaughtUpFutureWithoutNext(t *testing.T) {
 
 	for session.Next() {
 	}
-	var sessionErr *S2Error
+	var sessionErr *ServerError
 	if !errors.As(session.Err(), &sessionErr) || sessionErr.Code != "BAD_READ" {
 		t.Fatalf("expected Next to preserve the fatal error, got %v", session.Err())
 	}
@@ -715,7 +715,7 @@ func TestReadSessionDeliversBufferedRecordsBeforeFatalError(t *testing.T) {
 	if len(got) != batches {
 		t.Fatalf("expected %d buffered records before the fatal error, got %v", batches, got)
 	}
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(session.Err(), &s2Err) || s2Err.Status != http.StatusBadRequest {
 		t.Fatalf("expected the fatal error after buffered records, got %v", session.Err())
 	}
@@ -786,7 +786,7 @@ func TestReadSessionDecodesCompressedErrorResponse(t *testing.T) {
 	if session.Next() {
 		t.Fatal("unexpected record")
 	}
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(session.Err(), &s2Err) || s2Err.Code != "invalid" || s2Err.Message != "bad stream config" {
 		t.Fatalf("expected decoded server error, got %v", session.Err())
 	}
@@ -1267,7 +1267,7 @@ func TestReadSessionRequestTimeoutEndsStalledAttempt(t *testing.T) {
 			if tc.stallBody {
 				// A non-2xx response that began before the timeout is that
 				// server error, with the status as its message (spec T7, E2).
-				var s2Err *S2Error
+				var s2Err *ServerError
 				if !errors.As(err, &s2Err) || s2Err.Status != http.StatusServiceUnavailable || s2Err.Message != "503" {
 					t.Fatalf("expected the 503 server error, got %v", err)
 				}

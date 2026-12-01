@@ -445,7 +445,7 @@ func TestIssueAccessToken_AutoPrefixStreamsExactScopeInvalid(t *testing.T) {
 		AutoPrefixStreams: true,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error for invalid auto_prefix_streams scope, got: %v", err)
 	}
@@ -575,7 +575,7 @@ func TestIssueAccessToken_DuplicateID(t *testing.T) {
 		Scope: s2.AccessTokenScope{Ops: []string{s2.OperationListBasins}},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 409 {
 		t.Errorf("Expected 409 error, got: %v", err)
 	}
@@ -741,7 +741,7 @@ func TestAccessToken_BasinPrefixScope_Allowed(t *testing.T) {
 
 	_, err = limitedClient.Basins.Create(ctx, s2.CreateBasinArgs{Basin: basinName})
 	if err != nil {
-		var s2Err *s2.S2Error
+		var s2Err *s2.ServerError
 		if errors.As(err, &s2Err) && s2Err.Code == "resource_already_exists" {
 			t.Log("Basin already exists (ok)")
 		} else if isFreeTierLimitation(err) {
@@ -778,7 +778,7 @@ func TestAccessToken_BasinPrefixScope_Denied(t *testing.T) {
 
 	_, err = limitedClient.Basins.Create(ctx, s2.CreateBasinArgs{Basin: basinName})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 403 {
 		t.Errorf("Expected 403 permission denied, got: %v", err)
 	}
@@ -810,7 +810,7 @@ func TestAccessToken_OperationDenied(t *testing.T) {
 		Basin: uniqueBasinName("shouldfail"),
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 403 {
 		t.Errorf("Expected 403 permission denied, got: %v", err)
 	}
@@ -848,7 +848,7 @@ func TestAccessToken_EscalationDenied(t *testing.T) {
 		},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 403 {
 		t.Errorf("Expected 403 for escalation attempt, got: %v", err)
 	}
@@ -878,7 +878,7 @@ func TestAccessToken_ListWithoutPermission(t *testing.T) {
 
 	_, err = limitedClient.AccessTokens.List(ctx, nil)
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 403 {
 		t.Errorf("Expected 403 permission denied, got: %v", err)
 	}
@@ -932,7 +932,7 @@ func TestAccessToken_CrossBasinDenied(t *testing.T) {
 
 	_, err = limitedClient.Basin(string(basinB)).Streams.Create(ctx, s2.CreateStreamArgs{Stream: "test-stream"})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 403 {
 		t.Errorf("Expected 403 for cross-basin access, got: %v", err)
 	}
@@ -940,6 +940,6 @@ func TestAccessToken_CrossBasinDenied(t *testing.T) {
 }
 
 func isResourceAlreadyExists(err error) bool {
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	return errors.As(err, &s2Err) && s2Err.Code == "resource_already_exists"
 }

@@ -649,7 +649,7 @@ func appendErrorMismatches(t *testing.T, err error, raw json.RawMessage) []strin
 	if got := errorKind(err); got != want.Type {
 		mismatch("type", got, want.Type)
 	}
-	var s2Err *S2Error
+	var s2Err *ServerError
 	hasS2Err := errors.As(err, &s2Err)
 	if want.Status != nil && (!hasS2Err || s2Err.Status != *want.Status) {
 		mismatch("status", statusOf(s2Err, hasS2Err), *want.Status)
@@ -657,8 +657,8 @@ func appendErrorMismatches(t *testing.T, err error, raw json.RawMessage) []strin
 	if want.Code != nil && (!hasS2Err || s2Err.Code != *want.Code) {
 		mismatch("code", codeOf(s2Err, hasS2Err), *want.Code)
 	}
-	if want.HasNoSideEffects != nil && HasNoSideEffects(err) != *want.HasNoSideEffects {
-		mismatch("has_no_side_effects", HasNoSideEffects(err), *want.HasNoSideEffects)
+	if want.HasNoSideEffects != nil && hasNoSideEffects(err) != *want.HasNoSideEffects {
+		mismatch("has_no_side_effects", hasNoSideEffects(err), *want.HasNoSideEffects)
 	}
 	if want.IsRetryable != nil {
 		// An error with no IsRetryable in its chain reads as not retryable.
@@ -690,12 +690,12 @@ func appendErrorMismatches(t *testing.T, err error, raw json.RawMessage) []strin
 		}
 	}
 	var seqNum *SeqNumMismatchError
-	if want.AssignableSeqNum != nil && errors.As(err, &seqNum) && seqNum.ExpectedSeqNum != want.AssignableSeqNum.uint64Value(t) {
-		mismatch("assignable_seq_num", seqNum.ExpectedSeqNum, *want.AssignableSeqNum)
+	if want.AssignableSeqNum != nil && errors.As(err, &seqNum) && seqNum.AssignableSeqNum != want.AssignableSeqNum.uint64Value(t) {
+		mismatch("assignable_seq_num", seqNum.AssignableSeqNum, *want.AssignableSeqNum)
 	}
 	var token *FencingTokenMismatchError
-	if want.CurrentFencingToken != nil && errors.As(err, &token) && token.ExpectedFencingToken != *want.CurrentFencingToken {
-		mismatch("current_fencing_token", token.ExpectedFencingToken, *want.CurrentFencingToken)
+	if want.CurrentFencingToken != nil && errors.As(err, &token) && token.CurrentFencingToken != *want.CurrentFencingToken {
+		mismatch("current_fencing_token", token.CurrentFencingToken, *want.CurrentFencingToken)
 	}
 	return problems
 }
@@ -713,14 +713,14 @@ func describeAppendError(err error) string {
 	return fmt.Sprintf("%s (%v)", errorKind(err), err)
 }
 
-func statusOf(err *S2Error, ok bool) any {
+func statusOf(err *ServerError, ok bool) any {
 	if !ok {
 		return unsetLabel
 	}
 	return err.Status
 }
 
-func codeOf(err *S2Error, ok bool) any {
+func codeOf(err *ServerError, ok bool) any {
 	if !ok {
 		return unsetLabel
 	}

@@ -66,8 +66,6 @@ func runVectors[T interface{ label() string }](t *testing.T, file string, run fu
 	}
 }
 
-const originServer = "server"
-
 // errorKind names an error by its spec type, mapping the Go errors that stand
 // in for one today.
 func errorKind(err error) string {
@@ -75,10 +73,10 @@ func errorKind(err error) string {
 		indefinite *AppendIndefiniteFailureError
 		seqNum     *SeqNumMismatchError
 		token      *FencingTokenMismatchError
-		unwritten  *RangeNotSatisfiableError
+		unwritten  *ReadUnwrittenError
 		lost       *ConnectionLostError
 		timeout    *TimeoutError
-		s2Err      *S2Error
+		s2Err      *ServerError
 	)
 	switch {
 	case errors.Is(err, ErrSessionClosed):
@@ -103,7 +101,7 @@ func errorKind(err error) string {
 		return "ConnectionLostError"
 	case errors.As(err, &timeout):
 		return "TimeoutError"
-	case errors.As(err, &s2Err) && s2Err.Origin == originServer:
+	case errors.As(err, &s2Err):
 		return "ServerError"
 	default:
 		return fmt.Sprintf("%T (%v)", err, err)

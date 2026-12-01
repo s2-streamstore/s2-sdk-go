@@ -555,7 +555,7 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 	// An error decoded in full before the timer fired is kept, and so is a
 	// non-2xx response whose body the timer cut off (spec T7).
 	timedOut := func(err error) bool {
-		var classified classifiedError
+		var classified S2Error
 		return errors.Is(context.Cause(reqCtx), errReadRequestTimeout) && !errors.As(err, &classified)
 	}
 	timeoutErr := &TimeoutError{
@@ -891,7 +891,7 @@ func hasNoWaitRemaining(opts *ReadOptions) bool {
 // a resumed request with no wait remaining that receives 416 closes cleanly
 // unless the 416 carries a tail behind the requested seq_num.
 func (r *streamReader) handleStopCondition416(ctx context.Context, opts *ReadOptions, err error) (bool, error) {
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != http.StatusRequestedRangeNotSatisfiable {
 		return false, nil
 	}
@@ -902,9 +902,10 @@ func (r *streamReader) handleStopCondition416(ctx context.Context, opts *ReadOpt
 		return false, nil
 	}
 	var tailPtr *StreamPosition
-	var rangeErr *RangeNotSatisfiableError
+	var rangeErr *ReadUnwrittenError
 	if errors.As(err, &rangeErr) {
-		tailPtr = rangeErr.Tail
+		tail := rangeErr.Tail
+		tailPtr = &tail
 	}
 	if tailPtr != nil && opts != nil && opts.SeqNum != nil && tailPtr.SeqNum < *opts.SeqNum {
 		return false, nil

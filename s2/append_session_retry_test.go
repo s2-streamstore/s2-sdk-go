@@ -617,10 +617,9 @@ func TestAppendSession_NoSideEffectsWithMatchSeqNumDoesNotRetryWhenEffectSignall
 		t.Fatal("timed out waiting for first write")
 	}
 
-	firstSession.errorsCh <- &S2Error{
+	firstSession.errorsCh <- &ServerError{
 		Message: "unavailable",
 		Status:  503,
-		Origin:  "server",
 	}
 
 	if _, err := ticket.Ack(ctx); err == nil {
@@ -651,7 +650,7 @@ func TestAppendSession_NoSideEffectsRetriesWhenEffectNotSignalled(t *testing.T) 
 		factoryCalls++
 		if factoryCalls == 1 {
 			// Fail before any session/write exists: no effect signalled, retry is safe.
-			return nil, &S2Error{Message: "connect failed", Status: 503, Origin: "server"}
+			return nil, &ServerError{Message: "connect failed", Status: 503}
 		}
 		transport := newTransportSession(stream, &signalWriteCloser{signal: writeSignal})
 		secondSession = transport
@@ -747,7 +746,7 @@ func TestAppendSession_AbortReportsSentBatchAsIndefinite(t *testing.T) {
 	if !errors.As(err, &sentIndefinite) || !errors.Is(sentIndefinite.FinalAttemptError, ErrSessionClosed) {
 		t.Fatalf("expected an indefinite error around ErrSessionClosed, got %v", err)
 	}
-	if HasNoSideEffects(err) {
+	if hasNoSideEffects(err) {
 		t.Fatalf("sent batch reported as side-effect free after abort: %v", err)
 	}
 	var indefinite *AppendIndefiniteFailureError
@@ -818,11 +817,10 @@ func TestAppendSession_NoSideEffectsNoRetryWithNonIdempotentSentPipeline(t *test
 		}
 	}
 
-	firstSession.errorsCh <- &S2Error{
+	firstSession.errorsCh <- &ServerError{
 		Message: "rate limited",
 		Status:  429,
 		Code:    "rate_limited",
-		Origin:  "server",
 	}
 
 	if _, err := ticket1.Ack(ctx); err == nil {
@@ -913,8 +911,8 @@ func TestAppendSession_IgnoresTimeoutAfterTransportFailure(t *testing.T) {
 				AppendRetryPolicy: policy,
 			}, 1)
 
-			session.handleSessionError(transport, &S2Error{
-				Status: 429, Code: "rate_limited", Origin: "server",
+			session.handleSessionError(transport, &ServerError{
+				Status: 429, Code: "rate_limited",
 			})
 			session.handleSessionError(nil, &TimeoutError{Message: "timed out"})
 
@@ -982,10 +980,9 @@ func TestAppendSession_WriteUnblockedByTerminalErrorUsesServerError(t *testing.T
 		t.Fatal("timed out waiting for append write to start")
 	}
 
-	terminalErr := &S2Error{
+	terminalErr := &ServerError{
 		Message: "bad request",
 		Status:  400,
-		Origin:  "server",
 	}
 	failed.reportError(terminalErr)
 	if err := failed.Close(); err != nil {
@@ -1003,9 +1000,9 @@ func TestAppendSession_WriteUnblockedByTerminalErrorUsesServerError(t *testing.T
 		if result == nil || result.err == nil {
 			t.Fatalf("expected terminal error result, got %#v", result)
 		}
-		var s2Err *S2Error
+		var s2Err *ServerError
 		if !errors.As(result.err, &s2Err) || s2Err.Status != 400 {
-			t.Fatalf("expected terminal S2Error status 400, got %v", result.err)
+			t.Fatalf("expected terminal ServerError status 400, got %v", result.err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for inflight entry to fail")
@@ -1034,7 +1031,7 @@ func TestAppendSession_PersistentDrainExhaustsRetries(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		requests.Add(1)
 		transport := newTransportSession(stream, &signalWriteCloser{})
-		transport.reportError(&S2Error{Status: 503, Code: "server_draining", Origin: "server"})
+		transport.reportError(&ServerError{Status: 503, Code: "server_draining"})
 		return transport, nil
 	}
 	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})

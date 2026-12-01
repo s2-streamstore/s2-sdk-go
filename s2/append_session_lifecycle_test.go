@@ -110,7 +110,7 @@ func TestAppendSession_ReadAcksAcceptedReconnect(t *testing.T) {
 				t.Fatal("reconnect advice did not half-close the request")
 			}
 			if terminalError {
-				transport.reportError(&S2Error{Status: 503, Code: "unavailable", Origin: "server"})
+				transport.reportError(&ServerError{Status: 503, Code: "unavailable"})
 			}
 			close(transport.errorsCh)
 			close(transport.acksCh)
@@ -168,7 +168,7 @@ func TestAppendSession_ReadAcksBufferedReconnect(t *testing.T) {
 					}
 				}
 				if tc.terminalCode != "" {
-					transport.reportError(&S2Error{Status: 503, Code: tc.terminalCode, Origin: "server"})
+					transport.reportError(&ServerError{Status: 503, Code: tc.terminalCode})
 				}
 				close(transport.errorsCh)
 				close(transport.acksCh)
@@ -438,7 +438,7 @@ func TestAppendSession_IdleRequestEndUsesNoBudget(t *testing.T) {
 			transport.reportError(fmt.Errorf("read frame error: %w", io.ErrUnexpectedEOF))
 		}},
 		{"retryable terminal error", func(transport *transportAppendSession) {
-			transport.reportError(&S2Error{Status: 503, Code: "unavailable", Origin: "server"})
+			transport.reportError(&ServerError{Status: 503, Code: "unavailable"})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

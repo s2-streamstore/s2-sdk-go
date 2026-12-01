@@ -99,7 +99,7 @@ func waitForBasinActive(ctx context.Context, client *s2.Client, name s2.BasinNam
 			return nil
 		}
 
-		var s2Err *s2.S2Error
+		var s2Err *s2.ServerError
 		if errors.As(err, &s2Err) && s2Err.Code == "unavailable" {
 			time.Sleep(500 * time.Millisecond)
 			continue

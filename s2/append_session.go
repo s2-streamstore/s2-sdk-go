@@ -406,7 +406,7 @@ func (r *AppendSession) processInflightQueue() {
 		"queue_len", queueLen)
 
 	if err := r.getSession(); err != nil {
-		var s2Err *S2Error
+		var s2Err *ServerError
 		if errors.As(err, &s2Err) && s2Err.IsRetryable() {
 			logError(r.streamClient.logger, "append pump transport start failed, will retry",
 				"stream", string(r.streamClient.name),
@@ -897,7 +897,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 		r.wakeupPump()
 	}()
 
-	var classified classifiedError
+	var classified S2Error
 	isClassified := errors.As(err, &classified)
 	if (!isClassified || classified.IsRetryable()) && r.endedIdle(failedSession) {
 		// Nothing sent on this request is unacked, so nothing failed; queued
@@ -1036,7 +1036,7 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	for _, entry := range r.inflightQueue {
 		if atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
 			result := withPriorUncertainty(err, entry.priorUncertainty)
-			if len(entry.sentOnSessions) > 0 && errors.Is(err, ErrSessionClosed) && HasNoSideEffects(result) {
+			if len(entry.sentOnSessions) > 0 && errors.Is(err, ErrSessionClosed) && hasNoSideEffects(result) {
 				// An abort (canceled session context) can end a batch already
 				// written to the server, so it may have taken effect (spec A8c).
 				result = &AppendIndefiniteFailureError{FinalAttemptError: err}
@@ -1214,7 +1214,7 @@ type inflightResult struct {
 }
 
 func isNoSideEffectsError(err error) bool {
-	var classified classifiedError
+	var classified S2Error
 	return errors.As(err, &classified) && classified.HasNoSideEffects()
 }
 
