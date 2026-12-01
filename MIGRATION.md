@@ -92,7 +92,7 @@ if err != nil {
 - Without `ClientOptions.HTTPClient`, unary calls now share the SDK's HTTP/2 pool with sessions, up to 50 requests per connection:
   - Unary calls no longer copy `http.DefaultTransport`. To customize the transport, set `ClientOptions.HTTPClient`.
   - They use HTTP/2 only. A plain `http://` endpoint must accept HTTP/2 without TLS (h2c), as s2-lite does. One that speaks only HTTP/1.1 fails with `*ConnectionLostError`.
-  - HTTPS endpoints are reached through the proxy in `HTTPS_PROXY` (respecting `NO_PROXY`), for sessions too, which used to ignore it. The proxy must allow `CONNECT` and pass HTTP/2 through, and `ConnectionTimeout` covers the proxy handshake. Plain `http://` endpoints are dialed directly; `HTTP_PROXY` isn't used.
+  - The pool connects directly and ignores `HTTPS_PROXY` and `HTTP_PROXY`, as sessions always did. To use a proxy, set `ClientOptions.HTTPClient` with a transport whose `Proxy` is set; sessions use it too.
 
 ## Client Initialization
 

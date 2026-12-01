@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -40,7 +39,8 @@ type ClientOptions struct {
 	Endpoints *Endpoints
 	// HTTP client used for unary requests. Sessions reuse its transport's
 	// TLS and proxy settings. If nil, unary calls share the SDK's HTTP/2
-	// connection pool with sessions, and http.DefaultTransport is not used.
+	// connection pool with sessions, which connects directly and doesn't use
+	// http.DefaultTransport or proxy environment variables.
 	HTTPClient *http.Client
 	// Retry configuration.
 	RetryConfig *RetryConfig
@@ -144,11 +144,8 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	life := newClientLifecycle()
 
 	// Without a caller's HTTP client, unary calls share the session pool, so
-	// both follow its connection rules (spec C13). The pool reaches HTTPS
-	// endpoints through the proxy HTTPS_PROXY names, unless NO_PROXY excludes
-	// them. Plain-HTTP endpoints are dialed directly: HTTP/2 over a
-	// forwarding proxy would need CONNECT, which proxies often refuse.
-	streamingProxy := proxyConfig{proxy: httpsProxyFromEnvironment}
+	// both follow its connection rules (spec C13).
+	var streamingProxy proxyConfig
 	var streamingTLSConfig *tls.Config
 	var httpClient *http.Client
 	if opts.HTTPClient != nil {
@@ -161,7 +158,6 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 		}
 		// Sessions carry over the TLS and proxy settings of the caller's
 		// transport so they reach the same endpoints.
-		streamingProxy = proxyConfig{}
 		if t, ok := baseTransport.(*http.Transport); ok {
 			streamingTLSConfig = t.TLSClientConfig
 			streamingProxy = proxyConfigFromTransport(t)
@@ -229,16 +225,6 @@ func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		},
 		Timeout: 0, // No timeout for streaming
 	}
-}
-
-// httpsProxyFromEnvironment is http.ProxyFromEnvironment for HTTPS endpoints
-// only. Go reads the proxy variables once per process, so tests can't vary
-// them.
-func httpsProxyFromEnvironment(req *http.Request) (*url.URL, error) {
-	if req.URL.Scheme != schemeHTTPS {
-		return nil, nil
-	}
-	return http.ProxyFromEnvironment(req)
 }
 
 func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig, life *clientLifecycle) http.RoundTripper {
