@@ -163,8 +163,12 @@ func TestReadSessionCloseInterruptsBlockedNext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
-	done := make(chan bool)
+	done := make(chan bool, 1)
 	go func() { done <- session.Next() }()
+	defer func() {
+		_ = session.Close()
+		<-done
+	}()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
@@ -173,6 +177,7 @@ func TestReadSessionCloseInterruptsBlockedNext(t *testing.T) {
 	_ = session.Close()
 	select {
 	case ok := <-done:
+		done <- ok // for the deferred drain
 		if ok {
 			t.Fatal("closed session returned a record")
 		}
@@ -315,7 +320,7 @@ func TestReadSessionCaughtUpTailAdvancesAfterFilteredBatch(t *testing.T) {
 	}
 }
 
-func TestReadSessionDeliversBufferedRecordsBeforeFatalError(t *testing.T) {
+func TestReadSessionDeliversRecordsBeforeFatalError(t *testing.T) {
 	const batches = 10
 	var body bytes.Buffer
 	for i := range batches {
@@ -341,7 +346,7 @@ func TestReadSessionDeliversBufferedRecordsBeforeFatalError(t *testing.T) {
 		got = append(got, session.Record().SeqNum)
 	}
 	if len(got) != batches {
-		t.Fatalf("expected %d buffered records before the fatal error, got %v", batches, got)
+		t.Fatalf("expected %d records before the fatal error, got %v", batches, got)
 	}
 	var s2Err *ServerError
 	if !errors.As(session.Err(), &s2Err) || s2Err.Status != http.StatusBadRequest {
@@ -1098,14 +1103,12 @@ func TestReadSessionReadsOnlyWhenIterated(t *testing.T) {
 	}
 	defer session.Close()
 
-	time.Sleep(20 * time.Millisecond)
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("expected no request before iteration, got %d", n)
 	}
 	if !session.Next() || session.Record().SeqNum != 0 {
 		t.Fatalf("expected record 0, err=%v", session.Err())
 	}
-	time.Sleep(20 * time.Millisecond)
 	if n := body.reads.Load(); n != 1 {
 		t.Fatalf("expected only the first frame read, got %d reads", n)
 	}
@@ -1134,10 +1137,20 @@ func TestReadSessionUntilCaughtUpStopsAtTailAndStaysOpen(t *testing.T) {
 		}
 		return got
 	}
-	// Records 0 and 1 leave the session one behind the tail, so it keeps
-	// pulling until the heartbeat catches it up, and stops before record 3.
-	if got := collect(); !slices.Equal(got, []uint64{0, 1}) {
-		t.Fatalf("expected records [0 1], got %v", got)
+	// Breaking out mid-batch leaves record 1 buffered for Next (spec R8b).
+	for record, err := range session.UntilCaughtUp() {
+		if err != nil || record.SeqNum != 0 {
+			t.Fatalf("expected record 0, got %d, %v", record.SeqNum, err)
+		}
+		break
+	}
+	if !session.Next() || session.Record().SeqNum != 1 {
+		t.Fatalf("expected Next to return record 1, err=%v", session.Err())
+	}
+	// Record 1 leaves the session one behind the tail, so it keeps pulling
+	// until the heartbeat catches it up, and stops before record 3.
+	if got := collect(); len(got) != 0 {
+		t.Fatalf("expected no more records before the heartbeat, got %v", got)
 	}
 	if !session.IsCaughtUp() {
 		t.Fatal("expected the session to be caught up")
@@ -1147,5 +1160,77 @@ func TestReadSessionUntilCaughtUpStopsAtTailAndStaysOpen(t *testing.T) {
 	}
 	if !session.Next() || session.Record().SeqNum != 3 {
 		t.Fatalf("expected Next to continue with record 3, err=%v", session.Err())
+	}
+}
+
+// A reconnect the server advises after a failed attempt starts a fresh retry
+// budget, so the new request is attempt 1 and can retry again.
+//
+// spec: r1 T4, T5a, T6a
+func TestReadSessionHandoverRestoresRetryBudget(t *testing.T) {
+	advised := buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 0}})
+	advised[3] |= 0x10 // reconnect advised
+	last := buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 1}})
+	var mu sync.Mutex
+	var attempts []string
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		attempts = append(attempts, req.Header.Get("s2-attempt"))
+		n := len(attempts)
+		mu.Unlock()
+		switch n {
+		case 1, 3:
+			return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"retry"}`), nil
+		case 2:
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(advised)), Header: make(http.Header), Request: req}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(last)), Header: make(http.Header), Request: req}, nil
+		}
+	})
+	stream := newFrameServedStreamClient(withUserAgent(rt))
+	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	session, err := stream.ReadSession(context.Background(), &ReadOptions{Count: Uint64(2)})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+
+	var got []uint64
+	for session.Next() {
+		got = append(got, session.Record().SeqNum)
+	}
+	if err := session.Err(); err != nil || !slices.Equal(got, []uint64{0, 1}) {
+		t.Fatalf("expected records [0 1] and a clean end, got %v, %v", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"1", "2", "1", "2"}; !slices.Equal(attempts, want) {
+		t.Fatalf("s2-attempt: got %v, want %v", attempts, want)
+	}
+}
+
+// spec: r1 T7d
+func TestReadSessionHeartbeatTimeout(t *testing.T) {
+	previous := tailWatchdogTimeout
+	tailWatchdogTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { tailWatchdogTimeout = previous })
+
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := newFailingReadBody(nil, make(chan struct{}))
+		return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
+	})
+	stream := newFrameServedStreamClient(rt)
+	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 1}
+	session, err := stream.ReadSession(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+	if session.Next() {
+		t.Fatal("expected no records")
+	}
+	var timeoutErr *TimeoutError
+	if !errors.As(session.Err(), &timeoutErr) {
+		t.Fatalf("expected TimeoutError, got %v", session.Err())
 	}
 }
