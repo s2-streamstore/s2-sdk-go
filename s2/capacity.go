@@ -83,10 +83,10 @@ func (c *capacityTracker) tryReserve(ctx context.Context, bytes int64) (bool, er
 		ctx = context.Background()
 	}
 	if c.maxBytes > 0 && bytes > c.maxBytes {
-		return false, fmt.Errorf("batch size %d exceeds max inflight bytes %d", bytes, c.maxBytes)
+		return false, newValidationError(fmt.Sprintf("batch size %d exceeds max inflight bytes %d", bytes, c.maxBytes))
 	}
 	if c.maxItems != 0 && c.maxItems < 1 {
-		return false, fmt.Errorf("max inflight batches must be at least 1, got %d", c.maxItems)
+		return false, newValidationError(fmt.Sprintf("max inflight batches must be at least 1, got %d", c.maxItems))
 	}
 
 	c.mu.Lock()

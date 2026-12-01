@@ -107,16 +107,13 @@ func errorKind(err error) string {
 }
 
 func isValidationError(err error) bool {
-	return isSDKError(err, validationErrorCode)
+	var validationErr *ValidationError
+	return errors.As(err, &validationErr)
 }
 
 func isProtocolError(err error) bool {
-	return isSDKError(err, protocolErrorCode)
-}
-
-func isSDKError(err error, code string) bool {
-	var s2Err *S2Error
-	return errors.As(err, &s2Err) && s2Err.Origin == errorOriginSDK && s2Err.Code == code
+	var protoErr *ProtocolError
+	return errors.As(err, &protoErr)
 }
 
 // requestRecorder keeps every request for inspection and answers it with

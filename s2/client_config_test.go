@@ -243,8 +243,8 @@ func TestClient_RequiresBothEndpoints(t *testing.T) {
 	expectValidationPanic := func(name string, construct func()) {
 		t.Helper()
 		defer func() {
-			err, _ := recover().(*S2Error)
-			if err == nil || err.Code != "VALIDATION" {
+			err, _ := recover().(*ValidationError)
+			if err == nil {
 				t.Errorf("%s: expected validation panic, got %v", name, err)
 			}
 		}()
@@ -322,8 +322,8 @@ func TestClient_InvalidBasinNameSendsNothing(t *testing.T) {
 
 	expectValidation := func(name string, err error) {
 		t.Helper()
-		var s2Err *S2Error
-		if !errors.As(err, &s2Err) || s2Err.Code != validationErrorCode {
+		var validationErr *ValidationError
+		if !errors.As(err, &validationErr) {
 			t.Errorf("%s: expected ValidationError, got %v", name, err)
 		}
 	}

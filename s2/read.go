@@ -554,9 +554,15 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 	defer responseTimer.Stop()
 	// An error decoded in full before the timer fired is kept.
 	timedOut := func(err error) bool {
+		if !errors.Is(context.Cause(reqCtx), errReadRequestTimeout) {
+			return false
+		}
 		var s2Err *S2Error
-		return errors.Is(context.Cause(reqCtx), errReadRequestTimeout) &&
-			(!errors.As(err, &s2Err) || s2Err.Origin == "network")
+		if errors.As(err, &s2Err) {
+			return s2Err.Origin == "network"
+		}
+		var classified classifiedError
+		return !errors.As(err, &classified)
 	}
 	timeoutErr := &S2Error{
 		Message: fmt.Sprintf("read session request timed out after %v", requestTimeout),

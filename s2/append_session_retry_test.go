@@ -1216,9 +1216,9 @@ func TestAppendSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = ticket.Ack(ctx)
-			var s2Err *S2Error
-			if !errors.As(err, &s2Err) || s2Err.Code != protocolErrorCode || s2Err.IsRetryable() {
-				t.Fatalf("expected non-retryable PROTOCOL S2Error, got %v", err)
+			var protoErr *ProtocolError
+			if !errors.As(err, &protoErr) {
+				t.Fatalf("expected ProtocolError, got %v", err)
 			}
 			if got := requests.Load(); got != 1 {
 				t.Fatalf("expected protocol error not to retry, got %d requests", got)
@@ -1273,9 +1273,9 @@ func TestAppendSession_OverlappingAckIsProtocolError(t *testing.T) {
 	// [2, 5) overlaps the earlier [0, 3).
 	tr.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 2}, End: StreamPosition{SeqNum: 5}}
 	_, err = t2.Ack(ctx)
-	var s2Err *S2Error
-	if !errors.As(err, &s2Err) || s2Err.Code != protocolErrorCode {
-		t.Fatalf("expected PROTOCOL error on overlapping ack, got %v", err)
+	var protoErr *ProtocolError
+	if !errors.As(err, &protoErr) {
+		t.Fatalf("expected ProtocolError on overlapping ack, got %v", err)
 	}
 }
 

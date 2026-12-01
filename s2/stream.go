@@ -464,9 +464,9 @@ func isRetryableReadError(ctx context.Context, err error) bool {
 		return false
 	}
 
-	var s2Err *S2Error
-	if errors.As(err, &s2Err) {
-		return s2Err.IsRetryable()
+	var classified classifiedError
+	if errors.As(err, &classified) {
+		return classified.IsRetryable()
 	}
 
 	var netErr net.Error

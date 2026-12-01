@@ -249,8 +249,8 @@ func isNetworkError(ctx context.Context, err error) bool {
 
 	// A response error raised inside RoundTrip (see userAgentRoundTripper)
 	// arrives wrapped in *url.Error, which is itself a net.Error.
-	var s2Err *S2Error
-	if errors.As(err, &s2Err) {
+	var classified classifiedError
+	if errors.As(err, &classified) {
 		return false
 	}
 

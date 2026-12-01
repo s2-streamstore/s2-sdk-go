@@ -2,7 +2,6 @@ package s2
 
 import (
 	"context"
-	"fmt"
 )
 
 type LocationsClient struct {
@@ -61,7 +60,7 @@ func (l *LocationsClient) SetDefault(ctx context.Context, location LocationName)
 		ctx = context.Background()
 	}
 	if location == "" {
-		return nil, fmt.Errorf("location name cannot be empty")
+		return nil, newValidationError("location name cannot be empty")
 	}
 
 	return withRetries(ctx, l.client.retryConfig, l.client.logger, func(ctx context.Context) (*LocationInfo, error) {

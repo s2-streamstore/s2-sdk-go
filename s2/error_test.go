@@ -3,6 +3,7 @@ package s2
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -107,6 +108,30 @@ func TestDecodeAPIError_RangeNotSatisfiableWithoutTailIsPlain(t *testing.T) {
 			if s2Err.Status != http.StatusRequestedRangeNotSatisfiable || s2Err.Code != tt.wantCode || s2Err.Message != tt.wantMessage {
 				t.Fatalf("expected status 416, code %q, message %q; got %d, %q, %q",
 					tt.wantCode, tt.wantMessage, s2Err.Status, s2Err.Code, s2Err.Message)
+			}
+		})
+	}
+}
+
+// spec: r1 E3
+func TestSDKErrorClassification(t *testing.T) {
+	tests := []struct {
+		name          string
+		err           error
+		noSideEffects bool
+	}{
+		{name: "validation", err: newValidationError("bad input"), noSideEffects: true},
+		{name: "protocol", err: makeProtocolError(errors.New("bad ack"), "test")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var s2Err *S2Error
+			if errors.As(tc.err, &s2Err) {
+				t.Fatalf("SDK error matched as S2Error, which carries a status: %v", tc.err)
+			}
+			wrapped := fmt.Errorf("wrapped: %w", tc.err)
+			if got := HasNoSideEffects(wrapped); got != tc.noSideEffects {
+				t.Errorf("HasNoSideEffects: got %v, want %v", got, tc.noSideEffects)
 			}
 		})
 	}

@@ -20,8 +20,6 @@ const (
 	testStorageClassExpress  = "express"
 
 	errCodeResourceAlreadyExists = "resource_already_exists"
-	errCodeValidation            = "VALIDATION"
-	errOriginSDK                 = "sdk"
 )
 
 var (
@@ -1772,8 +1770,8 @@ func TestCreateStream_NameWithNulByte(t *testing.T) {
 	basin := getSharedBasin(t)
 	_, err := basin.Streams.Create(ctx, s2.CreateStreamArgs{Stream: "a\x00b"})
 
-	var s2Err *s2.S2Error
-	if !errors.As(err, &s2Err) || s2Err.Code != errCodeValidation || s2Err.Origin != errOriginSDK {
+	var validationErr *s2.ValidationError
+	if !errors.As(err, &validationErr) {
 		t.Fatalf("Expected SDK validation error for stream name containing NUL byte, got %v", err)
 	}
 	t.Logf("Got expected SDK validation error: %v", err)
@@ -2064,8 +2062,8 @@ func TestAppend_FencingTokenTooLong(t *testing.T) {
 		FencingToken: &longToken,
 	})
 
-	var s2Err *s2.S2Error
-	if !errors.As(err, &s2Err) || s2Err.Origin != errOriginSDK {
+	var validationErr *s2.ValidationError
+	if !errors.As(err, &validationErr) {
 		t.Fatalf("Expected SDK validation error for fencing token too long, got: %v", err)
 	}
 	t.Logf("Got expected error: %v", err)

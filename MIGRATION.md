@@ -1,5 +1,29 @@
 # Migration Guide from old to new s2 go sdk
 
+## Upgrading to v0.30.0
+
+### Validation and protocol errors
+
+Invalid input now fails with `*s2.ValidationError`, and a response or session message the SDK can't use fails with `*s2.ProtocolError`. Most of these used to be `*s2.S2Error` values with `Origin` set to `"sdk"` and the code `VALIDATION` or `PROTOCOL`. A few, such as a `nil` metrics argument or an append batch larger than the session's inflight byte limit, were plain errors.
+
+`errors.As(err, &s2Err)` with `*s2.S2Error` no longer matches them, and their `Error()` text is now just the message.
+
+#### Before
+```go
+var s2Err *s2.S2Error
+if errors.As(err, &s2Err) && s2Err.Code == "VALIDATION" {
+    // ...
+}
+```
+
+#### After
+```go
+var validationErr *s2.ValidationError
+if errors.As(err, &validationErr) {
+    // ...
+}
+```
+
 ## Client Initialization
 
 ### Before

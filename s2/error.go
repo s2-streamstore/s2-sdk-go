@@ -89,18 +89,60 @@ func isRetryableStatus(status int) bool {
 }
 
 const (
-	validationErrorCode = "VALIDATION"
-	protocolErrorCode   = "PROTOCOL"
-	requestTimeoutCode  = "REQUEST_TIMEOUT"
-	errorOriginSDK      = "sdk"
+	requestTimeoutCode = "REQUEST_TIMEOUT"
+	errorOriginSDK     = "sdk"
 )
 
-func newValidationError(message string) *S2Error {
-	return &S2Error{
-		Message: message,
-		Code:    validationErrorCode,
-		Origin:  errorOriginSDK,
-	}
+// classifiedError is an error that reports whether retrying may succeed and
+// whether the failed attempt certainly had no side effects (spec E4).
+type classifiedError interface {
+	error
+	IsRetryable() bool
+	HasNoSideEffects() bool
+}
+
+// ValidationError reports input that failed validation, before any request
+// was sent (spec E3).
+type ValidationError struct {
+	Message string
+}
+
+func newValidationError(message string) *ValidationError {
+	return &ValidationError{Message: message}
+}
+
+func (e *ValidationError) Error() string {
+	return e.Message
+}
+
+// IsRetryable is always false: the same input fails again.
+func (e *ValidationError) IsRetryable() bool {
+	return false
+}
+
+// HasNoSideEffects is always true: nothing was sent.
+func (e *ValidationError) HasNoSideEffects() bool {
+	return true
+}
+
+// ProtocolError reports a response or session message that could not be
+// decoded, was malformed, or failed an SDK check (spec E3).
+type ProtocolError struct {
+	Message string
+}
+
+func (e *ProtocolError) Error() string {
+	return e.Message
+}
+
+// IsRetryable is always false: the server sent something the SDK cannot use.
+func (e *ProtocolError) IsRetryable() bool {
+	return false
+}
+
+// HasNoSideEffects is always false: the request may have taken effect.
+func (e *ProtocolError) HasNoSideEffects() bool {
+	return false
 }
 
 func (e *S2Error) Error() string {
@@ -130,11 +172,6 @@ func (e *S2Error) IsRetryable() bool {
 func (e *S2Error) HasNoSideEffects() bool {
 	if e == nil {
 		return false
-	}
-
-	// SDK validation errors are raised before any request is sent (spec E3).
-	if e.Origin == errorOriginSDK && e.Code == validationErrorCode && e.Status == 0 {
-		return true
 	}
 
 	if e.Origin != "server" {
@@ -190,8 +227,8 @@ func HasNoSideEffects(err error) bool {
 	if errors.Is(err, ErrSessionClosed) || isConnectError(err) {
 		return true
 	}
-	var s2Err *S2Error
-	return errors.As(err, &s2Err) && s2Err.HasNoSideEffects()
+	var classified classifiedError
+	return errors.As(err, &classified) && classified.HasNoSideEffects()
 }
 
 // withPriorUncertainty wraps a definite final error when an earlier attempt may
@@ -407,11 +444,9 @@ func makeConnectionLostError(err error, context string) *S2Error {
 }
 
 // makeProtocolError reports a response or session message that violates the
-// protocol. Retrying would not help, and the request may have taken effect.
-func makeProtocolError(err error, context string) *S2Error {
-	return &S2Error{
+// protocol.
+func makeProtocolError(err error, context string) *ProtocolError {
+	return &ProtocolError{
 		Message: fmt.Sprintf("Protocol error during %s: %s", context, err.Error()),
-		Code:    protocolErrorCode,
-		Origin:  errorOriginSDK,
 	}
 }

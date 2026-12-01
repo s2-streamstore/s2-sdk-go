@@ -628,8 +628,8 @@ func TestIssueAccessToken_InvalidID_NulByte(t *testing.T) {
 		ID:    "a\x00b",
 		Scope: s2.AccessTokenScope{Ops: []string{s2.OperationListBasins}},
 	})
-	var s2Err *s2.S2Error
-	if !errors.As(err, &s2Err) || s2Err.Code != errCodeValidation || s2Err.Origin != errOriginSDK {
+	var validationErr *s2.ValidationError
+	if !errors.As(err, &validationErr) {
 		t.Fatalf("Expected SDK validation error for token ID containing NUL byte, got %v", err)
 	}
 	t.Logf("Got expected SDK validation error: %v", err)
