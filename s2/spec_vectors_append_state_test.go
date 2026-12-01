@@ -138,7 +138,7 @@ func TestSpecVectorsAppendState(t *testing.T) {
 			target = &producerTarget{producer: NewProducer(ctx, NewBatcher(ctx, batching), session), session: session}
 		}
 
-		h := &appendHarness{t: t, target: target, server: server, ops: map[string]*appendOp{}}
+		h := &appendHarness{t: t, client: client, target: target, server: server, ops: map[string]*appendOp{}}
 		defer h.finish(abort)
 		for i, step := range steps {
 			h.run(fmt.Sprintf("step %d %s %s", i, step.Op, step.ID), step, abort)
@@ -278,6 +278,7 @@ type appendOp struct {
 
 type appendHarness struct {
 	t       *testing.T
+	client  *Client
 	target  appendTarget
 	server  *appendServer
 	attempt *appendAttempt
@@ -327,7 +328,7 @@ func (h *appendHarness) run(label string, step appendStateStep, abort context.Ca
 	case "abort":
 		abort()
 	case "client_close":
-		t.Fatalf("%s: Client has no Close (C12)", label)
+		_ = h.client.Close()
 	case "expect_request":
 		h.checkUnexpectedSends(label, h.attempt)
 		h.attempt = h.server.next(t, label)
