@@ -207,6 +207,17 @@ func newUnaryHTTPTransport(base http.RoundTripper, connectionTimeout time.Durati
 		Timeout:   connectionTimeout,
 		KeepAlive: defaultTCPKeepAlive,
 	}).DialContext)
+	// A replaced http.DefaultTransport may bring its own TLS dialer.
+	if transport.DialTLSContext == nil && transport.DialTLS != nil {
+		dialTLS := transport.DialTLS
+		transport.DialTLSContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+			return dialTLS(network, addr)
+		}
+		transport.DialTLS = nil
+	}
+	if transport.DialTLSContext != nil {
+		transport.DialTLSContext = life.trackTLSDial(transport.DialTLSContext)
+	}
 	transport.TLSHandshakeTimeout = connectionTimeout
 	transport.ForceAttemptHTTP2 = true
 	transport.MaxIdleConnsPerHost = defaultMaxIdleConnsPerHost
