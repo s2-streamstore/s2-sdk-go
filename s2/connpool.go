@@ -100,7 +100,7 @@ func (t *spreadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func (t *spreadTransport) CloseIdleConnections() {
 	t.mu.Lock()
-	entries := make([]*spreadEntry, 0, len(t.hosts)*maxSessionsPerConnection)
+	entries := make([]*spreadEntry, 0, len(t.hosts))
 	for _, hostEntries := range t.hosts {
 		entries = append(entries, hostEntries...)
 	}

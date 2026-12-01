@@ -59,3 +59,43 @@ func TestSpreadTransportClosesPoisonedEntryWhenLastSessionEnds(t *testing.T) {
 		t.Fatalf("repeated body close released the session again (%d)", got)
 	}
 }
+
+// spec: r1 C13a
+func TestSpreadTransportOpensAConnectionPer50Requests(t *testing.T) {
+	var transports atomic.Int32
+	pool := newSpreadTransport(func() http.RoundTripper {
+		transports.Add(1)
+		return &idleCountingRoundTripper{}
+	})
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/records", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bodies []io.Closer
+	open := func() {
+		resp, err := pool.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, resp.Body)
+	}
+	for range 50 {
+		open()
+	}
+	if got := transports.Load(); got != 1 {
+		t.Fatalf("50 requests used %d connections, want 1", got)
+	}
+	open()
+	if got := transports.Load(); got != 2 {
+		t.Fatalf("the 51st request used %d connections, want 2", got)
+	}
+	// A freed slot on the first connection is reused before opening another.
+	_ = bodies[0].Close()
+	open()
+	if got := transports.Load(); got != 2 {
+		t.Fatalf("a request after a slot freed used %d connections, want 2", got)
+	}
+	for _, body := range bodies {
+		_ = body.Close()
+	}
+}
