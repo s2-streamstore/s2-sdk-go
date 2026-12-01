@@ -112,13 +112,7 @@ func TestSpecVectorsBatcher(t *testing.T) {
 // value in these cases.
 func (c batcherVector) expect(t *testing.T) batcherExpect {
 	t.Helper()
-	raw := c.Expect
-	var branches struct {
-		IfRepresentable json.RawMessage `json:"if_representable"`
-	}
-	if json.Unmarshal(raw, &branches) == nil && branches.IfRepresentable != nil {
-		raw = branches.IfRepresentable
-	}
+	raw := representable(c.Expect)
 	var want batcherExpect
 	if err := json.Unmarshal(raw, &want); err != nil {
 		t.Fatalf("unexpected expect: %s", c.Expect)
