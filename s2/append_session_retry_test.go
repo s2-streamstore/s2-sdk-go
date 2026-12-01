@@ -1541,10 +1541,12 @@ func TestAppendRejectsInvalidAcks(t *testing.T) {
 		ack   *pb.AppendAck
 		input *AppendInput
 	}{
-		"missing tail":          {&pb.AppendAck{Start: pos(0, 0), End: pos(1, 0)}, &AppendInput{Records: []AppendRecord{{}}}},
-		"wrong match_seq_num":   {&pb.AppendAck{Start: pos(4, 0), End: pos(5, 0), Tail: pos(5, 0)}, &AppendInput{Records: []AppendRecord{{}}, MatchSeqNum: Uint64(3)}},
-		"tail before end":       {&pb.AppendAck{Start: pos(0, 0), End: pos(2, 0), Tail: pos(1, 0)}, &AppendInput{Records: []AppendRecord{{}, {}}}},
-		"one record, two times": {&pb.AppendAck{Start: pos(0, 1), End: pos(1, 2), Tail: pos(1, 2)}, &AppendInput{Records: []AppendRecord{{}}}},
+		"missing tail":             {&pb.AppendAck{Start: pos(0, 0), End: pos(1, 0)}, &AppendInput{Records: []AppendRecord{{}}}},
+		"wrong match_seq_num":      {&pb.AppendAck{Start: pos(4, 0), End: pos(5, 0), Tail: pos(5, 0)}, &AppendInput{Records: []AppendRecord{{}}, MatchSeqNum: Uint64(3)}},
+		"tail before end":          {&pb.AppendAck{Start: pos(0, 0), End: pos(2, 0), Tail: pos(1, 0)}, &AppendInput{Records: []AppendRecord{{}, {}}}},
+		"one record, two times":    {&pb.AppendAck{Start: pos(0, 1), End: pos(1, 2), Tail: pos(1, 2)}, &AppendInput{Records: []AppendRecord{{}}}},
+		"end before start time":    {&pb.AppendAck{Start: pos(0, 5), End: pos(2, 4), Tail: pos(2, 4)}, &AppendInput{Records: []AppendRecord{{}, {}}}},
+		"tail time differs at end": {&pb.AppendAck{Start: pos(0, 1), End: pos(1, 1), Tail: pos(1, 2)}, &AppendInput{Records: []AppendRecord{{}}}},
 	}
 	for name, tc := range unary {
 		t.Run(name, func(t *testing.T) {
