@@ -304,7 +304,8 @@ func isConnectError(err error) bool {
 		return true
 	}
 	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
+	// net/http reports a failed dial to an HTTP proxy as "proxyconnect".
+	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
 		return true
 	}
 	// net/http reports an expired TLSHandshakeTimeout as an unexported

@@ -160,7 +160,8 @@ func TestUnaryRequestTimeoutRetriesThenFailsWithTimeoutError(t *testing.T) {
 	}
 }
 
-func TestUnaryConnectTimeoutIsNotARequestTimeout(t *testing.T) {
+// spec: r1 T7a
+func TestUnaryConnectTimeoutIsAConnectError(t *testing.T) {
 	dialTimeout := &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
 	for name, dialErr := range map[string]error{
 		"dial":       dialTimeout,
@@ -177,9 +178,9 @@ func TestUnaryConnectTimeoutIsNotARequestTimeout(t *testing.T) {
 				RetryConfig:      &RetryConfig{MaxAttempts: 1},
 			})
 			_, err := client.Basin("my-basin").Stream("s").CheckTail(context.Background())
-			var timeoutErr *TimeoutError
-			if err == nil || errors.As(err, &timeoutErr) {
-				t.Fatalf("expected a connect failure, got %T: %v", err, err)
+			var connectErr *ConnectError
+			if !errors.As(err, &connectErr) {
+				t.Fatalf("expected ConnectError, got %T: %v", err, err)
 			}
 		})
 	}

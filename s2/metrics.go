@@ -170,7 +170,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 	return withRetries(ctx, op, m.client.retryConfig, m.client.logger, func(ctx context.Context) (*MetricSetResponse, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
-			return nil, fmt.Errorf("creating request: %w", err)
+			return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
 		}
 
 		req.Header.Set("Authorization", "Bearer "+m.client.accessToken)

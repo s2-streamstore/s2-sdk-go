@@ -43,7 +43,7 @@ func snapshotBody(body interface{}) (interface{}, error) {
 	}
 	data, err := json.Marshal(body)
 	if err != nil {
-		return nil, fmt.Errorf("marshal request body: %w", err)
+		return nil, newValidationError(fmt.Sprintf("cannot marshal request body: %v", err))
 	}
 	return json.RawMessage(data), nil
 }
@@ -70,12 +70,12 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	if body != nil {
 		jsonData, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("marshal request body: %w", err)
+			return nil, newValidationError(fmt.Sprintf("cannot marshal request body: %v", err))
 		}
 		if h.compression != CompressionNone && len(jsonData) > 0 {
 			jsonData, err = internalframing.Compress(jsonData, h.compression)
 			if err != nil {
-				return nil, fmt.Errorf("compress request body: %w", err)
+				return nil, newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
 			}
 			compressedBody = true
 		}
@@ -85,7 +85,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	url := h.baseURL + path
 	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
 
 	req.Header.Set("Authorization", "Bearer "+h.accessToken)
@@ -186,13 +186,13 @@ func (h *httpClient) requestProto(
 	if body != nil {
 		data, err := proto.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("marshal proto body: %w", err)
+			return newValidationError(fmt.Sprintf("cannot marshal proto body: %v", err))
 		}
 
 		if h.compression != CompressionNone && len(data) > 0 {
 			data, err = internalframing.Compress(data, h.compression)
 			if err != nil {
-				return fmt.Errorf("compress request body: %w", err)
+				return newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
 			}
 			compressedBody = true
 		}
@@ -203,7 +203,7 @@ func (h *httpClient) requestProto(
 	url := h.baseURL + path
 	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
 
 	req.Header.Set("Authorization", "Bearer "+h.accessToken)

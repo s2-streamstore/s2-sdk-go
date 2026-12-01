@@ -3,6 +3,7 @@ package s2
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -96,7 +97,7 @@ func (t *BatchSubmitTicket) Ack(ctx context.Context) (*AppendAck, error) {
 		return nil, t.op.fail(err, 0)
 	}
 	if outcome == nil {
-		return nil, fmt.Errorf("batch submit ticket resolved without a payload")
+		return nil, makeProtocolError(errors.New("batch submit ticket resolved without a payload"), "ticket")
 	}
 	return outcome.ack, outcome.err
 }

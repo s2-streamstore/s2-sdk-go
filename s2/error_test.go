@@ -1,6 +1,7 @@
 package s2
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -146,25 +147,37 @@ func TestDecodeAPIError_RangeNotSatisfiableWithoutTailIsPlain(t *testing.T) {
 	}
 }
 
-// spec: r1 E3
+// spec: r1 E1, E3, E4, E4d
 func TestSDKErrorClassification(t *testing.T) {
 	tests := []struct {
 		name          string
-		err           error
+		err           S2Error
+		retryable     bool
 		noSideEffects bool
 	}{
 		{name: "validation", err: newValidationError("bad input"), noSideEffects: true},
+		{name: "connect", err: &ConnectError{Message: "refused"}, retryable: true, noSideEffects: true},
+		{name: "connection lost", err: makeConnectionLostError(errors.New("reset"), "test"), retryable: true},
+		{name: "timeout", err: &TimeoutError{Message: "slow"}, retryable: true},
 		{name: "protocol", err: makeProtocolError(errors.New("bad ack"), "test")},
+		{name: "session closed", err: newSessionClosedError(nil), noSideEffects: true},
+		{name: "aborted", err: newAbortedError(context.Canceled)},
+		{name: "indefinite append", err: withPriorUncertainty(&ServerError{Code: "rate_limited", Status: 429}, true).(S2Error), retryable: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var s2Err *ServerError
-			if errors.As(tc.err, &s2Err) {
-				t.Fatalf("SDK error matched as ServerError, which carries a status: %v", tc.err)
+			if tc.err.IsRetryable() != tc.retryable || tc.err.HasNoSideEffects() != tc.noSideEffects {
+				t.Fatalf("IsRetryable %v, HasNoSideEffects %v; want %v, %v", tc.err.IsRetryable(), tc.err.HasNoSideEffects(), tc.retryable, tc.noSideEffects)
 			}
-			wrapped := fmt.Errorf("wrapped: %w", tc.err)
-			if got := hasNoSideEffects(wrapped); got != tc.noSideEffects {
-				t.Errorf("HasNoSideEffects: got %v, want %v", got, tc.noSideEffects)
+			// Only a ServerError carries a status or code.
+			var serverErr *ServerError
+			if errors.As(tc.err, &serverErr) {
+				t.Fatalf("SDK error matched as a ServerError: %v", tc.err)
+			}
+			// Callers catch every SDK error with one type.
+			var s2Err S2Error
+			if !errors.As(fmt.Errorf("wrapped: %w", tc.err), &s2Err) || s2Err != tc.err {
+				t.Fatalf("errors.As with S2Error did not find %v", tc.err)
 			}
 		})
 	}
@@ -337,6 +350,7 @@ func TestErrorCodesMatchSpec(t *testing.T) {
 	}
 }
 
+// spec: r1 E2a, E2b, E4e
 func TestErrorVectors(t *testing.T) {
 	vectorPath := filepath.Join("..", "s2-specs", "sdk", "vectors", "errors.json")
 	raw, err := os.ReadFile(vectorPath)

@@ -151,7 +151,7 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, pipeReader)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
 
 	req.Header.Set("Authorization", "Bearer "+p.streamClient.basinClient.accessToken)
@@ -256,7 +256,7 @@ func (p *transportAppendSession) marshalInput(input *AppendInput) ([]byte, error
 
 	frame, err := framing.MarshalProtoFrame(pbInput, p.streamClient.basinClient.compression)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal append input: %w", err)
+		return nil, newValidationError(fmt.Sprintf("cannot encode append input: %v", err))
 	}
 	return frame, nil
 }

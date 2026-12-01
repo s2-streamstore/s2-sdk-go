@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -158,11 +157,6 @@ func (e *TimeoutError) HasNoSideEffects() bool {
 // excluded, and a dial timeout, which is a connect failure (T7a).
 func asRequestTimeout(ctx context.Context, err error) (*TimeoutError, bool) {
 	if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || isConnectError(err) {
-		return nil, false
-	}
-	// A proxy dial wraps the dial error in an OpError of its own.
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "proxyconnect" {
 		return nil, false
 	}
 	return &TimeoutError{Message: fmt.Sprintf("request timed out: %v", err)}, true

@@ -540,7 +540,7 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
 
 	req.Header.Set("Authorization", "Bearer "+r.streamClient.basinClient.accessToken)

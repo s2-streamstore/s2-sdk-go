@@ -2,7 +2,7 @@ package s2
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"sync"
 	"sync/atomic"
 )
@@ -382,7 +382,7 @@ func (p *Producer) waitForBatchSubmission(future *SubmitFuture) (*BatchSubmitTic
 func (p *Producer) waitForBatchAck(ticket *BatchSubmitTicket) (*AppendAck, error) {
 	result := func(outcome *inflightResult, ok bool) (*AppendAck, error) {
 		if !ok || outcome == nil {
-			return nil, fmt.Errorf("batch submit ticket resolved without a payload")
+			return nil, makeProtocolError(errors.New("batch submit ticket resolved without a payload"), "ticket")
 		}
 		return outcome.ack, outcome.err
 	}
@@ -554,7 +554,7 @@ func (t *RecordSubmitTicket) Ack(ctx context.Context) (*IndexedAppendAck, error)
 		return nil, t.op.fail(err, 0)
 	}
 	if outcome == nil {
-		return nil, fmt.Errorf("record submit ticket resolved without a payload")
+		return nil, makeProtocolError(errors.New("record submit ticket resolved without a payload"), "ticket")
 	}
 	if outcome.err != nil {
 		return nil, t.op.fail(outcome.err, 0)

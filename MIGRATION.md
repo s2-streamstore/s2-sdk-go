@@ -2,17 +2,39 @@
 
 ## Upgrading to v0.30.0
 
-### Validation and protocol errors
+### Errors
 
-Invalid input now fails with `*s2.ValidationError`, and a response or session message the SDK can't use fails with `*s2.ProtocolError`. Most of these used to be `*s2.S2Error` values with `Origin` set to `"sdk"` and the code `VALIDATION` or `PROTOCOL`. A few, such as a `nil` metrics argument or an append batch larger than the session's inflight byte limit, were plain errors.
+Every error the SDK returns now implements the `s2.S2Error` interface, and each kind of failure has its own type. Match them with `errors.As`.
 
-`errors.As(err, &s2Err)` with `*s2.S2Error` no longer matches them, and their `Error()` text is now just the message.
+- `S2Error` is an interface with `IsRetryable`, `HasNoSideEffects` and `RootCause`. To check for any SDK error, use a variable of type `s2.S2Error`, not `*s2.S2Error`.
+- The old struct is now `*s2.ServerError`. It covers only non-2xx responses and a session's terminal error. Its `Origin` field and `IsNetworkError` are gone.
+- Errors the SDK raises itself have their own types, and none carries a status or code: `*ValidationError`, `*ConnectError`, `*ConnectionLostError`, `*TimeoutError`, `*ProtocolError`, `*AbortedError`, `*SessionClosedError` and `*IndefiniteAppendError`. They used to be `*S2Error` values with made-up codes such as `VALIDATION`, `PROTOCOL`, `REQUEST_TIMEOUT` or `CONNECTION_LOST`, raw `net/http` errors, or sentinels.
+- A 408 the server sends is still a `*ServerError`. A timeout the SDK detects is a `*TimeoutError`.
+- Renamed:
+  - `RangeNotSatisfiableError` is now `ReadUnwrittenError`, and its `Tail` is a `StreamPosition`.
+  - `SeqNumMismatchError.ExpectedSeqNum` is now `AssignableSeqNum`.
+  - `FencingTokenMismatchError.ExpectedFencingToken` is now `CurrentFencingToken`.
+  - `AppendIndefiniteFailureError` is now `IndefiniteAppendError`, and `FinalAttemptError` is a method.
+- Removed:
+  - `ErrSessionClosed`: match `*SessionClosedError`, whose `Failure` method returns the session's failure, if any.
+  - `ErrMaxAttemptsExhausted`: a call that runs out of attempts fails with its final attempt's error.
+  - `ErrTimeout`: nothing returned it.
+  - The package-level `HasNoSideEffects` function: call the method on the error.
+- Canceling a context, or the context a session, Producer or Batcher was opened with, fails with `*AbortedError`. It wraps the context's error, so `errors.Is(err, context.Canceled)` still holds.
+- Messages now name the operation, basin, stream and attempts, such as `check_tail (basin=b, stream=s) after 3 attempts: ...`. Don't parse them.
+- SDK errors are logged at debug level only.
 
 #### Before
 ```go
 var s2Err *s2.S2Error
 if errors.As(err, &s2Err) && s2Err.Code == "VALIDATION" {
-    // ...
+    // invalid input
+}
+if errors.As(err, &s2Err) && s2Err.IsRetryable() {
+    // retry
+}
+if errors.Is(err, s2.ErrSessionClosed) {
+    // the session closed
 }
 ```
 
@@ -20,32 +42,15 @@ if errors.As(err, &s2Err) && s2Err.Code == "VALIDATION" {
 ```go
 var validationErr *s2.ValidationError
 if errors.As(err, &validationErr) {
-    // ...
+    // invalid input
 }
-```
-
-### Timeouts
-
-An SDK timeout now fails with `*s2.TimeoutError`. That covers a unary request that runs past `RequestTimeout`, an append session waiting for an ack, and a read session waiting for its response or its next message. Before:
-- The session timeouts were `*s2.S2Error` values with status 408 and the code `REQUEST_TIMEOUT` or `TIMEOUT`.
-- A unary request that timed out waiting for its response failed with the raw `net/http` error, and one that timed out reading its body failed with a `CONNECTION_LOST` `*s2.S2Error`.
-
-Timeouts are still retried. The unused `ErrTimeout` sentinel is gone. A 408 sent by the server is still an `*s2.S2Error`.
-
-#### Before
-```go
-var s2Err *s2.S2Error
-if errors.As(err, &s2Err) && s2Err.Status == 408 {
-    // ...
+var s2Err s2.S2Error
+if errors.As(err, &s2Err) && s2Err.IsRetryable() {
+    // retry
 }
-```
-
-#### After
-```go
-var timeoutErr *s2.TimeoutError
-var s2Err *s2.S2Error
-if errors.As(err, &timeoutErr) || (errors.As(err, &s2Err) && s2Err.Status == 408) {
-    // ...
+var closed *s2.SessionClosedError
+if errors.As(err, &closed) {
+    // the session closed; closed.Failure() says why, if it failed
 }
 ```
 
