@@ -5,18 +5,21 @@
   - Don't test a lone guard, branch, ordering, or one-line rule; a comment explaining why guards it better.
   - A test must fail when what it guards breaks. Check by breaking the code or running against the base branch, and make it fail fast rather than hang.
   - Prefer one test that pins an invariant over several that restate its steps.
+  - Read results that background goroutines write only after they stop, and stop or close every goroutine, reader, and session a test starts before it returns. This applies to spec vector tests too.
   - Tag a test that checks a rule in `s2-specs/sdk/spec.md` with `// spec: r1 <ID>`, listing several IDs with commas. `task spec:rules` reports untagged rules and unknown tags.
 - Work in a fresh git worktree from `origin/main`, and run `git submodule update --init` in it. Don't check out, stash, or reset in a clone you didn't create; it may hold someone's work.
 - Before opening a PR, check your diff as a reviewer would. Do every step, even for a small change:
-  - Find every code path that handles the same input, such as both retry loops, and check each against the rules it touches in `s2-specs/sdk/spec.md`.
+  - Find every code path that handles the same input, such as both retry loops or every branch of a `select`, and check each against the rules it touches in `s2-specs/sdk/spec.md`. When you add a fix, error wrap, or log field to one branch, check whether the others need it too.
+  - For each input your change newly allows, such as zero, nil, empty, or a maximum, follow it through every loop, division, shift, and `rand` call that reads it.
+  - Keep what callers and operators rely on, such as log fields, headers, and error wrapping, or say in the description why it's gone.
   - When changing shared code, check its other callers.
   - For concurrent code, consider every interleaving and every caller, including repeated and concurrent ones. Also consider state that changes while code waits, such as a deadline that moves, a new head batch, or a close.
-  - Revert each behavior change on its own and rerun the tests. Each revert must make a test fail, unless the test rules above say not to test it.
-  - Make sure each new test fails without your fix. Assert exact results, such as the full list of delivered records or each batch's own error, so that nothing else could make it pass.
-  - Run at least `task test`, `golangci-lint run` at the version pinned in `.github/workflows/ci.yml`, and `task specsync:check`. For concurrent code, also run `go test -race -timeout 5m` on the changed packages.
+  - Revert each behavior change on its own and rerun the tests. Each revert must make a test fail, unless the test rules above say not to test it. Save your changes first, such as with a commit, so checking out the base version of a file can't lose them.
+  - Make sure each new test fails without your fix. Assert exact results, such as the full list of delivered records or each batch's own error, not counts, so that nothing else could make it pass.
+  - Run at least `task test`, `golangci-lint run` at the version pinned in `.github/workflows/ci.yml`, and `task specsync:check`. When you change code that spec vectors cover, also compare `task test:vectors` with the base branch. For concurrent code, also run `go test -race -timeout 5m` on the changed packages.
   - Keep doc comments true to the new behavior.
   - When changing instructions such as this file or a skill, check that they don't conflict with existing ones.
-  - Have a fresh reviewer that hasn't seen your reasoning review the diff, with read access to the repo and the spec. Fix or answer every finding.
+  - Have a fresh reviewer that hasn't seen your reasoning review the diff, with read access to the repo and the spec. Ask it to check each hunk, including test code, against the test rules and the review steps above that don't need running code. Fix or answer every finding.
 - After opening a PR, wait for CI and the Greptile review, and fix valid findings before calling the PR ready. Release PRs follow the release skill instead.
 - Keep each PR to one behavior change. If the summary needs "and also", split it.
 - Titles use `type(scope): what changes for the caller`:
