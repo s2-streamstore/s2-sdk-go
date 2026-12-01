@@ -30,6 +30,9 @@ type AppendSession struct {
 	// a retry or a terminal error; the pump does not reconnect meanwhile.
 	failuresPending atomic.Int32
 
+	// parentCtx is the context the session was opened with; canceling it
+	// aborts the session (spec A8c).
+	parentCtx  context.Context
 	pumpCtx    context.Context
 	pumpCancel context.CancelFunc
 	pumpDone   chan struct{}
@@ -81,6 +84,7 @@ func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOpt
 		options:      opts,
 		capacity:     newCapacityTracker(int64(opts.MaxInflightBytes), int(opts.MaxInflightBatches)),
 		sessionRefs:  make(map[*transportAppendSession]int),
+		parentCtx:    ctx,
 		pumpCtx:      pumpCtx,
 		pumpCancel:   pumpCancel,
 		pumpDone:     make(chan struct{}),
@@ -279,7 +283,11 @@ func (r *AppendSession) runPump() {
 
 		select {
 		case <-r.pumpCtx.Done():
-			r.failAllInflight(ErrSessionClosed)
+			var err error = ErrSessionClosed
+			if cause := r.parentCtx.Err(); cause != nil {
+				err = newAbortedError(cause)
+			}
+			r.failAllInflight(err)
 			return
 
 		case <-r.wakeup:

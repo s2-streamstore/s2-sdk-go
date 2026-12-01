@@ -355,13 +355,13 @@ func TestProducer_FlushSucceedsWhenParentCanceledAfterCoveredAck(t *testing.T) {
 	if err := waitFlush(t, flushDone); err != nil {
 		t.Fatalf("flush of durably acknowledged record: %v", err)
 	}
-	if _, err := producer.Submit(AppendRecord{}); !errors.Is(err, context.Canceled) {
+	if _, err := producer.Submit(AppendRecord{}); !isAborted(err, context.Canceled) {
 		t.Fatalf("submit after cancellation: %v", err)
 	}
-	if err := producer.Flush(ctx); !errors.Is(err, context.Canceled) {
+	if err := producer.Flush(ctx); !isAborted(err, context.Canceled) {
 		t.Fatalf("flush after cancellation: %v", err)
 	}
-	if err := producer.Close(); !errors.Is(err, context.Canceled) {
+	if err := producer.Close(); !isAborted(err, context.Canceled) {
 		t.Fatalf("close after cancellation: %v", err)
 	}
 }
@@ -436,7 +436,7 @@ func TestProducer_FlushCancellationWhileBackpressured(t *testing.T) {
 		runtime.Gosched()
 	}
 	cancelFlush()
-	if err := waitFlush(t, flushDone); !errors.Is(err, context.Canceled) {
+	if err := waitFlush(t, flushDone); !isAborted(err, context.Canceled) {
 		t.Fatalf("canceled flush: %v", err)
 	}
 

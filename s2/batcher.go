@@ -76,7 +76,7 @@ func (b *Batcher) shutdownCause() error {
 		return ErrSessionClosed
 	}
 	if err := b.ctx.Err(); err != nil {
-		return err
+		return newAbortedError(err)
 	}
 	return ErrSessionClosed
 }
@@ -151,7 +151,7 @@ func (b *Batcher) addWithPermit(record AppendRecord, resultCh chan *producerOutc
 		return ErrSessionClosed
 	}
 	if err := b.ctx.Err(); err != nil {
-		return err
+		return newAbortedError(err)
 	}
 
 	cloned := cloneAppendRecords([]AppendRecord{record})
@@ -249,7 +249,7 @@ func (b *Batcher) send(output *BatchOutput) error {
 	case b.batchesCh <- output:
 		return nil
 	case <-b.ctx.Done():
-		err := b.ctx.Err()
+		err := newAbortedError(b.ctx.Err())
 		releaseProducerPermits(output.recordMeta)
 		for _, m := range output.recordMeta {
 			m.resolve(&producerOutcome{err: err})
@@ -272,14 +272,14 @@ func (b *Batcher) flushBarrier(barrier chan<- error) error {
 		return err
 	}
 	if err := b.ctx.Err(); err != nil {
-		return err
+		return newAbortedError(err)
 	}
 
 	select {
 	case b.batchesCh <- &BatchOutput{barrier: barrier}:
 		return nil
 	case <-b.ctx.Done():
-		return b.ctx.Err()
+		return newAbortedError(b.ctx.Err())
 	}
 }
 

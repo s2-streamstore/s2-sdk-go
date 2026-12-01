@@ -338,7 +338,7 @@ func (f *CaughtUpFuture) Wait(ctx context.Context) (StreamPosition, error) {
 	case <-f.result.done:
 		return f.result.tail, f.result.err
 	case <-ctx.Done():
-		return StreamPosition{}, ctx.Err()
+		return StreamPosition{}, newAbortedError(ctx.Err())
 	}
 }
 

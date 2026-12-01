@@ -184,6 +184,9 @@ type readDelivery struct {
 
 type streamReader struct {
 	streamClient *StreamClient
+	// parentCtx is the context the session was opened with; canceling it
+	// aborts the session (spec R9d).
+	parentCtx context.Context
 
 	recordsCh chan readDelivery
 	errorCh   chan error
@@ -236,6 +239,7 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 
 	session := &streamReader{
 		streamClient: s,
+		parentCtx:    ctx,
 		recordsCh:    make(chan readDelivery, readSessionBatchesBuffer),
 		errorCh:      make(chan error, 1),
 		ctx:          sessionCtx,
@@ -254,6 +258,13 @@ func (r *streamReader) run() {
 	var terminalErr error
 	canceled := false
 	defer func() {
+		// A session whose count or bytes limit was reached closed on its
+		// final record, so a later abort has no effect (spec R10c).
+		if canceled && terminalErr == nil && !r.limitsReached() {
+			if err := r.parentCtx.Err(); err != nil {
+				terminalErr = newAbortedError(err)
+			}
+		}
 		r.stoppedCleanly.Store(terminalErr == nil && !canceled)
 		r.caughtUp.end(terminalErr)
 		if terminalErr != nil {

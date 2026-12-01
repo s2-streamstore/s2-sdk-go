@@ -268,6 +268,42 @@ func TestAppendSession_SubmitOrderSurvivesBackpressure(t *testing.T) {
 	}
 }
 
+// spec: r1 A8c
+func TestAppendSession_AbortFailsSubmitWaitingForCapacity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	writes := make(chan struct{}, 3)
+	transport := newTransportSession(stream, &signalWriteCloser{signal: writes})
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		return transport, nil
+	}
+	sessionCtx, abort := context.WithCancel(ctx)
+	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{MaxInflightBatches: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	submit := func(body string) *SubmitFuture {
+		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte(body)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return future
+	}
+	if _, err := submit("a").Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// b waits for capacity behind a when the session is aborted.
+	b := submit("b")
+	abort()
+	if _, err := b.Wait(ctx); !isAborted(err, context.Canceled) || !hasNoSideEffects(err) {
+		t.Fatalf("expected a side-effect-free AbortedError, got %v", err)
+	}
+}
+
 func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -308,7 +344,7 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	b := submit("b")
 	waitCtx, cancelWait := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancelWait()
-	if _, err := b.Wait(waitCtx); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := b.Wait(waitCtx); !isAborted(err, context.DeadlineExceeded) || !hasNoSideEffects(err) {
 		t.Fatalf("expected deadline exceeded, got %v", err)
 	}
 	// Waiting again returns the withdrawal error rather than hanging.
@@ -319,7 +355,7 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	}()
 	select {
 	case err := <-again:
-		if !errors.Is(err, context.DeadlineExceeded) {
+		if !isAborted(err, context.DeadlineExceeded) {
 			t.Fatalf("expected a later wait to return the withdrawal error, got %v", err)
 		}
 	case <-time.After(time.Second):
@@ -730,7 +766,7 @@ func TestTicketCanceledAwaitLeavesOutcomeForLaterAwaits(t *testing.T) {
 		pending := make(chan error, 1)
 		go func() { pending <- await(canceled) }()
 		cancelAwait()
-		if err := <-pending; !errors.Is(err, context.Canceled) {
+		if err := <-pending; !isAborted(err, context.Canceled) {
 			t.Fatalf("expected the canceled await to return context.Canceled, got %v", err)
 		}
 		deliver()

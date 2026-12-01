@@ -439,6 +439,60 @@ func newBodyReadError(status int) *ServerError {
 	}
 }
 
+// AbortedError reports that a call was canceled or a session was aborted
+// (spec E3, T8). In Go both happen by canceling a context, and that context's
+// error is in the Unwrap chain, so errors.Is(err, context.Canceled) holds.
+type AbortedError struct {
+	Message       string
+	cause         error
+	noSideEffects bool
+}
+
+func newAbortedError(cause error) *AbortedError {
+	return &AbortedError{Message: fmt.Sprintf("aborted: %v", cause), cause: cause}
+}
+
+func (e *AbortedError) Error() string {
+	return e.Message
+}
+
+// Unwrap returns the context's error.
+func (e *AbortedError) Unwrap() error {
+	return e.cause
+}
+
+// IsRetryable is always false: the caller asked to stop.
+func (e *AbortedError) IsRetryable() bool {
+	return false
+}
+
+// HasNoSideEffects reports whether the aborted call certainly had no side
+// effects, as for a canceled submit, which accepts nothing (spec A4c).
+func (e *AbortedError) HasNoSideEffects() bool {
+	return e.noSideEffects
+}
+
+// newAbortedSubmitError reports a canceled submit, which accepts nothing
+// (spec A4c).
+func newAbortedSubmitError(cause error) *AbortedError {
+	aborted := newAbortedError(cause)
+	aborted.noSideEffects = true
+	return aborted
+}
+
+// abortedOnCancel returns err as an AbortedError if it is a context's error,
+// and any other error as is.
+func abortedOnCancel(err error) error {
+	var s2Err S2Error
+	if err == nil || errors.As(err, &s2Err) {
+		return err
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return newAbortedError(err)
+	}
+	return err
+}
+
 // ConnectError reports that a connection could not be established, or that
 // the connection timeout elapsed (spec E3, T7a). Nothing was sent.
 type ConnectError struct {
@@ -533,6 +587,7 @@ func (e *ProtocolError) RootCause() S2Error             { return e }
 func (e *TimeoutError) RootCause() S2Error              { return e }
 func (e *ConnectError) RootCause() S2Error              { return e }
 func (e *ConnectionLostError) RootCause() S2Error       { return e }
+func (e *AbortedError) RootCause() S2Error              { return e }
 
 func (*ServerError) s2Error()         {}
 func (*ValidationError) s2Error()     {}
@@ -540,3 +595,4 @@ func (*ProtocolError) s2Error()       {}
 func (*TimeoutError) s2Error()        {}
 func (*ConnectError) s2Error()        {}
 func (*ConnectionLostError) s2Error() {}
+func (*AbortedError) s2Error()        {}

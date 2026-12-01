@@ -324,7 +324,7 @@ func TestCaughtUpFutureSurvivesCanceledWait(t *testing.T) {
 	future := session.CaughtUp()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := future.Wait(ctx); !errors.Is(err, context.Canceled) {
+	if _, err := future.Wait(ctx); !isAborted(err, context.Canceled) {
 		t.Fatalf("expected context cancellation, got %v", err)
 	}
 
@@ -1419,5 +1419,33 @@ func TestReadSessionRejectsInvalidBatches(t *testing.T) {
 				t.Errorf("expected last observed tail 5/50, got %v", tail)
 			}
 		})
+	}
+}
+
+// spec: r1 R9d
+func TestReadSessionAbortedByOpeningContext(t *testing.T) {
+	// The response never begins, so only the abort can end the session.
+	streamClient := newFrameServedStreamClient(stallRoundTripper{})
+	ctx, abort := context.WithCancel(context.Background())
+	session, err := streamClient.ReadSession(ctx, nil)
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+
+	done := make(chan struct{})
+	go func() {
+		for session.Next() {
+		}
+		close(done)
+	}()
+	abort()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("read session did not end after abort")
+	}
+	if err := session.Err(); !isAborted(err, context.Canceled) {
+		t.Fatalf("expected AbortedError wrapping context.Canceled, got %v", err)
 	}
 }

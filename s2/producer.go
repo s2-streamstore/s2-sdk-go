@@ -247,7 +247,7 @@ func (p *Producer) Flush(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return newAbortedError(err)
 	}
 	if err := p.terminalError(); err != nil {
 		return p.waitForTerminalDrain(ctx, err)
@@ -283,14 +283,14 @@ func (p *Producer) Flush(ctx context.Context) error {
 		}
 		return p.waitForTerminalDrain(ctx, err)
 	case <-ctx.Done():
-		return ctx.Err()
+		return newAbortedError(ctx.Err())
 	}
 
 	select {
 	case err := <-barrier:
 		return err
 	case <-ctx.Done():
-		return ctx.Err()
+		return newAbortedError(ctx.Err())
 	}
 }
 
@@ -438,6 +438,8 @@ func (p *Producer) recordTerminalError(err error) error {
 	if err == nil {
 		return nil
 	}
+	// Canceling the Producer's context aborts it (spec A8c).
+	err = abortedOnCancel(err)
 
 	p.errMu.Lock()
 	first := p.terminalErr == nil
@@ -468,7 +470,7 @@ func (p *Producer) waitForTerminalDrain(ctx context.Context, terminalErr error) 
 	case <-p.consumerDone:
 		return terminalErr
 	case <-ctx.Done():
-		return ctx.Err()
+		return newAbortedError(ctx.Err())
 	}
 }
 
@@ -513,7 +515,7 @@ func (f *RecordSubmitFuture) Wait(ctx context.Context) (*RecordSubmitTicket, err
 	case ticket := <-f.ticketCh:
 		return ticket, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, newAbortedError(ctx.Err())
 	}
 }
 

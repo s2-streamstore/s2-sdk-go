@@ -90,7 +90,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 
 	for attemptNo := 1; attemptNo <= maxAttempts; attemptNo++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return zero, ctxErr
+			return zero, newAbortedError(ctxErr)
 		}
 
 		result, err := operation(withAttempt(ctx, attemptNo))
@@ -99,7 +99,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 		}
 
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return zero, ctxErr
+			return zero, newAbortedError(ctxErr)
 		}
 
 		lastError = err
@@ -134,12 +134,12 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 		}
 		logInfo(logger, "s2 retrying after retryable error", logArgs...)
 		if err := waitForRetryBackoff(ctx, delay); err != nil {
-			return zero, err
+			return zero, newAbortedError(err)
 		}
 	}
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return zero, ctxErr
+		return zero, newAbortedError(ctxErr)
 	}
 
 	return zero, lastError
@@ -236,7 +236,7 @@ func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Lo
 
 	for attemptNo := 1; attemptNo <= maxAttempts; attemptNo++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+			return nil, newAbortedError(ctxErr)
 		}
 
 		result, err := operation(withAttempt(ctx, attemptNo))
@@ -245,7 +245,7 @@ func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Lo
 		}
 
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+			return nil, newAbortedError(ctxErr)
 		}
 
 		lastError = err
@@ -264,12 +264,12 @@ func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Lo
 			"delay", delay,
 			"error", err)
 		if err := waitForRetryBackoff(ctx, delay); err != nil {
-			return nil, err
+			return nil, newAbortedError(err)
 		}
 	}
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
+		return nil, newAbortedError(ctxErr)
 	}
 
 	return nil, withPriorUncertainty(lastError, priorUncertainty)

@@ -704,7 +704,7 @@ func TestAppendSession_NoSideEffectsRetriesWhenEffectNotSignalled(t *testing.T) 
 
 // Canceling the session context aborts it. A batch already written to the
 // server may have been applied, so its error must not claim no side effects.
-func TestAppendSession_AbortReportsSentBatchAsIndefinite(t *testing.T) {
+func TestAppendSession_AbortFailsSentBatchWithAbortedError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -742,16 +742,15 @@ func TestAppendSession_AbortReportsSentBatchAsIndefinite(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected ack error after abort")
 	}
-	var sentIndefinite *AppendIndefiniteFailureError
-	if !errors.As(err, &sentIndefinite) || !errors.Is(sentIndefinite.FinalAttemptError, ErrSessionClosed) {
-		t.Fatalf("expected an indefinite error around ErrSessionClosed, got %v", err)
+	var aborted *AbortedError
+	if !errors.As(err, &aborted) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected AbortedError wrapping context.Canceled, got %v", err)
 	}
 	if hasNoSideEffects(err) {
 		t.Fatalf("sent batch reported as side-effect free after abort: %v", err)
 	}
-	var indefinite *AppendIndefiniteFailureError
-	if err := session.Close(); !errors.As(err, &indefinite) {
-		t.Fatalf("expected Close to return the indefinite failure, got %v", err)
+	if err := session.Close(); !errors.As(err, &aborted) {
+		t.Fatalf("expected Close to return the abort, got %v", err)
 	}
 }
 

@@ -60,7 +60,7 @@ func (f *SubmitFuture) Wait(ctx context.Context) (*BatchSubmitTicket, error) {
 	}
 	// Spec A4c: a canceled submit accepts nothing.
 	if f.state.CompareAndSwap(submitPending, submitWithdrawn) {
-		f.withdrawErr = ctx.Err()
+		f.withdrawErr = newAbortedSubmitError(ctx.Err())
 		close(withdrawn)
 		if f.cancelWait != nil {
 			f.cancelWait()
@@ -121,10 +121,10 @@ func (o *ticketOutcome[T]) await(ctx context.Context, ch <-chan *T) (*T, error) 
 		select {
 		case <-o.settled:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, newAbortedError(ctx.Err())
 		}
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, newAbortedError(ctx.Err())
 	}
 	return o.value, nil
 }

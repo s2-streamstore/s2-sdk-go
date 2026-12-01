@@ -329,7 +329,7 @@ func TestWithRetries_ContextCancellationStopsRetryLoop(t *testing.T) {
 	})
 	duration := time.Since(start)
 
-	if !errors.Is(err, context.Canceled) {
+	if !isAborted(err, context.Canceled) {
 		t.Fatalf("expected context cancellation error, got %v", err)
 	}
 	if duration > 350*time.Millisecond {
@@ -360,7 +360,7 @@ func TestWithAppendRetries_ContextCancellationStopsRetryLoop(t *testing.T) {
 	})
 	duration := time.Since(start)
 
-	if !errors.Is(err, context.Canceled) {
+	if !isAborted(err, context.Canceled) {
 		t.Fatalf("expected context cancellation error, got %v", err)
 	}
 	if duration > 350*time.Millisecond {
@@ -528,5 +528,38 @@ func TestPartialRetryConfigKeepsDefaultMaxAttempts(t *testing.T) {
 
 	if _, err := client.Locations.List(context.Background()); err != nil {
 		t.Fatalf("expected success on attempt %d, got %v after %d attempts", defaultMaxAttempts, err, attempts)
+	}
+}
+
+// spec: r1 T8
+func TestRetryLoopsReturnAbortedWhenCanceledDuringAttempt(t *testing.T) {
+	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
+	loops := map[string]func(context.Context, func(context.Context) error) error{
+		"unary": func(ctx context.Context, attempt func(context.Context) error) error {
+			_, err := withRetries(ctx, cfg, nil, func(ctx context.Context) (int, error) { return 0, attempt(ctx) })
+			return err
+		},
+		"append": func(ctx context.Context, attempt func(context.Context) error) error {
+			_, err := withAppendRetries(ctx, cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) { return nil, attempt(ctx) })
+			return err
+		},
+	}
+	for name, loop := range loops {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			attempts := 0
+			err := loop(ctx, func(context.Context) error {
+				attempts++
+				cancel()
+				return &ServerError{Status: 503, Message: "unavailable"}
+			})
+			if !isAborted(err, context.Canceled) {
+				t.Fatalf("expected AbortedError wrapping context.Canceled, got %v", err)
+			}
+			if attempts != 1 {
+				t.Fatalf("expected 1 attempt, got %d", attempts)
+			}
+		})
 	}
 }

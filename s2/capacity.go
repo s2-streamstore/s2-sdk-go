@@ -44,7 +44,7 @@ func (c *capacityTracker) reserve(ctx context.Context, bytes int64) error {
 	}
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
-		return err
+		return newAbortedSubmitError(err)
 	}
 	if c.hasCapacity(bytes) {
 		c.reserveLocked(bytes)
@@ -65,7 +65,7 @@ func (c *capacityTracker) reserve(ctx context.Context, bytes int64) error {
 			return ErrSessionClosed
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return newAbortedSubmitError(err)
 		}
 
 		if c.hasCapacity(bytes) {
@@ -95,7 +95,7 @@ func (c *capacityTracker) tryReserve(ctx context.Context, bytes int64) (bool, er
 		return false, ErrSessionClosed
 	}
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, newAbortedSubmitError(err)
 	}
 	if !c.hasCapacity(bytes) {
 		return false, nil

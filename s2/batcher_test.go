@@ -324,8 +324,8 @@ func TestBatcher_FlushOnCtxCancelResolvesPending(t *testing.T) {
 		if !ok {
 			t.Fatal("resultCh closed without payload")
 		}
-		if outcome == nil || outcome.err == nil {
-			t.Fatalf("resultCh got %+v, want non-nil err", outcome)
+		if outcome == nil || !isAborted(outcome.err, context.Canceled) {
+			t.Fatalf("resultCh got %+v, want AbortedError", outcome)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("resultCh never resolved on ctx cancellation; flushLocked dropped the batch")
