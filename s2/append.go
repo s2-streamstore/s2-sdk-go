@@ -77,7 +77,7 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 			return nil, err
 		}
 		if err := checkAppendAck(ack, len(prepared.Records), prepared.MatchSeqNum, nil); err != nil {
-			return nil, makeProtocolError(err, "append ack validation")
+			return nil, makeProtocolError(err, "append ack")
 		}
 		return ack, nil
 	})

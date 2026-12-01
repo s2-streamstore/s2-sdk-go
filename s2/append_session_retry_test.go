@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	pb "github.com/s2-streamstore/s2-sdk-go/generated"
-	"google.golang.org/protobuf/proto"
 	"io"
 	"net/http"
 	"strings"
@@ -14,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/s2-streamstore/s2-sdk-go/generated"
 	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
+	"google.golang.org/protobuf/proto"
 )
 
 type signalWriteCloser struct {
@@ -1547,6 +1547,8 @@ func TestAppendRejectsInvalidAcks(t *testing.T) {
 		"one record, two times":    {&pb.AppendAck{Start: pos(0, 1), End: pos(1, 2), Tail: pos(1, 2)}, &AppendInput{Records: []AppendRecord{{}}}},
 		"end before start time":    {&pb.AppendAck{Start: pos(0, 5), End: pos(2, 4), Tail: pos(2, 4)}, &AppendInput{Records: []AppendRecord{{}, {}}}},
 		"tail time differs at end": {&pb.AppendAck{Start: pos(0, 1), End: pos(1, 1), Tail: pos(1, 2)}, &AppendInput{Records: []AppendRecord{{}}}},
+		"too few records":          {&pb.AppendAck{Start: pos(0, 0), End: pos(1, 0), Tail: pos(1, 0)}, &AppendInput{Records: []AppendRecord{{}, {}}}},
+		"tail time before end":     {&pb.AppendAck{Start: pos(0, 0), End: pos(1, 5), Tail: pos(2, 4)}, &AppendInput{Records: []AppendRecord{{}}}},
 	}
 	for name, tc := range unary {
 		t.Run(name, func(t *testing.T) {
@@ -1564,49 +1566,61 @@ func TestAppendRejectsInvalidAcks(t *testing.T) {
 		})
 	}
 
-	t.Run("session tail goes back", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		retryCfg := &RetryConfig{MaxAttempts: 1}
-		stream := newTestStreamClientForAppend(retryCfg)
-		transports := make(chan *transportAppendSession, 1)
-		written := make(chan struct{}, 2)
-		stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
-			transport := newTransportSession(stream, &signalWriteCloser{signal: written})
-			transports <- transport
-			return transport, nil
-		}
-		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	for name, second := range map[string]*AppendAck{
+		"session tail goes back":                 {Start: StreamPosition{SeqNum: 1, Timestamp: 10}, End: StreamPosition{SeqNum: 2, Timestamp: 10}, Tail: StreamPosition{SeqNum: 5, Timestamp: 10}},
+		"session tail time goes back":            {Start: StreamPosition{SeqNum: 1, Timestamp: 10}, End: StreamPosition{SeqNum: 2, Timestamp: 10}, Tail: StreamPosition{SeqNum: 9, Timestamp: 9}},
+		"session start time before previous end": {Start: StreamPosition{SeqNum: 1, Timestamp: 9}, End: StreamPosition{SeqNum: 2, Timestamp: 10}, Tail: StreamPosition{SeqNum: 9, Timestamp: 10}},
+	} {
+		t.Run(name, func(t *testing.T) { checkSecondSessionAck(t, second) })
+	}
+}
+
+// checkSecondSessionAck sends two one-record batches on a session, acks the
+// first at seq_num 0, timestamp 10, with tail (9, 10), and expects second, the
+// ack for the next batch, to fail with ProtocolError.
+func checkSecondSessionAck(t *testing.T, secondAck *AppendAck) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	retryCfg := &RetryConfig{MaxAttempts: 1}
+	stream := newTestStreamClientForAppend(retryCfg)
+	transports := make(chan *transportAppendSession, 1)
+	written := make(chan struct{}, 2)
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		transport := newTransportSession(stream, &signalWriteCloser{signal: written})
+		transports <- transport
+		return transport, nil
+	}
+	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	submit := func() *BatchSubmitTicket {
+		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer session.Close()
-		submit := func() *BatchSubmitTicket {
-			future, err := session.Submit(&AppendInput{Records: []AppendRecord{{}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			ticket, err := future.Wait(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-written:
-			case <-ctx.Done():
-				t.Fatal("batch was never written")
-			}
-			return ticket
+		ticket, err := future.Wait(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
-		first := submit()
-		transport := <-transports
-		transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 9}}
-		if _, err := first.Ack(ctx); err != nil {
-			t.Fatalf("first ack: %v", err)
+		select {
+		case <-written:
+		case <-ctx.Done():
+			t.Fatal("batch was never written")
 		}
-		second := submit()
-		transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 1}, End: StreamPosition{SeqNum: 2}, Tail: StreamPosition{SeqNum: 5}}
-		if _, err := second.Ack(ctx); !errors.As(err, new(*ProtocolError)) {
-			t.Fatalf("expected ProtocolError, got %v", err)
-		}
-	})
+		return ticket
+	}
+	first := submit()
+	transport := <-transports
+	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0, Timestamp: 10}, End: StreamPosition{SeqNum: 1, Timestamp: 10}, Tail: StreamPosition{SeqNum: 9, Timestamp: 10}}
+	if _, err := first.Ack(ctx); err != nil {
+		t.Fatalf("first ack: %v", err)
+	}
+	second := submit()
+	transport.acksCh <- secondAck
+	if _, err := second.Ack(ctx); !errors.As(err, new(*ProtocolError)) {
+		t.Fatalf("expected ProtocolError, got %v", err)
+	}
 }

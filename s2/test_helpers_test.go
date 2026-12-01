@@ -2,9 +2,10 @@ package s2
 
 import (
 	"errors"
+	"testing"
+
 	pb "github.com/s2-streamstore/s2-sdk-go/generated"
 	"google.golang.org/protobuf/proto"
-	"testing"
 )
 
 type fakeAppendSession struct {

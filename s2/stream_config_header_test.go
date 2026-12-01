@@ -200,8 +200,10 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 					}, nil
 				}
 				status := http.StatusOK
-				respBody := io.NopCloser(bytes.NewReader(oneRecordAckBody(t)))
+				respBody := io.NopCloser(bytes.NewReader(nil))
 				switch operation {
+				case "append":
+					respBody = io.NopCloser(bytes.NewReader(oneRecordAckBody(t)))
 				case "append session":
 					status = http.StatusInternalServerError
 				case "read session":

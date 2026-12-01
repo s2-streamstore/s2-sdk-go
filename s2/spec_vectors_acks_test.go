@@ -126,9 +126,16 @@ func sessionAckOutcome(t *testing.T, c ackVector) string {
 		}
 	}
 	if c.HasInFlight != nil && !*c.HasInFlight {
-		// With nothing in flight, the ack fails the session, which Close
-		// reports as its failure.
+		// An ack with nothing in flight closes the session; Close then
+		// reports its failure. Wait until the session has seen the ack.
 		receiveAck(t, transport, c.Ack.pb(t))
+		for !session.closing.Load() {
+			select {
+			case <-ctx.Done():
+				t.Fatal("session never acted on the ack")
+			case <-time.After(time.Millisecond):
+			}
+		}
 		return ackOutcome(session.Close())
 	}
 	ticket := submit(c.RecordCount, c.MatchSeqNum.optionalUint64(t))

@@ -274,8 +274,13 @@ func isExpectedFrameReadError(err error) bool {
 // decodeAppendAck converts an ack, failing with a ProtocolError if any of
 // its positions is missing (spec A1).
 func decodeAppendAck(pbAck *pb.AppendAck, context string) (*AppendAck, error) {
-	if pbAck.Start == nil || pbAck.End == nil || pbAck.Tail == nil {
-		return nil, makeProtocolError(errors.New("append ack is missing a position"), context)
+	switch {
+	case pbAck.Start == nil:
+		return nil, makeProtocolError(errors.New("ack has no start"), context)
+	case pbAck.End == nil:
+		return nil, makeProtocolError(errors.New("ack has no end"), context)
+	case pbAck.Tail == nil:
+		return nil, makeProtocolError(errors.New("ack has no tail"), context)
 	}
 	return &AppendAck{
 		Start: StreamPosition{SeqNum: pbAck.Start.SeqNum, Timestamp: pbAck.Start.Timestamp},
@@ -284,14 +289,15 @@ func decodeAppendAck(pbAck *pb.AppendAck, context string) (*AppendAck, error) {
 	}, nil
 }
 
-// checkAppendAck checks an ack against the batch it settles (spec A1): its
-// record count, its match_seq_num when set, and prev, a session's previous
-// ack, when there is one.
+// checkAppendAck checks an ack against the batch it settles (spec A1): the ack
+// covers exactly count records, starts at matchSeqNum when set, has ordered
+// timestamps, and has a tail at or after its end. On a session, prev is the
+// previous ack, and the ack must not go back from it.
 func checkAppendAck(ack *AppendAck, count int, matchSeqNum *uint64, prev *AppendAck) error {
 	start, end, tail := ack.Start, ack.End, ack.Tail
 	switch {
 	case end.SeqNum < start.SeqNum || end.SeqNum-start.SeqNum != uint64(count):
-		return fmt.Errorf("ack spans seq_nums %d to %d for a batch of %d records", start.SeqNum, end.SeqNum, count)
+		return fmt.Errorf("ack covers seq_nums from %d up to %d, but the batch has %d record(s)", start.SeqNum, end.SeqNum, count)
 	case matchSeqNum != nil && start.SeqNum != *matchSeqNum:
 		return fmt.Errorf("ack starts at seq_num %d, not the batch's match_seq_num %d", start.SeqNum, *matchSeqNum)
 	case end.Timestamp < start.Timestamp:

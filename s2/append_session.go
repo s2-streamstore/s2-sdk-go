@@ -812,11 +812,7 @@ func (r *AppendSession) validateAckLocked(entry *inflightEntry, ack *AppendAck) 
 	r.stateMu.RLock()
 	last := r.lastAckedPosition
 	r.stateMu.RUnlock()
-	var matchSeqNum *uint64
-	if entry.input != nil {
-		matchSeqNum = entry.input.MatchSeqNum
-	}
-	if err := checkAppendAck(ack, entry.expectedCount, matchSeqNum, last); err != nil {
+	if err := checkAppendAck(ack, entry.expectedCount, entry.input.MatchSeqNum, last); err != nil {
 		return makeProtocolError(err, appendSessionAckContext)
 	}
 	return nil
