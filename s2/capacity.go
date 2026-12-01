@@ -40,7 +40,7 @@ func (c *capacityTracker) reserve(ctx context.Context, bytes int64) error {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return ErrSessionClosed
+		return newSessionClosedError(nil)
 	}
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
@@ -62,7 +62,7 @@ func (c *capacityTracker) reserve(ctx context.Context, bytes int64) error {
 
 	for {
 		if c.closed {
-			return ErrSessionClosed
+			return newSessionClosedError(nil)
 		}
 		if err := ctx.Err(); err != nil {
 			return newAbortedSubmitError(err)
@@ -92,7 +92,7 @@ func (c *capacityTracker) tryReserve(ctx context.Context, bytes int64) (bool, er
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return false, ErrSessionClosed
+		return false, newSessionClosedError(nil)
 	}
 	if err := ctx.Err(); err != nil {
 		return false, newAbortedSubmitError(err)

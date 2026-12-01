@@ -13,16 +13,6 @@ import (
 	"unicode/utf8"
 )
 
-// Sentinel errors for SDK-originated errors.
-// Use errors.Is() to check for these conditions.
-var (
-	// ErrSessionClosed is returned when an operation is attempted on a closed session.
-	ErrSessionClosed = errors.New("session closed")
-
-	// ErrMaxAttemptsExhausted is returned when all retry attempts have been exhausted.
-	ErrMaxAttemptsExhausted = errors.New("max attempts exhausted")
-)
-
 // S2Error is implemented by every error the SDK returns (spec E1). To check
 // for one kind of error, use errors.As with its pointer type, such as
 // *ServerError or *TimeoutError. To check for any SDK error, use errors.As
@@ -235,37 +225,104 @@ func (e *ServerError) serverCode() (errorCodeInfo, bool) {
 	return info, ok && info.status == e.Status
 }
 
-// AppendIndefiniteFailureError is returned when the final append attempt failed
-// definitively, but an earlier attempt may have taken effect, so the entire
-// append operation is indefinite.
-//
-// FinalAttemptError describes why retries stopped. It is deliberately not
-// returned by Unwrap: errors.As would then find that definite error, and the
-// append would look safe to retry (spec E5b).
-type AppendIndefiniteFailureError struct {
-	FinalAttemptError error
+// IndefiniteAppendError reports an append whose final attempt failed with a
+// definite error after an earlier attempt may have appended the batch, so the
+// append may have taken effect (spec E5). FinalAttemptError returns that
+// error. It is kept out of the Unwrap chain, so errors.As doesn't find a
+// definite error behind an append that may have happened.
+type IndefiniteAppendError struct {
+	finalAttemptError S2Error
 }
 
-func (e *AppendIndefiniteFailureError) Error() string {
-	return fmt.Sprintf("append may have taken effect in an earlier attempt; final attempt failed: %v", e.FinalAttemptError)
+// FinalAttemptError returns the error the final attempt failed with.
+func (e *IndefiniteAppendError) FinalAttemptError() S2Error {
+	return e.finalAttemptError
+}
+
+func (e *IndefiniteAppendError) Error() string {
+	return fmt.Sprintf("append may have taken effect in an earlier attempt; final attempt failed: %v", e.finalAttemptError)
+}
+
+// IsRetryable is the final attempt error's.
+func (e *IndefiniteAppendError) IsRetryable() bool {
+	return e.finalAttemptError.IsRetryable()
+}
+
+// HasNoSideEffects is always false: an earlier attempt may have appended.
+func (e *IndefiniteAppendError) HasNoSideEffects() bool {
+	return false
+}
+
+// RootCause returns the final attempt error's root cause.
+func (e *IndefiniteAppendError) RootCause() S2Error {
+	return e.finalAttemptError.RootCause()
+}
+
+// SessionClosedError reports that a session closed, or began closing, before
+// handling a call, and never will: an append session won't append the
+// batch, and a read session won't deliver another record (spec E6).
+type SessionClosedError struct {
+	failure S2Error
+}
+
+// newSessionClosedError reports a closed session whose failure, if any, is
+// failure.
+func newSessionClosedError(failure error) *SessionClosedError {
+	var closed *SessionClosedError
+	if errors.As(failure, &closed) {
+		return closed
+	}
+	var s2Err S2Error
+	if errors.As(failure, &s2Err) {
+		return &SessionClosedError{failure: s2Err}
+	}
+	return &SessionClosedError{}
+}
+
+// Failure returns the session's failure when this error was made, or nil if
+// the session closed cleanly.
+func (e *SessionClosedError) Failure() S2Error {
+	return e.failure
+}
+
+func (e *SessionClosedError) Error() string {
+	if e.failure != nil {
+		return "session closed: " + e.failure.Error()
+	}
+	return "session closed"
+}
+
+// IsRetryable is always false: the session won't handle the call.
+func (e *SessionClosedError) IsRetryable() bool {
+	return false
+}
+
+// HasNoSideEffects is always true: the session didn't handle the call.
+func (e *SessionClosedError) HasNoSideEffects() bool {
+	return true
+}
+
+// RootCause returns the failure's root cause, or this error after a clean
+// close.
+func (e *SessionClosedError) RootCause() S2Error {
+	if e.failure != nil {
+		return e.failure.RootCause()
+	}
+	return e
+}
+
+func isSessionClosed(err error) bool {
+	var closed *SessionClosedError
+	return errors.As(err, &closed)
 }
 
 // hasNoSideEffects reports whether err guarantees that no append took effect
 // across every attempt of the operation, not just the final one.
 func hasNoSideEffects(err error) bool {
-	var indefinite *AppendIndefiniteFailureError
-	if errors.As(err, &indefinite) {
-		return false
-	}
-	if errors.Is(err, ErrSessionClosed) || isConnectError(err) {
-		return true
-	}
 	var s2Err S2Error
 	return errors.As(err, &s2Err) && s2Err.HasNoSideEffects()
 }
 
-// withPriorUncertainty wraps a definite final error when an earlier attempt may
-// have taken effect. Already indefinite errors are returned unchanged.
 // deleteResult treats the deleted resource's own not-found code as success:
 // after a retry, the SDK cannot tell whether an earlier attempt deleted it
 // (spec M4). Any other error, including another 404 or the code with another
@@ -280,11 +337,15 @@ func deleteResult(err error, notFoundCode string) error {
 	return err
 }
 
+// withPriorUncertainty wraps a definite final error when an earlier attempt may
+// have taken effect. Indefinite errors, and a SessionClosedError, which
+// reports a batch the session never handled, are returned unchanged (spec E5).
 func withPriorUncertainty(err error, priorUncertainty bool) error {
-	if err == nil || !priorUncertainty || !hasNoSideEffects(err) {
+	var s2Err S2Error
+	if !priorUncertainty || !errors.As(err, &s2Err) || !s2Err.HasNoSideEffects() || isSessionClosed(err) {
 		return err
 	}
-	return &AppendIndefiniteFailureError{FinalAttemptError: err}
+	return &IndefiniteAppendError{finalAttemptError: s2Err}
 }
 
 // SeqNumMismatchError is a 412 response to an append whose MatchSeqNum did
@@ -589,10 +650,12 @@ func (e *ConnectError) RootCause() S2Error              { return e }
 func (e *ConnectionLostError) RootCause() S2Error       { return e }
 func (e *AbortedError) RootCause() S2Error              { return e }
 
-func (*ServerError) s2Error()         {}
-func (*ValidationError) s2Error()     {}
-func (*ProtocolError) s2Error()       {}
-func (*TimeoutError) s2Error()        {}
-func (*ConnectError) s2Error()        {}
-func (*ConnectionLostError) s2Error() {}
-func (*AbortedError) s2Error()        {}
+func (*ServerError) s2Error()           {}
+func (*ValidationError) s2Error()       {}
+func (*ProtocolError) s2Error()         {}
+func (*TimeoutError) s2Error()          {}
+func (*ConnectError) s2Error()          {}
+func (*ConnectionLostError) s2Error()   {}
+func (*AbortedError) s2Error()          {}
+func (*IndefiniteAppendError) s2Error() {}
+func (*SessionClosedError) s2Error()    {}

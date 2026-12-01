@@ -60,8 +60,8 @@ func TestWithPriorUncertainty(t *testing.T) {
 	}
 
 	wrapped := withPriorUncertainty(definite, true)
-	var indef *AppendIndefiniteFailureError
-	if !errors.As(wrapped, &indef) || indef.FinalAttemptError != definite {
+	var indef *IndefiniteAppendError
+	if !errors.As(wrapped, &indef) || indef.FinalAttemptError() != definite {
 		t.Fatalf("expected wrapper around final error, got %v", wrapped)
 	}
 	if hasNoSideEffects(wrapped) || !hasNoSideEffects(definite) || hasNoSideEffects(indefinite) {
@@ -75,6 +75,42 @@ func TestWithPriorUncertainty(t *testing.T) {
 	}
 	if got := withPriorUncertainty(wrapped, true); got != wrapped {
 		t.Fatal("wrapper must not be wrapped twice")
+	}
+	// A definite final error that may succeed on retry keeps that (spec E3).
+	rateLimited := &ServerError{Code: "rate_limited", Status: 429}
+	if !withPriorUncertainty(rateLimited, true).(S2Error).IsRetryable() {
+		t.Fatal("wrapper's IsRetryable differs from its final attempt error's")
+	}
+	if got := wrapped.(S2Error).RootCause(); got != definite {
+		t.Fatalf("RootCause: got %v, want the final attempt error", got)
+	}
+	closed := newSessionClosedError(definite)
+	if got := withPriorUncertainty(closed, true); got != closed {
+		t.Fatalf("SessionClosedError must not be wrapped, got %v", got)
+	}
+}
+
+// spec: r1 E5a, E5b, E5c, E6
+func TestSessionClosedError(t *testing.T) {
+	failure := &ServerError{Code: "unavailable", Status: 503}
+	failed := newSessionClosedError(fmt.Errorf("wrapped: %w", failure))
+	if failed.Failure() != failure || failed.RootCause() != failure {
+		t.Fatalf("Failure and RootCause: got %v and %v, want %v", failed.Failure(), failed.RootCause(), failure)
+	}
+	// The wrapper is definite and not retryable, whatever its failure is.
+	if !failed.HasNoSideEffects() || failed.IsRetryable() {
+		t.Fatal("SessionClosedError must be definite and not retryable")
+	}
+	var s2Err *ServerError
+	if errors.As(failed, &s2Err) {
+		t.Fatalf("errors.As found the failure through the wrapper: %v", failed)
+	}
+	if newSessionClosedError(failed) != failed {
+		t.Fatal("a SessionClosedError must not wrap another")
+	}
+	clean := newSessionClosedError(nil)
+	if clean.Failure() != nil || clean.RootCause() != clean {
+		t.Fatalf("clean close: got failure %v and root cause %v", clean.Failure(), clean.RootCause())
 	}
 }
 

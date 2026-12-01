@@ -57,7 +57,7 @@ func (c *caughtUpState) end(err error) {
 		return
 	}
 	if err == nil {
-		err = ErrSessionClosed
+		err = newSessionClosedError(nil)
 	} else {
 		c.tail = nil
 	}
@@ -71,13 +71,13 @@ func (c *caughtUpState) end(err error) {
 
 // finish ends the caught-up state once iteration ends (spec R7c): the session
 // is no longer caught up, and later futures fail with the session's failure
-// or ErrSessionClosed.
+// or a *SessionClosedError.
 func (c *caughtUpState) finish() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.tail = nil
 	if c.terminalErr == nil {
-		c.terminalErr = ErrSessionClosed
+		c.terminalErr = newSessionClosedError(nil)
 	}
 	for _, result := range c.pending {
 		result.err = c.terminalErr
@@ -172,7 +172,7 @@ func (s *ReadSession) Next() bool {
 			if s.closed.Load() {
 				// Fetched but undelivered records are dropped (spec R9b).
 				if len(delivery.records) > 0 {
-					s.err = ErrSessionClosed
+					s.err = newSessionClosedError(nil)
 				} else {
 					s.failIfClosedEarly()
 				}
@@ -202,7 +202,7 @@ func (s *ReadSession) end() {
 	s.err = s.readerErr
 	// The reader ended because the caller closed the session.
 	if s.err == nil && s.closed.Load() && !s.reader.stoppedCleanly.Load() {
-		s.err = ErrSessionClosed
+		s.err = newSessionClosedError(nil)
 	}
 	s.finished = true
 	s.Close()
@@ -222,7 +222,7 @@ func (s *ReadSession) failIfClosedEarly() {
 		undelivered = undelivered || len(delivery.records) > 0
 	}
 	if undelivered {
-		s.err = ErrSessionClosed
+		s.err = newSessionClosedError(nil)
 		s.pending = nil
 		return
 	}
@@ -280,7 +280,7 @@ func (s *ReadSession) Err() error {
 
 // Stops the session. Unless iteration already ended on a stop condition or
 // error, a pending or later Next returns false and Err returns
-// ErrSessionClosed; records fetched but not yet returned are dropped.
+// a *SessionClosedError; records fetched but not yet returned are dropped.
 func (s *ReadSession) Close() error {
 	if s == nil || s.reader == nil {
 		return nil
@@ -320,11 +320,11 @@ type CaughtUpFuture struct {
 }
 
 // Wait returns the tail captured by the future.
-// It returns the read error or ErrSessionClosed if the session ends first.
+// It returns the read error or a *SessionClosedError if the session ends first.
 // Canceling ctx stops this call. The future can be waited on again.
 func (f *CaughtUpFuture) Wait(ctx context.Context) (StreamPosition, error) {
 	if f == nil || f.result == nil {
-		return StreamPosition{}, ErrSessionClosed
+		return StreamPosition{}, newSessionClosedError(nil)
 	}
 	if ctx == nil {
 		ctx = context.Background()

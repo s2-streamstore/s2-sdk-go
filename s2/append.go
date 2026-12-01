@@ -274,7 +274,7 @@ func (p *transportAppendSession) beginWrite() (io.WriteCloser, error) {
 		if p.terminalErr != nil {
 			return nil, p.terminalErr
 		}
-		return nil, ErrSessionClosed
+		return nil, newSessionClosedError(nil)
 	}
 	p.writing = true
 	return p.requestWriter, nil
@@ -289,7 +289,7 @@ func (p *transportAppendSession) writeFrame(writer io.WriteCloser, frame []byte)
 			return terminalErr
 		}
 		if p.isClosed() {
-			return ErrSessionClosed
+			return newSessionClosedError(nil)
 		}
 		return makeConnectionLostError(err, "append session write")
 	}

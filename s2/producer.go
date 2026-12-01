@@ -2,7 +2,6 @@ package s2
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -129,7 +128,7 @@ func newProducerWithSession(ctx context.Context, batcher *Batcher, session appen
 	context.AfterFunc(batcher.ctx, func() {
 		cause := batcher.shutdownCause()
 		cancelSubmit(cause)
-		if !errors.Is(cause, ErrSessionClosed) {
+		if !isSessionClosed(cause) {
 			p.recordTerminalError(cause)
 		}
 	})
@@ -152,7 +151,7 @@ func (p *Producer) Submit(record AppendRecord) (*RecordSubmitFuture, error) {
 		return nil, err
 	}
 	if p.closing.Load() {
-		return nil, ErrSessionClosed
+		return nil, newSessionClosedError(nil)
 	}
 	if err := p.ctx.Err(); err != nil {
 		return nil, p.recordTerminalError(err)
@@ -188,7 +187,7 @@ func (p *Producer) Submit(record AppendRecord) (*RecordSubmitFuture, error) {
 	}
 	if p.closing.Load() {
 		permit.release()
-		return nil, ErrSessionClosed
+		return nil, newSessionClosedError(nil)
 	}
 	if err := p.ctx.Err(); err != nil {
 		permit.release()
@@ -200,7 +199,7 @@ func (p *Producer) Submit(record AppendRecord) (*RecordSubmitFuture, error) {
 
 	if err := p.batcher.addWithPermit(record, resultCh, permit); err != nil {
 		permit.release()
-		if errors.Is(err, ErrSessionClosed) {
+		if isSessionClosed(err) {
 			if terminalErr := p.terminalError(); terminalErr != nil {
 				return nil, terminalErr
 			}
@@ -217,11 +216,11 @@ func (p *Producer) mapSubmitError(err error) error {
 		return terminalErr
 	}
 	if p.closing.Load() {
-		return ErrSessionClosed
+		return newSessionClosedError(nil)
 	}
 	if cause := context.Cause(p.submitCtx); cause != nil {
-		if errors.Is(cause, ErrSessionClosed) {
-			return ErrSessionClosed
+		if isSessionClosed(cause) {
+			return newSessionClosedError(nil)
 		}
 		return p.recordTerminalError(cause)
 	}
@@ -253,7 +252,7 @@ func (p *Producer) Flush(ctx context.Context) error {
 		return p.waitForTerminalDrain(ctx, err)
 	}
 	if p.closing.Load() {
-		return ErrSessionClosed
+		return newSessionClosedError(nil)
 	}
 	if err := p.ctx.Err(); err != nil {
 		terminalErr := p.recordTerminalError(err)
@@ -264,7 +263,7 @@ func (p *Producer) Flush(ctx context.Context) error {
 	ordered := make(chan error, 1)
 	go func() {
 		err := p.batcher.flushBarrier(barrier)
-		if err != nil && !errors.Is(err, ErrSessionClosed) {
+		if err != nil && !isSessionClosed(err) {
 			err = p.recordTerminalError(err)
 		}
 		ordered <- err
@@ -275,7 +274,7 @@ func (p *Producer) Flush(ctx context.Context) error {
 		if err == nil {
 			break
 		}
-		if errors.Is(err, ErrSessionClosed) {
+		if isSessionClosed(err) {
 			if terminalErr := p.terminalError(); terminalErr != nil {
 				return p.waitForTerminalDrain(ctx, terminalErr)
 			}
@@ -481,7 +480,7 @@ func (p *Producer) waitForTerminalDrain(ctx context.Context, terminalErr error) 
 func (p *Producer) Close() error {
 	p.closeOnce.Do(func() {
 		p.closing.Store(true)
-		p.cancelSubmit(ErrSessionClosed)
+		p.cancelSubmit(newSessionClosedError(nil))
 		p.capacity.Close()
 		if err := p.batcher.close(); err != nil {
 			p.recordTerminalError(err)

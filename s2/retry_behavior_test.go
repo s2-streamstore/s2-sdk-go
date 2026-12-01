@@ -139,15 +139,15 @@ func TestWithAppendRetries_PreservesUncertaintyAcrossAttempts(t *testing.T) {
 				t.Fatalf("expected %d attempts, got %d", tc.wantAttempts, attempts)
 			}
 			final := tc.responses[tc.wantAttempts-1]
-			var indefinite *AppendIndefiniteFailureError
+			var indefinite *IndefiniteAppendError
 			if got := errors.As(err, &indefinite); got != tc.wantWrapped {
 				t.Fatalf("wrapped = %v, want %v (err: %v)", got, tc.wantWrapped, err)
 			}
 			if got := hasNoSideEffects(err); got != tc.wantDefinite {
 				t.Fatalf("HasNoSideEffects = %v, want %v: %v", got, tc.wantDefinite, err)
 			}
-			if tc.wantWrapped && indefinite.FinalAttemptError != final {
-				t.Fatalf("FinalAttemptError = %v, want %v", indefinite.FinalAttemptError, final)
+			if tc.wantWrapped && indefinite.FinalAttemptError() != final {
+				t.Fatalf("FinalAttemptError = %v, want %v", indefinite.FinalAttemptError(), final)
 			}
 			if !tc.wantWrapped && err != final {
 				t.Fatalf("expected the final attempt error, got %v", err)

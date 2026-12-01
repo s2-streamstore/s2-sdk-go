@@ -84,7 +84,7 @@ func newTransportSession(stream *StreamClient, writer io.WriteCloser) *transport
 	}
 }
 
-func TestTransportAppendSession_AppendInputReturnsErrSessionClosedOnConcurrentClose(t *testing.T) {
+func TestTransportAppendSession_AppendInputReturnsSessionClosedOnConcurrentClose(t *testing.T) {
 	stream := newTestStreamClientForAppend(DefaultRetryConfig)
 	writer := &blockingClosedPipeWriter{
 		started: make(chan struct{}),
@@ -111,8 +111,8 @@ func TestTransportAppendSession_AppendInputReturnsErrSessionClosedOnConcurrentCl
 
 	select {
 	case err := <-done:
-		if !errors.Is(err, ErrSessionClosed) {
-			t.Fatalf("expected ErrSessionClosed, got %v", err)
+		if !isSessionClosed(err) {
+			t.Fatalf("expected newSessionClosedError(nil), got %v", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for append to exit after close")
@@ -130,7 +130,7 @@ func TestTransportAppendSession_AppendInputPreservesWriteErrorsWhenOpen(t *testi
 	if err == nil {
 		t.Fatal("expected append error")
 	}
-	if errors.Is(err, ErrSessionClosed) {
+	if isSessionClosed(err) {
 		t.Fatalf("expected non-close error, got %v", err)
 	}
 	if !errors.Is(err, writeErr) {
@@ -246,8 +246,20 @@ func TestAppendSession_MaxAttemptsExhausted(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected ack error")
 	}
-	if !errors.Is(err, ErrMaxAttemptsExhausted) {
-		t.Fatalf("expected ErrMaxAttemptsExhausted, got %v", err)
+	// The final attempt's own error, not a wrapper (spec T1).
+	var lost *ConnectionLostError
+	if !errors.As(err, &lost) {
+		t.Fatalf("expected the final attempt's ConnectionLostError, got %T: %v", err, err)
+	}
+
+	// A later submit is refused with the session's failure (spec E6).
+	future, err = session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("y")}}})
+	if err == nil {
+		_, err = future.Wait(ctx)
+	}
+	var closed *SessionClosedError
+	if !errors.As(err, &closed) || closed.Failure() != S2Error(lost) {
+		t.Fatalf("expected a SessionClosedError carrying the session's failure, got %v", err)
 	}
 }
 
@@ -368,8 +380,8 @@ func TestAppendSession_CloseRejectsNewSubmits(t *testing.T) {
 
 	// Submit after close should fail
 	_, err = session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
-	if !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed after close, got %v", err)
+	if !isSessionClosed(err) {
+		t.Fatalf("expected newSessionClosedError(nil) after close, got %v", err)
 	}
 }
 
@@ -411,8 +423,8 @@ func TestAppendSession_CloseRejectsLateReservedEnqueue(t *testing.T) {
 	}
 
 	entry, err := session.enqueueReservedEntry(prepared, size)
-	if !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed, got %v", err)
+	if !isSessionClosed(err) {
+		t.Fatalf("expected newSessionClosedError(nil), got %v", err)
 	}
 	if entry != nil {
 		t.Fatal("expected no entry to be returned after close")
@@ -448,8 +460,8 @@ func TestAppendSession_CreateSubmitFutureReleasesCapacityWhenEnqueueRejected(t *
 	future := session.createSubmitFuture(prepared, size)
 
 	_, err = future.Wait(ctx)
-	if !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed, got %v", err)
+	if !isSessionClosed(err) {
+		t.Fatalf("expected newSessionClosedError(nil), got %v", err)
 	}
 
 	session.capacity.mu.Lock()

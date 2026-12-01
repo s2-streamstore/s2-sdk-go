@@ -255,8 +255,9 @@ func (si *streamInput) ReadBatch(ctx context.Context) ([]s2.SequencedRecord, Ack
 	case record := <-si.records:
 		return si.handleBatch(ctx, []s2.SequencedRecord{record})
 	case <-si.sessionDone:
-		// Only Close closes the session, so ErrSessionClosed means this input closed.
-		if si.sessionErr != nil && !errors.Is(si.sessionErr, s2.ErrSessionClosed) {
+		// Only Close closes the session, so a SessionClosedError means this input closed.
+		var closed *s2.SessionClosedError
+		if si.sessionErr != nil && !errors.As(si.sessionErr, &closed) {
 			return nil, nil, si.sessionErr
 		}
 		return nil, nil, ErrInputClosed

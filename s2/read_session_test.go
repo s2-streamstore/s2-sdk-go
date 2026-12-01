@@ -296,15 +296,15 @@ func TestCaughtUpFutureReturnsSessionClosedOnClose(t *testing.T) {
 	if session.IsCaughtUp() {
 		t.Fatal("closed session accepted a late update")
 	}
-	if _, err := future.Wait(context.Background()); !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed, got %v", err)
+	if _, err := future.Wait(context.Background()); !isSessionClosed(err) {
+		t.Fatalf("expected newSessionClosedError(nil), got %v", err)
 	}
 	if session.Next() {
 		t.Fatal("closed session returned a record")
 	}
 	// Only a stop condition ends iteration cleanly (spec R9b).
-	if err := session.Err(); !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed after close, got %v", err)
+	if err := session.Err(); !isSessionClosed(err) {
+		t.Fatalf("expected newSessionClosedError(nil) after close, got %v", err)
 	}
 	select {
 	case _, ok := <-session.reader.recordsCh:
@@ -458,8 +458,8 @@ func TestReadSessionCleanEndClosesCaughtUpFutureWithoutNext(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if _, err := session.CaughtUp().Wait(ctx); !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed, got %v", err)
+	if _, err := session.CaughtUp().Wait(ctx); !isSessionClosed(err) {
+		t.Fatalf("expected newSessionClosedError(nil), got %v", err)
 	}
 }
 
@@ -541,8 +541,8 @@ func TestReadSessionHeartbeatMarksCaughtUpWithoutRecords(t *testing.T) {
 	if session.IsCaughtUp() {
 		t.Error("expected session not to be caught up once iteration ended")
 	}
-	if _, err := session.CaughtUp().Wait(context.Background()); !errors.Is(err, ErrSessionClosed) {
-		t.Errorf("expected a new CaughtUp after the end to fail with ErrSessionClosed, got %v", err)
+	if _, err := session.CaughtUp().Wait(context.Background()); !isSessionClosed(err) {
+		t.Errorf("expected a new CaughtUp after the end to fail with newSessionClosedError(nil), got %v", err)
 	}
 	last := session.LastObservedTail()
 	if last == nil || last.SeqNum != 5 || last.Timestamp != 99 {

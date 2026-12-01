@@ -104,7 +104,7 @@ func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOpt
 // This method applies backpressure and will block if capacity limits are reached.
 func (r *AppendSession) Submit(input *AppendInput) (*SubmitFuture, error) {
 	if r.closing.Load() {
-		return nil, ErrSessionClosed
+		return nil, r.sessionClosedError()
 	}
 
 	prepared, size, err := prepareAppendInput(input)
@@ -120,7 +120,7 @@ func (r *AppendSession) Submit(input *AppendInput) (*SubmitFuture, error) {
 // cloned on Add): it validates without the defensive clone.
 func (r *AppendSession) submitOwned(input *AppendInput) (*SubmitFuture, error) {
 	if r.closing.Load() {
-		return nil, ErrSessionClosed
+		return nil, r.sessionClosedError()
 	}
 
 	size, err := validateAppendInput(input)
@@ -129,6 +129,14 @@ func (r *AppendSession) submitOwned(input *AppendInput) (*SubmitFuture, error) {
 	}
 
 	return r.createSubmitFuture(input, size), nil
+}
+
+// sessionClosedError reports a call the closed session won't handle, with
+// the session's failure so far (spec E6).
+func (r *AppendSession) sessionClosedError() *SessionClosedError {
+	r.closedMu.RLock()
+	defer r.closedMu.RUnlock()
+	return newSessionClosedError(r.failure)
 }
 
 func (r *AppendSession) producerMaxInflightBytes() int64 {
@@ -162,6 +170,9 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *Subm
 				r.capacity.release(size)
 			}
 			return
+		}
+		if isSessionClosed(err) {
+			err = r.sessionClosedError()
 		}
 		if err != nil {
 			errCh <- err
@@ -204,7 +215,7 @@ func (r *AppendSession) Close() error {
 		for _, entry := range r.inflightQueue {
 			if atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
 				select {
-				case entry.resultCh <- &inflightResult{err: ErrSessionClosed}:
+				case entry.resultCh <- &inflightResult{err: newSessionClosedError(nil)}:
 					close(entry.resultCh)
 				default:
 				}
@@ -260,7 +271,7 @@ func (r *AppendSession) enqueueReservedEntry(input *AppendInput, size int64) (*i
 	r.inflightMu.Lock()
 	if r.closing.Load() {
 		r.inflightMu.Unlock()
-		return nil, ErrSessionClosed
+		return nil, r.sessionClosedError()
 	}
 	r.inflightQueue = append(r.inflightQueue, entry)
 	r.inflightMu.Unlock()
@@ -283,7 +294,7 @@ func (r *AppendSession) runPump() {
 
 		select {
 		case <-r.pumpCtx.Done():
-			var err error = ErrSessionClosed
+			var err error = newSessionClosedError(nil)
 			if cause := r.parentCtx.Err(); cause != nil {
 				err = newAbortedError(cause)
 			}
@@ -446,8 +457,7 @@ func (r *AppendSession) handleSessionStartError(err error) {
 		logError(r.streamClient.logger, "append session max attempts exhausted after transport start failure",
 			"stream", string(r.streamClient.name),
 			"attempts", maxAttempts)
-		r.failAllInflight(fmt.Errorf("max attempts (%d) exhausted, last error: %w: %w",
-			maxAttempts, err, ErrMaxAttemptsExhausted))
+		r.failAllInflight(err)
 		return
 	}
 
@@ -969,8 +979,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 		logError(r.streamClient.logger, "append session max attempts exhausted",
 			"stream", string(r.streamClient.name),
 			"attempts", maxAttempts)
-		r.failAllInflight(fmt.Errorf("max attempts (%d) exhausted, last error: %w: %w",
-			maxAttempts, err, ErrMaxAttemptsExhausted))
+		r.failAllInflight(err)
 		return
 	}
 	r.currentAttempt++
@@ -1044,13 +1053,8 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	for _, entry := range r.inflightQueue {
 		if atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
 			result := withPriorUncertainty(err, entry.priorUncertainty)
-			if len(entry.sentOnSessions) > 0 && errors.Is(err, ErrSessionClosed) && hasNoSideEffects(result) {
-				// An abort (canceled session context) can end a batch already
-				// written to the server, so it may have taken effect (spec A8c).
-				result = &AppendIndefiniteFailureError{FinalAttemptError: err}
-			}
 			// Spec A9: wrapped if any batch's outcome was wrapped.
-			if _, ok := result.(*AppendIndefiniteFailureError); ok {
+			if _, ok := result.(*IndefiniteAppendError); ok {
 				failure = result
 			}
 			select {

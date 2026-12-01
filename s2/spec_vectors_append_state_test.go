@@ -676,15 +676,27 @@ func appendErrorMismatches(t *testing.T, err error, raw json.RawMessage) []strin
 			mismatch("root_cause", got, *want.RootCause)
 		}
 	}
-	// A Go ErrSessionClosed carries no failure, so only a clean close (null)
-	// can match.
-	if want.Failure != nil && string(want.Failure) != "null" {
-		problems = append(problems, fmt.Sprintf("failure: not exposed, want %s", want.Failure))
+	if want.Failure != nil {
+		var closed *SessionClosedError
+		switch {
+		case !errors.As(err, &closed):
+			problems = append(problems, fmt.Sprintf("failure: %T is not a SessionClosedError, want %s", err, want.Failure))
+		case string(want.Failure) == "null":
+			if closed.Failure() != nil {
+				problems = append(problems, fmt.Sprintf("failure: got %s, want null", describeAppendError(closed.Failure())))
+			}
+		case closed.Failure() == nil:
+			problems = append(problems, fmt.Sprintf("failure: got null, want %s", want.Failure))
+		default:
+			for _, p := range appendErrorMismatches(t, closed.Failure(), want.Failure) {
+				problems = append(problems, "failure "+p)
+			}
+		}
 	}
 	if want.FinalAttemptError != nil {
-		var indefinite *AppendIndefiniteFailureError
+		var indefinite *IndefiniteAppendError
 		if errors.As(err, &indefinite) {
-			for _, p := range appendErrorMismatches(t, indefinite.FinalAttemptError, want.FinalAttemptError) {
+			for _, p := range appendErrorMismatches(t, indefinite.FinalAttemptError(), want.FinalAttemptError) {
 				problems = append(problems, "final_attempt_error "+p)
 			}
 		}
@@ -700,11 +712,10 @@ func appendErrorMismatches(t *testing.T, err error, raw json.RawMessage) []strin
 	return problems
 }
 
-// rootCauseKind follows an indefinite error to its final attempt's error.
 func rootCauseKind(err error) string {
-	var indefinite *AppendIndefiniteFailureError
-	if errors.As(err, &indefinite) {
-		return rootCauseKind(indefinite.FinalAttemptError)
+	var s2Err S2Error
+	if errors.As(err, &s2Err) {
+		return errorKind(s2Err.RootCause())
 	}
 	return errorKind(err)
 }

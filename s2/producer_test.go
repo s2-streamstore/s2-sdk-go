@@ -59,7 +59,7 @@ func TestProducer_ErrorPropagation(t *testing.T) {
 		Linger:        5 * time.Millisecond,
 		ChannelBuffer: 10,
 	})
-	session := &fakeAppendSession{submitErr: ErrSessionClosed}
+	session := &fakeAppendSession{submitErr: newSessionClosedError(nil)}
 	producer := newProducerWithSession(ctx, batcher, session)
 
 	future, err := producer.Submit(AppendRecord{Body: []byte("a")})

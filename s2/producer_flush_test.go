@@ -285,12 +285,12 @@ func TestProducer_FlushPropagatesTerminalAckError(t *testing.T) {
 	}
 	// A batch behind a definite rejection gets SessionClosedError (spec A6a),
 	// and its records must get that error, not the first one.
-	second.resolve(nil, ErrSessionClosed)
+	second.resolve(nil, newSessionClosedError(nil))
 
 	if err := waitFlush(t, flushDone); err != conditionErr {
 		t.Fatalf("flush error: %v", err)
 	}
-	if _, err := tickets[1].Ack(ctx); err != ErrSessionClosed {
+	if _, err := tickets[1].Ack(ctx); !isSessionClosed(err) {
 		t.Fatalf("second record error: %v", err)
 	}
 	if err := waitFlush(t, startFlush(producer, ctx)); err != conditionErr {

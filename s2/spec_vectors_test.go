@@ -6,7 +6,6 @@
 package s2
 
 import (
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -70,18 +69,19 @@ func runVectors[T interface{ label() string }](t *testing.T, file string, run fu
 // in for one today.
 func errorKind(err error) string {
 	var (
-		indefinite *AppendIndefiniteFailureError
+		indefinite *IndefiniteAppendError
 		seqNum     *SeqNumMismatchError
 		token      *FencingTokenMismatchError
 		unwritten  *ReadUnwrittenError
+		aborted    *AbortedError
 		lost       *ConnectionLostError
 		timeout    *TimeoutError
 		s2Err      *ServerError
 	)
 	switch {
-	case errors.Is(err, ErrSessionClosed):
+	case isSessionClosed(err):
 		return "SessionClosedError"
-	case errors.Is(err, context.Canceled):
+	case errors.As(err, &aborted):
 		return "AbortedError"
 	case errors.As(err, &indefinite):
 		return "IndefiniteAppendError"
