@@ -86,6 +86,15 @@ func validateReadOptions(opts *ReadOptions) error {
 	if opts == nil {
 		return nil
 	}
+	starts := 0
+	for _, set := range []bool{opts.SeqNum != nil, opts.Timestamp != nil, opts.TailOffset != nil} {
+		if set {
+			starts++
+		}
+	}
+	if starts > 1 {
+		return newValidationError("set at most one of seq_num, timestamp, and tail_offset")
+	}
 	if opts.TailOffset != nil && *opts.TailOffset < 0 {
 		return newValidationError("tail_offset must be non-negative")
 	}

@@ -100,6 +100,7 @@ if err != nil {
 - `CaughtUp()` and `CaughtUpFuture` are removed. Use `UntilCaughtUp()`, which iterates records until the session is caught up with the stream's tail, then stops and leaves the session open.
 - `IsCaughtUp()` keeps its value after the session ends, and a reconnect no longer resets it.
 - A `416` response no longer changes `NextReadPosition()`, `LastObservedTail()`, or `IsCaughtUp()`. It always ends the session with an error, `*ReadUnwrittenError` when the response includes the tail, even on a request that resumes after a retry. Before, a resumed `416` could end the session with no error.
+- Setting more than one of `SeqNum`, `Timestamp`, and `TailOffset` fails with `*ValidationError`, for `Read` and `ReadSession`. Before, the server rejected the request.
 - If you start at a sequence number without `Clamp`, `NextReadPosition()` returns that number before you read anything, with a `Timestamp` of 0. For other starts it stays nil until the server reports a position.
 
 #### Before

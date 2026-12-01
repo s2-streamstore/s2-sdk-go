@@ -1350,3 +1350,20 @@ func TestReadSessionKnowsAnUnclampedStart(t *testing.T) {
 		t.Fatalf("expected a heartbeat behind the start to fail with ProtocolError, got %v", session.Err())
 	}
 }
+
+// spec: r1 R1
+func TestReadRejectsMoreThanOneStart(t *testing.T) {
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("sent a request")
+		return nil, nil
+	})
+	stream := newFrameServedStreamClient(rt)
+	opts := &ReadOptions{SeqNum: Uint64(1), Timestamp: Uint64(2)}
+	var validationErr *ValidationError
+	if _, err := stream.ReadSession(context.Background(), opts); !errors.As(err, &validationErr) {
+		t.Fatalf("read session: expected ValidationError, got %v", err)
+	}
+	if _, err := stream.Read(context.Background(), opts); !errors.As(err, &validationErr) {
+		t.Fatalf("read: expected ValidationError, got %v", err)
+	}
+}
