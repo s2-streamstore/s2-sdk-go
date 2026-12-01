@@ -44,29 +44,37 @@ func TestParseRules(t *testing.T) {
 
 func TestParseTags(t *testing.T) {
 	// TAG stands in for the comment prefix, so this file holds no tags of
-	// its own.
-	src := strings.ReplaceAll(`package s2
+	// its own, and BQ for a backtick. Tags inside strings don't count.
+	src := strings.NewReplacer("TAG", "// spec:", "BQ", "`").Replace(`package s2
 
 TAG r1 C1, C2a
-func TestA(t *testing.T) {}
+func TestA(t *testing.T) {
+	_ = "TAG r1 C3"
+	_ = BQ
+TAG r1 C3
+BQ
+}
 
 TAG r1 A6a
 TAG r2 C3
 TAG r1 c2, A1
 // not a tag: spec: r1 C3
-`, "TAG", "// spec:")
-	tags, malformed := parseTags("s2/a_test.go", src)
+`)
+	tags, malformed, err := parseTags("s2/a_test.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := make([]string, 0, len(tags))
 	for _, tag := range tags {
 		got = append(got, tag.rule+"@"+tag.location)
 	}
-	want := []string{"C1@s2/a_test.go:3", "C2a@s2/a_test.go:3", "A6a@s2/a_test.go:6", "A1@s2/a_test.go:8"}
+	want := []string{"C1@s2/a_test.go:3", "C2a@s2/a_test.go:3", "A6a@s2/a_test.go:11", "A1@s2/a_test.go:13"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("tags: got %v, want %v", got, want)
 	}
 	wantMalformed := []string{
-		`s2/a_test.go:7: revision "r2", want r1`,
-		`s2/a_test.go:8: "c2" is not a rule ID`,
+		`s2/a_test.go:12: revision "r2", want r1`,
+		`s2/a_test.go:13: "c2" is not a rule ID`,
 	}
 	if !reflect.DeepEqual(malformed, wantMalformed) {
 		t.Errorf("malformed: got %q, want %q", malformed, wantMalformed)

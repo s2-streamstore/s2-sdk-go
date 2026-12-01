@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -65,33 +67,50 @@ type tag struct {
 }
 
 // parseTags returns the rule IDs that a Go file's spec comments name, and
-// comments that name another revision or a malformed ID.
-func parseTags(path, src string) ([]tag, []string) {
+// comments that name another revision or a malformed ID. Only comments count,
+// so a tag-shaped line inside a string literal doesn't.
+func parseTags(path, src string) ([]tag, []string, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, src, parser.ParseComments)
+	if err != nil {
+		return nil, nil, err
+	}
 	var tags []tag
 	var malformed []string
-	for i, line := range strings.Split(src, "\n") {
-		m := tagLine.FindStringSubmatch(line)
-		if m == nil {
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			fileTags, fileMalformed := parseTag(fmt.Sprintf("%s:%d", path, fset.Position(comment.Slash).Line), comment.Text)
+			tags = append(tags, fileTags...)
+			malformed = append(malformed, fileMalformed...)
+		}
+	}
+	return tags, malformed, nil
+}
+
+// parseTag parses one comment, which names rules only if it is a tag.
+func parseTag(location, comment string) ([]tag, []string) {
+	m := tagLine.FindStringSubmatch(comment)
+	if m == nil {
+		return nil, nil
+	}
+	if m[1] != "r1" {
+		return nil, []string{fmt.Sprintf("%s: revision %q, want r1", location, m[1])}
+	}
+	ids := strings.FieldsFunc(m[2], func(r rune) bool { return r == ',' || r == ' ' })
+	tags := make([]tag, 0, len(ids))
+	var malformed []string
+	for _, id := range ids {
+		if !ruleID.MatchString(id) {
+			malformed = append(malformed, fmt.Sprintf("%s: %q is not a rule ID", location, id))
 			continue
 		}
-		location := fmt.Sprintf("%s:%d", path, i+1)
-		if m[1] != "r1" {
-			malformed = append(malformed, fmt.Sprintf("%s: revision %q, want r1", location, m[1]))
-			continue
-		}
-		for _, id := range strings.FieldsFunc(m[2], func(r rune) bool { return r == ',' || r == ' ' }) {
-			if !ruleID.MatchString(id) {
-				malformed = append(malformed, fmt.Sprintf("%s: %q is not a rule ID", location, id))
-				continue
-			}
-			tags = append(tags, tag{rule: id, location: location})
-		}
+		tags = append(tags, tag{rule: id, location: location})
 	}
 	return tags, malformed
 }
 
-// loadTags reads the spec comments in every Go file under root, skipping the
-// s2-specs submodule.
+// loadTags reads the spec comments in every Go test file under root, skipping
+// the s2-specs submodule: the spec asks for tagged tests.
 func loadTags(root string) ([]tag, []string, error) {
 	var tags []tag
 	var malformed []string
@@ -105,7 +124,7 @@ func loadTags(root string) ([]tag, []string, error) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, ".go") {
+		if !strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 		src, err := os.ReadFile(path)
@@ -116,7 +135,10 @@ func loadTags(root string) ([]tag, []string, error) {
 		if err != nil {
 			return err
 		}
-		fileTags, fileMalformed := parseTags(filepath.ToSlash(rel), string(src))
+		fileTags, fileMalformed, err := parseTags(filepath.ToSlash(rel), string(src))
+		if err != nil {
+			return err
+		}
 		tags = append(tags, fileTags...)
 		malformed = append(malformed, fileMalformed...)
 		return nil
