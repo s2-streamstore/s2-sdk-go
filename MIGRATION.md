@@ -88,11 +88,11 @@ if err != nil {
 
 ### Closing a client and connections
 
-- `Client.Close` aborts the client's sessions and calls in progress, and closes its connections. Later calls fail with `*ClientClosedError`.
-- Without `ClientOptions.HTTPClient`, unary calls now share the SDK's HTTP/2 pool with sessions, up to 50 requests per connection:
-  - Unary calls no longer copy `http.DefaultTransport`. To customize the transport, set `ClientOptions.HTTPClient`.
-  - They use HTTP/2 only. A plain `http://` endpoint must accept HTTP/2 without TLS (h2c), as s2-lite does. One that speaks only HTTP/1.1 fails with `*ConnectionLostError`.
-  - The pool connects directly and ignores `HTTPS_PROXY` and `HTTP_PROXY`, as sessions always did. To use a proxy, set `ClientOptions.HTTPClient` with a transport whose `Proxy` is set; sessions use it too.
+- Call `Client.Close` when you're done with a client. It stops the client's sessions and any calls still running, and closes its connections. Calls made after `Close` fail with `*ClientClosedError`.
+- If you don't set `ClientOptions.HTTPClient`, unary calls now use the same connections as sessions:
+  - Changes you make to `http.DefaultTransport` no longer apply to the SDK. Set `ClientOptions.HTTPClient` instead.
+  - Requests use HTTP/2. If you connect to a plain `http://` endpoint that only supports HTTP/1.1, requests to it will fail. s2-lite supports HTTP/2.
+  - `HTTPS_PROXY` and `HTTP_PROXY` are ignored. To use a proxy, set `ClientOptions.HTTPClient` with a transport that has `Proxy` set. Sessions will use it too.
 
 ## Client Initialization
 
