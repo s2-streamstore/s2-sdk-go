@@ -81,15 +81,12 @@ func TestReadSessionSetsStreamConfigHeader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	reader := &streamReader{
-		streamClient: stream,
-		logger:       stream.logger,
+	session, err := stream.ReadSession(ctx, &ReadOptions{Count: Uint64(1), StreamConfig: testStreamConfig()})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
 	}
-
-	opts := &ReadOptions{Count: Uint64(1), StreamConfig: testStreamConfig()}
-	if err := reader.runOnce(ctx, opts); err != nil {
-		t.Fatalf("read session runOnce failed: %v", err)
-	}
+	defer session.Close()
+	session.Next()
 
 	assertHeaderCaptured(t, rt.headerCh, testStreamConfigHeader)
 }

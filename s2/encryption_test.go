@@ -289,14 +289,12 @@ func TestStreamWithOptionsReadSessionSetsEncryptionHeader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	reader := &streamReader{
-		streamClient: stream,
-		logger:       stream.logger,
+	session, err := stream.ReadSession(ctx, &ReadOptions{Count: Uint64(1)})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
 	}
-
-	if err := reader.runOnce(ctx, &ReadOptions{Count: Uint64(1)}); err != nil {
-		t.Fatalf("read session runOnce failed: %v", err)
-	}
+	defer session.Close()
+	session.Next()
 
 	assertHeaderCaptured(t, rt.headerCh, key.headerValue())
 }
