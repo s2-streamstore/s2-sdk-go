@@ -143,11 +143,17 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 		}
 
 		delay := retryDelay(config, attemptNo, err)
-		logInfo(logger, "s2 retrying after retryable error",
+		logArgs := []any{
 			"attempt", attemptNo,
 			"max_attempts", maxAttempts,
 			"delay", delay,
-			"error", err)
+			"error", err,
+		}
+		var s2Err *S2Error
+		if errors.As(err, &s2Err) {
+			logArgs = append(logArgs, "status", s2Err.Status, "code", s2Err.Code)
+		}
+		logInfo(logger, "s2 retrying after retryable error", logArgs...)
 		if err := waitForRetryBackoff(ctx, delay); err != nil {
 			return zero, err
 		}
