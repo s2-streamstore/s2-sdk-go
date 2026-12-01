@@ -89,7 +89,11 @@ func TestSpreadTransportOpensAConnectionPer50Requests(t *testing.T) {
 	if got := transports.Load(); got != 2 {
 		t.Fatalf("the 51st request used %d connections, want 2", got)
 	}
-	// A freed slot on the first connection is reused before opening another.
+	// With both connections full, a freed slot is reused before opening
+	// another.
+	for range 49 {
+		open()
+	}
 	_ = bodies[0].Close()
 	open()
 	if got := transports.Load(); got != 2 {

@@ -15,30 +15,38 @@ var errClientClosed = errors.New("s2: client closed")
 // clientLifecycle tracks what a client must stop when it closes (spec C12):
 // the contexts of its calls and sessions, and the connections it dialed.
 type clientLifecycle struct {
-	ctx    context.Context
-	cancel context.CancelCauseFunc
 	closed atomic.Bool
 
-	mu    sync.Mutex
-	conns map[*trackedConn]struct{}
+	mu       sync.Mutex
+	nextID   uint64
+	contexts map[uint64]context.CancelCauseFunc
+	conns    map[*trackedConn]struct{}
 }
 
 func newClientLifecycle() *clientLifecycle {
-	ctx, cancel := context.WithCancelCause(context.Background())
-	return &clientLifecycle{ctx: ctx, cancel: cancel, conns: make(map[*trackedConn]struct{})}
+	return &clientLifecycle{
+		contexts: make(map[uint64]context.CancelCauseFunc),
+		conns:    make(map[*trackedConn]struct{}),
+	}
 }
 
 // close aborts every bound context and closes every tracked connection,
-// without waiting on network I/O. Later calls do nothing.
+// without waiting on network I/O. Later calls do nothing. Contexts are
+// canceled before connections close, so work that sees its connection close
+// already sees the abort.
 func (l *clientLifecycle) close() {
-	if !l.closed.CompareAndSwap(false, true) {
+	l.mu.Lock()
+	if l.closed.Load() {
+		l.mu.Unlock()
 		return
 	}
-	l.cancel(errClientClosed)
-	l.mu.Lock()
-	conns := l.conns
-	l.conns = nil
+	l.closed.Store(true)
+	contexts, conns := l.contexts, l.conns
+	l.contexts, l.conns = nil, nil
 	l.mu.Unlock()
+	for _, cancel := range contexts {
+		cancel(errClientClosed)
+	}
 	for conn := range conns {
 		_ = conn.Conn.Close()
 	}
@@ -51,13 +59,21 @@ func (l *clientLifecycle) bind(ctx context.Context) (context.Context, func(), er
 	if l == nil {
 		return ctx, func() {}, nil
 	}
+	bound, cancel := context.WithCancelCause(ctx)
+	l.mu.Lock()
 	if l.closed.Load() {
+		l.mu.Unlock()
+		cancel(errClientClosed)
 		return nil, nil, &ClientClosedError{Message: "client closed"}
 	}
-	bound, cancel := context.WithCancelCause(ctx)
-	stop := context.AfterFunc(l.ctx, func() { cancel(errClientClosed) })
+	id := l.nextID
+	l.nextID++
+	l.contexts[id] = cancel
+	l.mu.Unlock()
 	return bound, func() {
-		stop()
+		l.mu.Lock()
+		delete(l.contexts, id)
+		l.mu.Unlock()
 		cancel(context.Canceled)
 	}, nil
 }

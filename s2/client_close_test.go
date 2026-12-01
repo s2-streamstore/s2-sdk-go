@@ -94,6 +94,7 @@ func TestClientCloseAbortsWhatIsRunning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
+	defer session.Close()
 	run("read session", func() error {
 		for session.Next() {
 		}
@@ -103,6 +104,7 @@ func TestClientCloseAbortsWhatIsRunning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open append session: %v", err)
 	}
+	defer appendSession.Close()
 	run("append session", func() error {
 		future, err := appendSession.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 		if err != nil {
@@ -136,10 +138,20 @@ func TestClientCloseAbortsWhatIsRunning(t *testing.T) {
 // spec: r1 C12
 func TestClientCloseClosesConnectionsAndCancelsConnects(t *testing.T) {
 	var open atomic.Int32
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if req.URL.Path == "/v1/streams/s/records" {
+			// Ends the read session, leaving its connection pooled.
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"invalid","message":"stop"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`[]`))
 	}))
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	srv.Config.Protocols = protocols
 	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 		switch state {
 		case http.StateNew:
@@ -155,8 +167,15 @@ func TestClientCloseClosesConnectionsAndCancelsConnects(t *testing.T) {
 	if _, err := client.Locations.List(context.Background()); err != nil {
 		t.Fatalf("list locations: %v", err)
 	}
-	if open.Load() == 0 {
-		t.Fatal("expected an open connection before close")
+	read, err := client.Basin("my-basin").Stream("s").ReadSession(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	for read.Next() {
+	}
+	_ = read.Close()
+	if got := open.Load(); got != 2 {
+		t.Fatalf("expected a unary and a streaming connection before close, got %d", got)
 	}
 
 	// A server that accepts but never answers leaves the TLS handshake of a
@@ -168,6 +187,7 @@ func TestClientCloseClosesConnectionsAndCancelsConnects(t *testing.T) {
 	defer stalled.Close()
 	var accepted []net.Conn
 	var acceptedMu sync.Mutex
+	dialed := make(chan struct{})
 	t.Cleanup(func() {
 		acceptedMu.Lock()
 		defer acceptedMu.Unlock()
@@ -183,6 +203,9 @@ func TestClientCloseClosesConnectionsAndCancelsConnects(t *testing.T) {
 			}
 			acceptedMu.Lock()
 			accepted = append(accepted, conn)
+			if len(accepted) == 1 {
+				close(dialed)
+			}
 			acceptedMu.Unlock()
 		}
 	}()
@@ -194,13 +217,18 @@ func TestClientCloseClosesConnectionsAndCancelsConnects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
+	defer session.Close()
 	ended := make(chan struct{})
 	go func() {
 		for session.Next() {
 		}
 		close(ended)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-dialed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the streaming connect never started")
+	}
 
 	start := time.Now()
 	_ = client.Close()
