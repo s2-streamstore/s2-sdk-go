@@ -19,9 +19,18 @@
   - Run at least `task test`, `golangci-lint run` at the version pinned in `.github/workflows/ci.yml`, and `task specsync:check`. When you change code that spec vectors cover, also compare `task test:vectors` with the base branch. For concurrent code, also run `go test -race -timeout 5m` on the changed packages.
   - Keep doc comments true to the new behavior.
   - When changing instructions such as this file or a skill, check that they don't conflict with existing ones.
-  - Have a fresh reviewer that hasn't seen your reasoning review the diff, with read access to the repo and the spec. Ask it to check each hunk, including test code, against the test rules and the review steps above that don't need running code. Fix or answer every finding.
+  - Have a fresh reviewer that hasn't seen your reasoning review the diff, with read access to the repo and the spec. Ask it to check each hunk, including test code, against the test rules and the review steps above that don't need running code, and new text against the writing rules below. Fix or answer every finding.
 - After opening a PR, wait for CI and the Greptile review, and fix valid findings before calling the PR ready. Release PRs follow the release skill instead.
 - Keep each PR to one behavior change. If the summary needs "and also", split it.
+- Use plain English in everything people read: PR titles and descriptions, commit messages, comments, docs, MIGRATION.md, error messages, and replies to reviewers and the user.
+  - Write for a reader who lacks your context. Use common words, keep exact names for API and spec terms, and explain any term the reader may not know.
+  - Name the thing instead of writing "one", "this", or "it" when the reader would have to look back to know what it means.
+  - Say what happens to the caller, such as "requests fail", not only the mechanism or error type behind it.
+  - Prefer short sentences with a clear subject and verb. Cut filler and repetition, and hedge only when you're unsure.
+  - Keep error messages short lowercase phrases, as Go expects.
+  - Apply this to text you add or change. Don't reword existing text for style, and keep doc comments that mirror the spec in the spec's words.
+  - Reread what you wrote before you commit or post it, and rewrite any sentence you'd have to read twice.
+  - Bad: "One that speaks only HTTP/1.1 fails with `*ConnectionLostError`." Good: "If your `http://` endpoint only supports HTTP/1.1, requests to it fail."
 - Titles use `type(scope): what changes for the caller`:
   - Describe the new behavior, not where the code came from or why you wrote it.
   - Leave out references to other SDKs, reviews, or audits. Those go in the description if they matter.
