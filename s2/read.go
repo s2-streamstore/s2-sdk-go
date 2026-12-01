@@ -240,7 +240,7 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 // (spec R6).
 func (r *streamReader) checkBatch(batch *ReadBatch) error {
 	r.stateMu.RLock()
-	cursor := readCursor{seqNum: r.nextSeq, timestamp: r.nextTS, known: r.hasNextSeq}
+	cursor := readCursor{seqNum: r.nextSeq, timestamp: r.nextTS, known: r.hasNextSeq, timestampKnown: r.hasNextTS}
 	lastTail := r.lastTail
 	r.stateMu.RUnlock()
 	if err := validateReadBatch(batch, cursor, lastTail); err != nil {
@@ -255,6 +255,9 @@ type readCursor struct {
 	seqNum    uint64
 	timestamp uint64
 	known     bool
+	// timestampKnown is false while only an unclamped seq_num start is
+	// known.
+	timestampKnown bool
 }
 
 func validateReadBatch(batch *ReadBatch, cursor readCursor, lastTail *StreamPosition) error {
@@ -271,7 +274,7 @@ func validateReadBatch(batch *ReadBatch, cursor readCursor, lastTail *StreamPosi
 		if cursor.known && tail.SeqNum < cursor.seqNum {
 			return fmt.Errorf("read heartbeat tail seq_num %d is below next_seq_num %d", tail.SeqNum, cursor.seqNum)
 		}
-		if cursor.known && tail.Timestamp < cursor.timestamp {
+		if cursor.timestampKnown && tail.Timestamp < cursor.timestamp {
 			return fmt.Errorf("read heartbeat tail timestamp %d is below cursor timestamp %d", tail.Timestamp, cursor.timestamp)
 		}
 		return nil
@@ -281,7 +284,7 @@ func validateReadBatch(batch *ReadBatch, cursor readCursor, lastTail *StreamPosi
 	if cursor.known && first.SeqNum < cursor.seqNum {
 		return fmt.Errorf("read batch contained seq_num %d below resolved cursor %d", first.SeqNum, cursor.seqNum)
 	}
-	if cursor.known && first.Timestamp < cursor.timestamp {
+	if cursor.timestampKnown && first.Timestamp < cursor.timestamp {
 		return fmt.Errorf("read batch contained timestamp %d below cursor timestamp %d", first.Timestamp, cursor.timestamp)
 	}
 	for i := 1; i < len(batch.Records); i++ {
@@ -311,7 +314,7 @@ func (r *streamReader) advanceState(recordCount, meteredBytes uint64, last Seque
 	r.bytesRead += meteredBytes
 	r.nextSeq = last.SeqNum + 1
 	r.hasNextSeq = true
-	r.nextTS = last.Timestamp
+	r.nextTS, r.hasNextTS = last.Timestamp, true
 	r.lastTailAt = time.Now()
 	r.stateMu.Unlock()
 }
@@ -352,10 +355,9 @@ func (r *streamReader) isStopCondition416(opts *ReadOptions, err error) bool {
 	if !errors.As(err, &s2Err) || s2Err.Status != http.StatusRequestedRangeNotSatisfiable {
 		return false
 	}
-	r.stateMu.RLock()
-	resolved := r.hasNextSeq
-	r.stateMu.RUnlock()
-	if !resolved || !hasNoWaitRemaining(opts) {
+	// Only a resumed request, after the server has reported a position, can
+	// end this way.
+	if r.batchesRead == 0 || !hasNoWaitRemaining(opts) {
 		return false
 	}
 	var rangeErr *ReadUnwrittenError

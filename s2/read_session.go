@@ -73,6 +73,7 @@ type streamReader struct {
 	nextSeq     uint64
 	nextTS      uint64
 	hasNextSeq  bool
+	hasNextTS   bool
 	recordsRead uint64
 	bytesRead   uint64
 }
@@ -151,6 +152,12 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 		baseOpts:      cloneReadSessionOptions(opts),
 		retryConfig:   retryCfg,
 		logger:        s.basinClient.logger,
+	}
+	// An unclamped seq_num start is known before any message (spec R7a).
+	// Other starts stay unknown until the server reports a position.
+	if opts != nil && opts.SeqNum != nil && (opts.Clamp == nil || !*opts.Clamp) {
+		r.nextSeq, r.hasNextSeq = *opts.SeqNum, true
+		r.position = &StreamPosition{SeqNum: *opts.SeqNum}
 	}
 	// A session that is closed or aborted while nobody iterates it stops
 	// watching the client right away.
@@ -242,7 +249,7 @@ func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome
 		if len(batch.Records) == 0 {
 			// A heartbeat (spec R7).
 			r.stateMu.Lock()
-			r.nextSeq, r.nextTS, r.hasNextSeq = batch.Tail.SeqNum, batch.Tail.Timestamp, true
+			r.nextSeq, r.nextTS, r.hasNextSeq, r.hasNextTS = batch.Tail.SeqNum, batch.Tail.Timestamp, true, true
 			if r.lastTailAt.IsZero() {
 				r.lastTailAt = time.Now()
 			}
@@ -361,9 +368,9 @@ func (r *streamReader) attemptEnded(err error) {
 	}
 	if err == nil {
 		// A resumed request that sent a reduced wait, fetched a record, and
-		// still has wait left continues on a new request without backoff
-		// (spec R10d, apart from its caught-up check).
-		if r.shouldContinueAfterReducedWait(opts, r.recordsRead > r.recordsAtStart) {
+		// ended while caught up with wait left continues on a new request
+		// without backoff (spec R10d).
+		if r.IsCaughtUp() && r.shouldContinueAfterReducedWait(opts, r.recordsRead > r.recordsAtStart) {
 			if next := r.buildAttemptOptions(0); next != nil && next.Wait != nil && *next.Wait > 0 {
 				r.attempts = 0
 				return

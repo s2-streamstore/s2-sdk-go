@@ -1234,3 +1234,115 @@ func TestReadSessionHeartbeatTimeout(t *testing.T) {
 		t.Fatalf("expected TimeoutError, got %v", session.Err())
 	}
 }
+
+// A resumed request that sent a reduced wait and ends cleanly continues on a
+// new request only if the session is caught up.
+//
+// spec: r1 R10d
+func TestReadSessionWaitContinuesOnlyWhenCaughtUp(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		tail     uint64
+		requests int
+	}{
+		{"caught up", 1, 3},
+		{"behind", 5, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var session *ReadSession
+			heartbeat := buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 0})
+			batch := buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 0}}, &pb.StreamPosition{SeqNum: tc.tail})
+			var waits []string
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				waits = append(waits, req.URL.Query().Get("wait"))
+				var body io.ReadCloser
+				switch len(waits) {
+				case 1:
+					// The heartbeat starts the wait clock, then the connection
+					// breaks; moving the clock back 3s makes the retry send a
+					// reduced wait.
+					body = &hookedBody{data: heartbeat, onEnd: func() error {
+						session.reader.stateMu.Lock()
+						session.reader.lastTailAt = time.Now().Add(-3 * time.Second)
+						session.reader.stateMu.Unlock()
+						return io.ErrUnexpectedEOF
+					}}
+				case 2:
+					body = io.NopCloser(bytes.NewReader(batch))
+				default:
+					body = io.NopCloser(bytes.NewReader(nil))
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
+			})
+			stream := newFrameServedStreamClient(rt)
+			stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Duration(0)), MaxBaseDelay: Ptr(time.Duration(0))}
+			var err error
+			session, err = stream.ReadSession(context.Background(), &ReadOptions{SeqNum: Uint64(0), Wait: Int32(10)})
+			if err != nil {
+				t.Fatalf("open read session: %v", err)
+			}
+			defer session.Close()
+			for session.Next() {
+			}
+			if err := session.Err(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(waits) != tc.requests || waits[1] != "7" {
+				t.Fatalf("expected %d requests with the second sending wait=7, got waits %v", tc.requests, waits)
+			}
+		})
+	}
+}
+
+// hookedBody returns data, then whatever onEnd returns.
+type hookedBody struct {
+	data  []byte
+	onEnd func() error
+}
+
+func (b *hookedBody) Read(p []byte) (int, error) {
+	if len(b.data) > 0 {
+		n := copy(p, b.data)
+		b.data = b.data[n:]
+		return n, nil
+	}
+	return 0, b.onEnd()
+}
+
+func (b *hookedBody) Close() error { return nil }
+
+// An unclamped seq_num start is the read position before any message, and
+// the server must not report a position behind it. Other starts are unknown
+// until the server reports a position.
+//
+// spec: r1 R6, R7a
+func TestReadSessionKnowsAnUnclampedStart(t *testing.T) {
+	behind := buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 3})
+	rt := &staticStatusRoundTripper{status: http.StatusOK, body: behind}
+	stream := newFrameServedStreamClient(rt)
+
+	clamped, err := stream.ReadSession(context.Background(), &ReadOptions{SeqNum: Uint64(5), Clamp: Bool(true)})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer clamped.Close()
+	if pos := clamped.NextReadPosition(); pos != nil {
+		t.Fatalf("expected a clamped start to be unknown, got %+v", pos)
+	}
+
+	session, err := stream.ReadSession(context.Background(), &ReadOptions{SeqNum: Uint64(5)})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+	if pos := session.NextReadPosition(); pos == nil || pos.SeqNum != 5 {
+		t.Fatalf("expected read position 5 before any message, got %v", pos)
+	}
+	if session.Next() {
+		t.Fatal("expected no records")
+	}
+	var protocolErr *ProtocolError
+	if !errors.As(session.Err(), &protocolErr) {
+		t.Fatalf("expected a heartbeat behind the start to fail with ProtocolError, got %v", session.Err())
+	}
+}
