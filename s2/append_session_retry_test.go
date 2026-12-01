@@ -1268,7 +1268,7 @@ func TestAppendSession_OverlappingAckIsProtocolError(t *testing.T) {
 	}
 	tr := <-transports
 	<-writes
-	tr.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 3}}
+	tr.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 3}, Tail: StreamPosition{SeqNum: 3}}
 	if _, err := t1.Ack(ctx); err != nil {
 		t.Fatalf("first ack failed: %v", err)
 	}
@@ -1283,7 +1283,7 @@ func TestAppendSession_OverlappingAckIsProtocolError(t *testing.T) {
 	}
 	<-writes
 	// [2, 5) overlaps the earlier [0, 3).
-	tr.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 2}, End: StreamPosition{SeqNum: 5}}
+	tr.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 2}, End: StreamPosition{SeqNum: 5}, Tail: StreamPosition{SeqNum: 5}}
 	_, err = t2.Ack(ctx)
 	var protoErr *ProtocolError
 	if !errors.As(err, &protoErr) {
@@ -1385,7 +1385,7 @@ func TestAppendSessionUploadStallTimesOutAfterEarlierAck(t *testing.T) {
 	// deadline falls after the first batch's.
 	<-writer.firstDone
 	time.Sleep(requestTimeout / 2)
-	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}}
+	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
 	if _, err := first.Ack(ctx); err != nil {
 		t.Fatalf("first batch: %v", err)
 	}

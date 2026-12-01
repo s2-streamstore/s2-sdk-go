@@ -72,8 +72,14 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 		); err != nil {
 			return nil, err
 		}
-
-		return convertPbAppendAck(&pbAck), nil
+		ack, err := decodeAppendAck(&pbAck, "append ack")
+		if err != nil {
+			return nil, err
+		}
+		if err := checkAppendAck(ack, len(prepared.Records), prepared.MatchSeqNum, nil); err != nil {
+			return nil, makeProtocolError(err, "append ack validation")
+		}
+		return ack, nil
 	})
 
 	if err != nil {
@@ -477,7 +483,10 @@ func (p *transportAppendSession) handleFrame(frame *framing.S2SFrame) error {
 		return makeProtocolError(err, "append session ack decode")
 	}
 
-	ack := convertPbAppendAck(&pbAck)
+	ack, err := decodeAppendAck(&pbAck, appendSessionAckContext)
+	if err != nil {
+		return err
+	}
 
 	select {
 	case p.acksCh <- ack:

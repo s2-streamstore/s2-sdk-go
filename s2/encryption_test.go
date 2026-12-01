@@ -231,7 +231,7 @@ func TestDeleteOnEmptyReconfigurationClearJSON(t *testing.T) {
 }
 
 func TestStreamWithOptionsAppendSetsEncryptionHeader(t *testing.T) {
-	rt := &encryptionHeaderRoundTripper{response: &pb.AppendAck{}}
+	rt := &encryptionHeaderRoundTripper{response: oneRecordAck()}
 	stream, key := newTestEncryptedStreamClient(t, rt)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

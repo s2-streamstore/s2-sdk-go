@@ -12,6 +12,7 @@ import (
 	"time"
 
 	pb "github.com/s2-streamstore/s2-sdk-go/generated"
+	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -43,9 +44,6 @@ func TestSpecVectorsAcks(t *testing.T) {
 	runVectors(t, "acks.json", func(t *testing.T, c ackVector) {
 		// A uint64 represents every value in these cases.
 		want := expectString(t, c.Expect)
-		if c.HasInFlight != nil && !*c.HasInFlight {
-			t.Fatal("not run yet: an ack with nothing in flight needs the append session runner to observe the session failing")
-		}
 		if c.PrevAck == nil {
 			expectOutcome(t, "Append", unaryAckOutcome(t, c), want)
 		}
@@ -120,15 +118,21 @@ func sessionAckOutcome(t *testing.T, c ackVector) string {
 	}
 
 	if c.PrevAck != nil {
-		prev := c.PrevAck.appendAck(t)
+		prev := c.PrevAck.pb(t)
 		ticket := submit(int(prev.End.SeqNum-prev.Start.SeqNum), nil)
-		transport.acksCh <- prev
+		receiveAck(t, transport, prev)
 		if _, err := ticket.Ack(ctx); err != nil {
 			t.Fatalf("prev_ack: %v", err)
 		}
 	}
+	if c.HasInFlight != nil && !*c.HasInFlight {
+		// With nothing in flight, the ack fails the session, which Close
+		// reports as its failure.
+		receiveAck(t, transport, c.Ack.pb(t))
+		return ackOutcome(session.Close())
+	}
 	ticket := submit(c.RecordCount, c.MatchSeqNum.optionalUint64(t))
-	transport.acksCh <- c.Ack.appendAck(t)
+	receiveAck(t, transport, c.Ack.pb(t))
 	_, err = ticket.Ack(ctx)
 	return ackOutcome(err)
 }
@@ -152,9 +156,24 @@ func (p *ackPosition) proto(t *testing.T) *pb.StreamPosition {
 	return &pb.StreamPosition{SeqNum: p.SeqNum.uint64Value(t), Timestamp: p.Timestamp.uint64Value(t)}
 }
 
-// appendAck builds the ack a session receives once the transport has decoded
-// it, where an absent position is already a zero position.
-func (a *ackPositions) appendAck(t *testing.T) *AppendAck {
+func (a *ackPositions) pb(t *testing.T) *pb.AppendAck {
 	t.Helper()
-	return convertPbAppendAck(&pb.AppendAck{Start: a.Start.proto(t), End: a.End.proto(t), Tail: a.Tail.proto(t)})
+	return &pb.AppendAck{Start: a.Start.proto(t), End: a.End.proto(t), Tail: a.Tail.proto(t)}
+}
+
+// receiveAck passes ack to the session as a frame, the way the transport
+// does when it reads one from the server.
+func receiveAck(t *testing.T, transport *transportAppendSession, ack *pb.AppendAck) {
+	t.Helper()
+	data, err := proto.Marshal(ack)
+	if err != nil {
+		t.Fatalf("marshal ack: %v", err)
+	}
+	frame, err := internalframing.NewFrameReader(bytes.NewReader(internalframing.CreateFrame(data, false, internalframing.CompressionNone))).ReadFrame()
+	if err != nil {
+		t.Fatalf("frame ack: %v", err)
+	}
+	if err := transport.handleFrame(frame); err != nil {
+		transport.reportErrorIfOpen(err)
+	}
 }

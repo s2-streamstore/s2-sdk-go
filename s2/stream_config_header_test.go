@@ -22,7 +22,7 @@ func testStreamConfig() *StreamConfig {
 }
 
 func TestAppendSetsStreamConfigHeader(t *testing.T) {
-	rt := &streamConfigHeaderRoundTripper{response: &pb.AppendAck{}}
+	rt := &streamConfigHeaderRoundTripper{response: oneRecordAck()}
 	stream := newTestStreamClientWithTransport(rt)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -200,7 +200,7 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 					}, nil
 				}
 				status := http.StatusOK
-				respBody := io.NopCloser(bytes.NewReader(nil))
+				respBody := io.NopCloser(bytes.NewReader(oneRecordAckBody(t)))
 				switch operation {
 				case "append session":
 					status = http.StatusInternalServerError
@@ -280,7 +280,7 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 }
 
 func TestAppendWithoutStreamConfigOmitsHeader(t *testing.T) {
-	rt := &streamConfigHeaderRoundTripper{response: &pb.AppendAck{}}
+	rt := &streamConfigHeaderRoundTripper{response: oneRecordAck()}
 	stream := newTestStreamClientWithTransport(rt)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

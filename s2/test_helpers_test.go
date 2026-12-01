@@ -2,6 +2,8 @@ package s2
 
 import (
 	"errors"
+	pb "github.com/s2-streamstore/s2-sdk-go/generated"
+	"google.golang.org/protobuf/proto"
 	"testing"
 )
 
@@ -56,4 +58,18 @@ func newTestClient(t testing.TB, opts *ClientOptions) *Client {
 func isAborted(err, want error) bool {
 	var aborted *AbortedError
 	return errors.As(err, &aborted) && errors.Is(err, want)
+}
+
+// oneRecordAck is a valid ack for a batch of one record at seq_num 0.
+func oneRecordAck() *pb.AppendAck {
+	return &pb.AppendAck{Start: &pb.StreamPosition{}, End: &pb.StreamPosition{SeqNum: 1}, Tail: &pb.StreamPosition{SeqNum: 1}}
+}
+
+func oneRecordAckBody(t testing.TB) []byte {
+	t.Helper()
+	data, err := proto.Marshal(oneRecordAck())
+	if err != nil {
+		t.Fatalf("marshal ack: %v", err)
+	}
+	return data
 }
