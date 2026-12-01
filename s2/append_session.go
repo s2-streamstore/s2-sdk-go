@@ -431,12 +431,12 @@ func (r *AppendSession) processInflightQueue() {
 	if err := r.getSession(); err != nil {
 		var s2Err *ServerError
 		if errors.As(err, &s2Err) && s2Err.IsRetryable() {
-			logError(r.streamClient.logger, "append pump transport start failed, will retry",
+			logDebug(r.streamClient.logger, "append pump transport start failed, will retry",
 				"stream", string(r.streamClient.name),
 				"error", err)
 			r.handleSessionStartError(err)
 		} else {
-			logError(r.streamClient.logger, "append pump transport start failed fatally",
+			logDebug(r.streamClient.logger, "append pump transport start failed fatally",
 				"stream", string(r.streamClient.name),
 				"error", err)
 			r.failAllInflight(err)
@@ -458,7 +458,7 @@ func (r *AppendSession) handleSessionStartError(err error) {
 	r.stateMu.RUnlock()
 
 	if currentAttempt >= maxAttempts-1 {
-		logError(r.streamClient.logger, "append session max attempts exhausted after transport start failure",
+		logDebug(r.streamClient.logger, "append session max attempts exhausted after transport start failure",
 			"stream", string(r.streamClient.name),
 			"attempts", maxAttempts)
 		r.failAllInflight(err)
@@ -501,7 +501,7 @@ func (r *AppendSession) getSession() error {
 	r.stateMu.RUnlock()
 	session, err := r.streamClient.createAppendSession(withAttempt(r.pumpCtx, attempt), r.options.StreamConfig)
 	if err != nil {
-		logError(r.streamClient.logger, "append pump failed to open transport session",
+		logDebug(r.streamClient.logger, "append pump failed to open transport session",
 			"stream", string(r.streamClient.name),
 			"error", err)
 		return err
@@ -697,7 +697,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 			errors.New("received append ack with no unacked batch in flight"),
 			appendSessionAckContext,
 		)
-		logError(r.streamClient.logger, "append session unexpected ack",
+		logDebug(r.streamClient.logger, "append session unexpected ack",
 			"stream", string(r.streamClient.name),
 			"error", err)
 		r.failAllInflight(err)
@@ -717,7 +717,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 			errors.New("received append ack for batch not sent on this session"),
 			appendSessionAckContext,
 		)
-		logError(r.streamClient.logger, "append session unexpected ack",
+		logDebug(r.streamClient.logger, "append session unexpected ack",
 			"stream", string(r.streamClient.name),
 			"error", err)
 		r.failAllInflight(err)
@@ -735,7 +735,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 
 	if err := r.validateAckLocked(entry, ack); err != nil {
 		r.inflightMu.Unlock()
-		logError(r.streamClient.logger, "append session ack invariant violated",
+		logDebug(r.streamClient.logger, "append session ack invariant violated",
 			"stream", string(r.streamClient.name),
 			"error", err)
 		r.failAllInflight(err)
@@ -941,7 +941,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 		return
 	}
 
-	logError(r.streamClient.logger, "append session transport error",
+	logDebug(r.streamClient.logger, "append session transport error",
 		"stream", string(r.streamClient.name),
 		"error", err)
 
@@ -950,14 +950,14 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	connectErr := isConnectError(err)
 	if r.requiresNoSideEffectsRetries() && !draining && !connectErr {
 		if !r.canRetryUnderNoSideEffects(failedSession, err) {
-			logError(r.streamClient.logger, "append session cannot retry under noSideEffects policy",
+			logDebug(r.streamClient.logger, "append session cannot retry under noSideEffects policy",
 				"stream", string(r.streamClient.name),
 				"error", err)
 			r.failAllInflight(err)
 			return
 		}
 		if r.hasNonIdempotentSentPipelinedEntries() {
-			logError(r.streamClient.logger, "append session cannot retry due to non-idempotent sent pipelined entries under noSideEffects policy",
+			logDebug(r.streamClient.logger, "append session cannot retry due to non-idempotent sent pipelined entries under noSideEffects policy",
 				"stream", string(r.streamClient.name))
 			r.failAllInflight(err)
 			return
@@ -965,7 +965,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	}
 
 	if isClassified && !classified.IsRetryable() {
-		logError(r.streamClient.logger, "append session error not retryable",
+		logDebug(r.streamClient.logger, "append session error not retryable",
 			"stream", string(r.streamClient.name),
 			"error", err)
 		r.failAllInflight(err)
@@ -980,7 +980,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	r.stateMu.Lock()
 	if r.currentAttempt >= maxAttempts-1 {
 		r.stateMu.Unlock()
-		logError(r.streamClient.logger, "append session max attempts exhausted",
+		logDebug(r.streamClient.logger, "append session max attempts exhausted",
 			"stream", string(r.streamClient.name),
 			"attempts", maxAttempts)
 		r.failAllInflight(err)
@@ -1033,7 +1033,7 @@ func (r *AppendSession) failAllInflight(err error) {
 	queueLen := len(r.inflightQueue)
 	r.inflightMu.Unlock()
 
-	logError(r.streamClient.logger, "append session failing all inflight",
+	logDebug(r.streamClient.logger, "append session failing all inflight",
 		"stream", string(r.streamClient.name),
 		"queue_len", queueLen,
 		"error", err)
@@ -1200,7 +1200,7 @@ func (r *AppendSession) checkTimeouts() {
 	r.stateMu.RLock()
 	attempt := r.currentAttempt
 	r.stateMu.RUnlock()
-	logError(r.streamClient.logger, "append request timeout",
+	logDebug(r.streamClient.logger, "append request timeout",
 		"stream", string(r.streamClient.name),
 		"elapsed", elapsed,
 		"attempt", attempt)

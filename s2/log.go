@@ -9,13 +9,8 @@ func logInfo(logger *slog.Logger, msg string, attrs ...any) {
 	logger.Info(msg, attrs...)
 }
 
-func logError(logger *slog.Logger, msg string, attrs ...any) {
-	if logger == nil {
-		return
-	}
-	logger.Error(msg, attrs...)
-}
-
+// logDebug logs at debug level, the most an SDK error may be logged at, since
+// the caller sees it through the call that failed (spec E8).
 func logDebug(logger *slog.Logger, msg string, attrs ...any) {
 	if logger == nil {
 		return

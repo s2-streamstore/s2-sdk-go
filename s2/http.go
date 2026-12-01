@@ -111,7 +111,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		logError(h.logger, "s2 http perform error", "error", err, "method", method, "path", path)
+		logDebug(h.logger, "s2 http perform error", "error", err, "method", method, "path", path)
 		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 			return nil, timeoutErr
 		}
@@ -123,14 +123,14 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := parseHTTPError(resp)
-		logError(h.logger, "s2 http error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
+		logDebug(h.logger, "s2 http error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
 		return nil, apiErr
 	}
 
 	if result != nil && resp.StatusCode != http.StatusNoContent {
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
-			logError(h.logger, "s2 http read response error", "error", err, "method", method, "path", path)
+			logDebug(h.logger, "s2 http read response error", "error", err, "method", method, "path", path)
 			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 				return nil, timeoutErr
 			}
@@ -141,7 +141,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 			return nil, err
 		}
 		if err := json.Unmarshal(data, result); err != nil {
-			logError(h.logger, "s2 http decode response error", "error", err, "method", method, "path", path)
+			logDebug(h.logger, "s2 http decode response error", "error", err, "method", method, "path", path)
 			return nil, makeProtocolError(err, "json response body decode")
 		}
 	}
@@ -230,7 +230,7 @@ func (h *httpClient) requestProto(
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		logError(h.logger, "s2 http proto perform error", "error", err, "method", method, "path", path)
+		logDebug(h.logger, "s2 http proto perform error", "error", err, "method", method, "path", path)
 		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 			return timeoutErr
 		}
@@ -242,7 +242,7 @@ func (h *httpClient) requestProto(
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := parseHTTPError(resp)
-		logError(h.logger, "s2 http proto error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
+		logDebug(h.logger, "s2 http proto error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
 		return apiErr
 	}
 
