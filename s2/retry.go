@@ -2,11 +2,11 @@ package s2
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"math/rand"
 	"net"
-	"net/url"
 	"time"
 )
 
@@ -62,15 +62,30 @@ func withRetryDefaults(cfg *RetryConfig) *RetryConfig {
 	return &out
 }
 
-func withRetries[T any](ctx context.Context, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
-	return retryOperation(ctx, config, logger, nil, operation)
+func withRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
+	return labeled(op, operation, func(operation func(context.Context) (T, error)) (T, error) {
+		return retryOperation(ctx, config, logger, nil, operation)
+	})
 }
 
 // withDefiniteRetries is for non-idempotent calls without a request token,
 // such as issuing an access token: an attempt that may have taken effect is
 // never repeated, or a lost success would come back as a conflict (spec T2d).
-func withDefiniteRetries[T any](ctx context.Context, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
-	return retryOperation(ctx, config, logger, HasNoSideEffects, operation)
+func withDefiniteRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
+	return labeled(op, operation, func(operation func(context.Context) (T, error)) (T, error) {
+		return retryOperation(ctx, config, logger, hasNoSideEffects, operation)
+	})
+}
+
+// labeled runs operation through retry, counting its attempts, and labels
+// the final error with op (spec E7).
+func labeled[T any](op opScope, operation func(context.Context) (T, error), retry func(func(context.Context) (T, error)) (T, error)) (T, error) {
+	attempts := 0
+	result, err := retry(func(ctx context.Context) (T, error) {
+		attempts++
+		return operation(ctx)
+	})
+	return result, op.fail(err, attempts)
 }
 
 // retryOperation retries operation per config; a non-nil safeToRepeat must
@@ -91,7 +106,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 
 	for attemptNo := 1; attemptNo <= maxAttempts; attemptNo++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return zero, ctxErr
+			return zero, newAbortedError(ctxErr)
 		}
 
 		result, err := operation(withAttempt(ctx, attemptNo))
@@ -100,7 +115,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 		}
 
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return zero, ctxErr
+			return zero, newAbortedError(ctxErr)
 		}
 
 		lastError = err
@@ -109,27 +124,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 			return zero, err
 		}
 
-		if isNetworkError(ctx, err) {
-			if attemptNo < maxAttempts {
-				delay := calculateRetryBackoff(config, attemptNo)
-				logInfo(logger, "s2 retrying after network error",
-					"attempt", attemptNo,
-					"max_attempts", maxAttempts,
-					"delay", delay,
-					"error", err)
-				if err := waitForRetryBackoff(ctx, delay); err != nil {
-					return zero, err
-				}
-
-				continue
-			}
-			logError(logger, "s2 network error, max attempts exhausted",
-				"attempts", maxAttempts,
-				"error", err)
-			return zero, err
-		}
-
-		var classified classifiedError
+		var classified S2Error
 		if !errors.As(err, &classified) {
 			return zero, err
 		}
@@ -149,18 +144,18 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 			"delay", delay,
 			"error", err,
 		}
-		var s2Err *S2Error
+		var s2Err *ServerError
 		if errors.As(err, &s2Err) {
 			logArgs = append(logArgs, "status", s2Err.Status, "code", s2Err.Code)
 		}
-		logInfo(logger, "s2 retrying after retryable error", logArgs...)
+		logDebug(logger, "s2 retrying after retryable error", logArgs...)
 		if err := waitForRetryBackoff(ctx, delay); err != nil {
-			return zero, err
+			return zero, newAbortedError(err)
 		}
 	}
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return zero, ctxErr
+		return zero, newAbortedError(ctxErr)
 	}
 
 	return zero, lastError
@@ -200,7 +195,7 @@ func waitForRetryBackoff(ctx context.Context, delay time.Duration) error {
 // MaxBaseDelay (spec T3).
 func retryDelay(config *RetryConfig, attempt int, err error) time.Duration {
 	delay := calculateRetryBackoff(config, attempt)
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if errors.As(err, &s2Err) && s2Err.retryAfter > delay {
 		return s2Err.retryAfter
 	}
@@ -242,41 +237,13 @@ func calculateRetryBackoff(config *RetryConfig, attempt int) time.Duration {
 	return baseDelay + jitter
 }
 
-func isNetworkError(ctx context.Context, err error) bool {
-	if err == nil {
-		return false
-	}
-
-	if ctx.Err() != nil {
-		return false
-	}
-
-	// A response error raised inside RoundTrip (see userAgentRoundTripper)
-	// arrives wrapped in *url.Error, which is itself a net.Error.
-	var classified classifiedError
-	if errors.As(err, &classified) {
-		return false
-	}
-
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
-		return true
-	}
-
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return isNetworkError(ctx, urlErr.Err)
-	}
-
-	return false
+func withAppendRetries(ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
+	return labeled(op, operation, func(operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
+		return appendRetryLoop(ctx, config, logger, operation)
+	})
 }
 
-func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Logger, _ *AppendInput, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
+func appendRetryLoop(ctx context.Context, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
 	if config == nil {
 		config = DefaultRetryConfig
 	}
@@ -291,7 +258,7 @@ func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Lo
 
 	for attemptNo := 1; attemptNo <= maxAttempts; attemptNo++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+			return nil, newAbortedError(ctxErr)
 		}
 
 		result, err := operation(withAttempt(ctx, attemptNo))
@@ -300,88 +267,57 @@ func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Lo
 		}
 
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+			return nil, newAbortedError(ctxErr)
 		}
 
 		lastError = err
-
-		if isNetworkError(ctx, err) {
-			sentNothing := isConnectError(err)
-			if attemptNo == maxAttempts || (!sentNothing && !shouldRetryNetworkError(config)) {
-				logError(logger, "s2 append network error, max attempts exhausted or not retryable",
-					"attempts", maxAttempts,
-					"error", err)
-
-				break
-			}
-			if !sentNothing {
-				priorUncertainty = true
-			}
-			delay := calculateRetryBackoff(config, attemptNo)
-			logInfo(logger, "s2 append retrying after network error",
-				"attempt", attemptNo,
-				"max_attempts", maxAttempts,
-				"delay", delay,
-				"error", err)
-			if err := waitForRetryBackoff(ctx, delay); err != nil {
-				return nil, err
-			}
-
-			continue
-		}
 
 		if !shouldRetryError(err, config) || attemptNo == maxAttempts {
 			return nil, withPriorUncertainty(err, priorUncertainty)
 		}
 
-		if !HasNoSideEffects(err) {
+		if !hasNoSideEffects(err) {
 			priorUncertainty = true
 		}
 		delay := retryDelay(config, attemptNo, err)
-		logInfo(logger, "s2 append retrying after error",
+		logDebug(logger, "s2 append retrying after error",
 			"attempt", attemptNo,
 			"max_attempts", maxAttempts,
 			"delay", delay,
 			"error", err)
 		if err := waitForRetryBackoff(ctx, delay); err != nil {
-			return nil, err
+			return nil, newAbortedError(err)
 		}
 	}
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
+		return nil, newAbortedError(ctxErr)
 	}
 
 	return nil, withPriorUncertainty(lastError, priorUncertainty)
 }
 
-func shouldRetryNetworkError(config *RetryConfig) bool {
-	return !config.AppendRetryPolicy.isNoSideEffects()
-}
-
-// connectError marks an error from connection establishment (TCP dial, proxy
-// CONNECT, or TLS handshake) before any request bytes were sent (spec E3, T7a).
-type connectError struct {
-	err error
-}
-
-func (e *connectError) Error() string {
-	return e.err.Error()
-}
-
-func (e *connectError) Unwrap() error {
-	return e.err
-}
-
 // isConnectError reports whether err came from establishing a connection,
 // so no request bytes were sent and the attempt had no side effects.
 func isConnectError(err error) bool {
-	var connErr *connectError
+	var connErr *ConnectError
 	if errors.As(err, &connErr) {
 		return true
 	}
+	// A lost connection may have sent the request, whatever its cause.
+	var lostErr *ConnectionLostError
+	if errors.As(err, &lostErr) {
+		return false
+	}
 	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
+	// net/http reports a failed dial to an HTTP proxy as "proxyconnect".
+	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
+		return true
+	}
+	// net/http verifies the server's certificate during its own handshake,
+	// before the request.
+	var certErr *tls.CertificateVerificationError
+	if errors.As(err, &certErr) {
 		return true
 	}
 	// net/http reports an expired TLSHandshakeTimeout as an unexported

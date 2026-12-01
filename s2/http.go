@@ -43,7 +43,7 @@ func snapshotBody(body interface{}) (interface{}, error) {
 	}
 	data, err := json.Marshal(body)
 	if err != nil {
-		return nil, fmt.Errorf("marshal request body: %w", err)
+		return nil, newValidationError(fmt.Sprintf("cannot marshal request body: %v", err))
 	}
 	return json.RawMessage(data), nil
 }
@@ -58,7 +58,7 @@ func (h *httpClient) requestWithHeaders(ctx context.Context, method, path string
 }
 
 func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path string, body interface{}, result interface{}, extraHeaders map[string]string) (*responseMeta, error) {
-	logInfo(h.logger, "s2 http request",
+	logDebug(h.logger, "s2 http request",
 		"method", method,
 		"path", path,
 		"url", h.baseURL+path,
@@ -70,12 +70,12 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	if body != nil {
 		jsonData, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("marshal request body: %w", err)
+			return nil, newValidationError(fmt.Sprintf("cannot marshal request body: %v", err))
 		}
 		if h.compression != CompressionNone && len(jsonData) > 0 {
 			jsonData, err = internalframing.Compress(jsonData, h.compression)
 			if err != nil {
-				return nil, fmt.Errorf("compress request body: %w", err)
+				return nil, newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
 			}
 			compressedBody = true
 		}
@@ -85,7 +85,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	url := h.baseURL + path
 	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
 
 	req.Header.Set("Authorization", "Bearer "+h.accessToken)
@@ -111,26 +111,26 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		logError(h.logger, "s2 http perform error", "error", err, "method", method, "path", path)
+		logDebug(h.logger, "s2 http perform error", "error", err, "method", method, "path", path)
 		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 			return nil, timeoutErr
 		}
-		return nil, fmt.Errorf("perform request: %w", err)
+		return nil, transportError(err, "request")
 	}
 	defer resp.Body.Close()
 
-	logInfo(h.logger, "s2 http response", "method", method, "path", path, "status", resp.StatusCode)
+	logDebug(h.logger, "s2 http response", "method", method, "path", path, "status", resp.StatusCode)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := parseHTTPError(resp)
-		logError(h.logger, "s2 http error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
+		logDebug(h.logger, "s2 http error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
 		return nil, apiErr
 	}
 
 	if result != nil && resp.StatusCode != http.StatusNoContent {
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
-			logError(h.logger, "s2 http read response error", "error", err, "method", method, "path", path)
+			logDebug(h.logger, "s2 http read response error", "error", err, "method", method, "path", path)
 			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 				return nil, timeoutErr
 			}
@@ -141,7 +141,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 			return nil, err
 		}
 		if err := json.Unmarshal(data, result); err != nil {
-			logError(h.logger, "s2 http decode response error", "error", err, "method", method, "path", path)
+			logDebug(h.logger, "s2 http decode response error", "error", err, "method", method, "path", path)
 			return nil, makeProtocolError(err, "json response body decode")
 		}
 	}
@@ -172,7 +172,7 @@ func (h *httpClient) requestProto(
 	streamConfig *StreamConfig,
 ) error {
 	const protoContentType = "application/protobuf"
-	logInfo(h.logger, "s2 http proto request",
+	logDebug(h.logger, "s2 http proto request",
 		"method", method,
 		"path", path,
 		"url", h.baseURL+path,
@@ -186,13 +186,13 @@ func (h *httpClient) requestProto(
 	if body != nil {
 		data, err := proto.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("marshal proto body: %w", err)
+			return newValidationError(fmt.Sprintf("cannot marshal proto body: %v", err))
 		}
 
 		if h.compression != CompressionNone && len(data) > 0 {
 			data, err = internalframing.Compress(data, h.compression)
 			if err != nil {
-				return fmt.Errorf("compress request body: %w", err)
+				return newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
 			}
 			compressedBody = true
 		}
@@ -203,7 +203,7 @@ func (h *httpClient) requestProto(
 	url := h.baseURL + path
 	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
 
 	req.Header.Set("Authorization", "Bearer "+h.accessToken)
@@ -230,19 +230,19 @@ func (h *httpClient) requestProto(
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		logError(h.logger, "s2 http proto perform error", "error", err, "method", method, "path", path)
+		logDebug(h.logger, "s2 http proto perform error", "error", err, "method", method, "path", path)
 		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 			return timeoutErr
 		}
-		return fmt.Errorf("perform request: %w", err)
+		return transportError(err, "request")
 	}
 	defer resp.Body.Close()
 
-	logInfo(h.logger, "s2 http proto response", "method", method, "path", path, "status", resp.StatusCode)
+	logDebug(h.logger, "s2 http proto response", "method", method, "path", path, "status", resp.StatusCode)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := parseHTTPError(resp)
-		logError(h.logger, "s2 http proto error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
+		logDebug(h.logger, "s2 http proto error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
 		return apiErr
 	}
 

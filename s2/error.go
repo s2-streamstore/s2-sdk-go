@@ -6,28 +6,44 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-// Sentinel errors for SDK-originated errors.
-// Use errors.Is() to check for these conditions.
-var (
-	// ErrSessionClosed is returned when an operation is attempted on a closed session.
-	ErrSessionClosed = errors.New("session closed")
+// S2Error is implemented by every error the SDK returns (spec E1). To check
+// for one kind of error, use errors.As with its pointer type, such as
+// *ServerError or *TimeoutError. To check for any SDK error, use errors.As
+// with a variable of type S2Error.
+type S2Error interface {
+	error
+	// IsRetryable reports whether repeating the request may succeed. Whether
+	// repeating it is safe is HasNoSideEffects (spec E4).
+	IsRetryable() bool
+	// HasNoSideEffects reports whether the failed operation certainly had no
+	// side effects (spec E4).
+	HasNoSideEffects() bool
+	// RootCause returns the error inside any wrapper errors, or the error
+	// itself (spec E5c).
+	RootCause() S2Error
+	// callContext and withContext read and set the call the error came from
+	// (spec E7).
+	callContext() errorContext
+	withContext(c errorContext) S2Error
+}
 
-	// ErrMaxAttemptsExhausted is returned when all retry attempts have been exhausted.
-	ErrMaxAttemptsExhausted = errors.New("max attempts exhausted")
-)
-
-type S2Error struct {
+// ServerError is a non-2xx response, or a session's terminal error (spec E2).
+// Status and Code are the programmatic contract: Code is empty unless the
+// body was the API's error object. Message is for people and must not be
+// parsed.
+type ServerError struct {
 	Message string
 	Code    string
 	Status  int
-	Origin  string // "server" or "network"
+
+	call errorContext
 
 	// retryAfter is the server's retry-after-ms hint, or zero if absent.
 	retryAfter time.Duration
@@ -87,18 +103,11 @@ func isRetryableStatus(status int) bool {
 	return false
 }
 
-// classifiedError is an error that reports whether retrying may succeed and
-// whether the failed attempt certainly had no side effects (spec E4).
-type classifiedError interface {
-	error
-	IsRetryable() bool
-	HasNoSideEffects() bool
-}
-
 // ValidationError reports input that failed validation, before any request
 // was sent (spec E3).
 type ValidationError struct {
 	Message string
+	call    errorContext
 }
 
 func newValidationError(message string) *ValidationError {
@@ -106,7 +115,7 @@ func newValidationError(message string) *ValidationError {
 }
 
 func (e *ValidationError) Error() string {
-	return e.Message
+	return e.call.format(e.Message)
 }
 
 // IsRetryable is always false: the same input fails again.
@@ -123,10 +132,11 @@ func (e *ValidationError) HasNoSideEffects() bool {
 // session's next message took longer than its timeout (spec T7b, T7c, T7d).
 type TimeoutError struct {
 	Message string
+	call    errorContext
 }
 
 func (e *TimeoutError) Error() string {
-	return e.Message
+	return e.call.format(e.Message)
 }
 
 // IsRetryable is always true: a later attempt may be faster.
@@ -134,9 +144,10 @@ func (e *TimeoutError) IsRetryable() bool {
 	return true
 }
 
-// HasNoSideEffects is always false: the server may have acted on the request.
+// HasNoSideEffects is false unless the call was read-only: the server may
+// have acted on the request.
 func (e *TimeoutError) HasNoSideEffects() bool {
-	return false
+	return e.call.op.readOnly || false
 }
 
 // asRequestTimeout reports whether a unary request failed because the HTTP
@@ -148,11 +159,6 @@ func asRequestTimeout(ctx context.Context, err error) (*TimeoutError, bool) {
 	if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || isConnectError(err) {
 		return nil, false
 	}
-	// A proxy dial wraps the dial error in an OpError of its own.
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "proxyconnect" {
-		return nil, false
-	}
 	return &TimeoutError{Message: fmt.Sprintf("request timed out: %v", err)}, true
 }
 
@@ -160,10 +166,11 @@ func asRequestTimeout(ctx context.Context, err error) (*TimeoutError, bool) {
 // decoded, was malformed, or failed an SDK check (spec E3).
 type ProtocolError struct {
 	Message string
+	call    errorContext
 }
 
 func (e *ProtocolError) Error() string {
-	return e.Message
+	return e.call.format(e.Message)
 }
 
 // IsRetryable is always false: the server sent something the SDK cannot use.
@@ -171,19 +178,20 @@ func (e *ProtocolError) IsRetryable() bool {
 	return false
 }
 
-// HasNoSideEffects is always false: the request may have taken effect.
+// HasNoSideEffects is false unless the call was read-only: the request may
+// have taken effect.
 func (e *ProtocolError) HasNoSideEffects() bool {
-	return false
+	return e.call.op.readOnly || false
 }
 
-func (e *S2Error) Error() string {
+func (e *ServerError) Error() string {
 	if e.Code != "" {
-		return fmt.Sprintf("S2 API error %s: %s (HTTP %d)", e.Code, e.Message, e.Status)
+		return e.call.format(fmt.Sprintf("S2 API error %s: %s (HTTP %d)", e.Code, e.Message, e.Status))
 	}
-	return fmt.Sprintf("S2 API error: %s (HTTP %d)", e.Message, e.Status)
+	return e.call.format(fmt.Sprintf("S2 API error: %s (HTTP %d)", e.Message, e.Status))
 }
 
-func (e *S2Error) IsRetryable() bool {
+func (e *ServerError) IsRetryable() bool {
 	if e == nil {
 		return false
 	}
@@ -200,13 +208,12 @@ func (e *S2Error) IsRetryable() bool {
 }
 
 // HasNoSideEffects reports whether this error guarantees no mutation occurred.
-func (e *S2Error) HasNoSideEffects() bool {
+func (e *ServerError) HasNoSideEffects() bool {
 	if e == nil {
 		return false
 	}
-
-	if e.Origin != "server" {
-		return false
+	if e.call.op.readOnly {
+		return true
 	}
 
 	// Every 412 (append precondition failed) and 416 (read unwritten) response
@@ -221,55 +228,116 @@ func (e *S2Error) HasNoSideEffects() bool {
 
 // serverCode returns the table entry for a server error's code. A code that
 // arrives without its listed status does not apply (spec E4b).
-func (e *S2Error) serverCode() (errorCodeInfo, bool) {
-	if e.Origin != "server" {
-		return errorCodeInfo{}, false
-	}
+func (e *ServerError) serverCode() (errorCodeInfo, bool) {
 	info, ok := errorCodes[e.Code]
 	return info, ok && info.status == e.Status
 }
 
-func (e *S2Error) IsNetworkError() bool {
-	return e != nil && e.Origin == "network"
+// IndefiniteAppendError reports an append whose final attempt failed with a
+// definite error after an earlier attempt may have appended the batch, so the
+// append may have taken effect (spec E5). FinalAttemptError returns that
+// error. It is kept out of the Unwrap chain, so errors.As doesn't find a
+// definite error behind an append that may have happened.
+type IndefiniteAppendError struct {
+	finalAttemptError S2Error
+	call              errorContext
 }
 
-// AppendIndefiniteFailureError is returned when the final append attempt failed
-// definitively, but an earlier attempt may have taken effect, so the entire
-// append operation is indefinite.
-//
-// FinalAttemptError describes why retries stopped. It is deliberately not
-// returned by Unwrap: errors.As would then find that definite error, and the
-// append would look safe to retry (spec E5b).
-type AppendIndefiniteFailureError struct {
-	FinalAttemptError error
+// FinalAttemptError returns the error the final attempt failed with.
+func (e *IndefiniteAppendError) FinalAttemptError() S2Error {
+	return e.finalAttemptError
 }
 
-func (e *AppendIndefiniteFailureError) Error() string {
-	return fmt.Sprintf("append may have taken effect in an earlier attempt; final attempt failed: %v", e.FinalAttemptError)
+func (e *IndefiniteAppendError) Error() string {
+	return e.call.format(fmt.Sprintf("append may have taken effect in an earlier attempt; final attempt failed: %v", e.finalAttemptError))
 }
 
-// HasNoSideEffects reports whether err guarantees that no append took effect
-// across every attempt of the operation, not just the final one.
-func HasNoSideEffects(err error) bool {
-	var indefinite *AppendIndefiniteFailureError
-	if errors.As(err, &indefinite) {
-		return false
+// IsRetryable is the final attempt error's.
+func (e *IndefiniteAppendError) IsRetryable() bool {
+	return e.finalAttemptError.IsRetryable()
+}
+
+// HasNoSideEffects is always false: an earlier attempt may have appended.
+func (e *IndefiniteAppendError) HasNoSideEffects() bool {
+	return false
+}
+
+// RootCause returns the final attempt error's root cause.
+func (e *IndefiniteAppendError) RootCause() S2Error {
+	return e.finalAttemptError.RootCause()
+}
+
+// SessionClosedError reports that a session closed, or began closing, before
+// handling a call, and never will: an append session won't append the
+// batch, and a read session won't deliver another record (spec E6).
+type SessionClosedError struct {
+	failure S2Error
+	call    errorContext
+}
+
+// newSessionClosedError reports a closed session whose failure, if any, is
+// failure.
+func newSessionClosedError(failure error) *SessionClosedError {
+	var closed *SessionClosedError
+	if errors.As(failure, &closed) {
+		return closed
 	}
-	if errors.Is(err, ErrSessionClosed) || isConnectError(err) {
-		return true
+	var s2Err S2Error
+	if errors.As(failure, &s2Err) {
+		return &SessionClosedError{failure: s2Err}
 	}
-	var classified classifiedError
-	return errors.As(err, &classified) && classified.HasNoSideEffects()
+	return &SessionClosedError{}
 }
 
-// withPriorUncertainty wraps a definite final error when an earlier attempt may
-// have taken effect. Already indefinite errors are returned unchanged.
+// Failure returns the session's failure when this error was made, or nil if
+// the session closed cleanly.
+func (e *SessionClosedError) Failure() S2Error {
+	return e.failure
+}
+
+func (e *SessionClosedError) Error() string {
+	if e.failure != nil {
+		return e.call.format("session closed: " + e.failure.Error())
+	}
+	return e.call.format("session closed")
+}
+
+// IsRetryable is always false: the session won't handle the call.
+func (e *SessionClosedError) IsRetryable() bool {
+	return false
+}
+
+// HasNoSideEffects is always true: the session didn't handle the call.
+func (e *SessionClosedError) HasNoSideEffects() bool {
+	return true
+}
+
+// RootCause returns the failure's root cause, or this error after a clean
+// close.
+func (e *SessionClosedError) RootCause() S2Error {
+	if e.failure != nil {
+		return e.failure.RootCause()
+	}
+	return e
+}
+
+func isSessionClosed(err error) bool {
+	var closed *SessionClosedError
+	return errors.As(err, &closed)
+}
+
+// hasNoSideEffects reports whether the S2Error in err has no side effects.
+func hasNoSideEffects(err error) bool {
+	var s2Err S2Error
+	return errors.As(err, &s2Err) && s2Err.HasNoSideEffects()
+}
+
 // deleteResult treats the deleted resource's own not-found code as success:
 // after a retry, the SDK cannot tell whether an earlier attempt deleted it
 // (spec M4). Any other error, including another 404 or the code with another
 // status, fails as usual.
 func deleteResult(err error, notFoundCode string) error {
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if errors.As(err, &s2Err) && s2Err.Code == notFoundCode {
 		if _, ok := s2Err.serverCode(); ok {
 			return nil
@@ -278,50 +346,58 @@ func deleteResult(err error, notFoundCode string) error {
 	return err
 }
 
+// withPriorUncertainty wraps a definite final error when an earlier attempt may
+// have taken effect. Indefinite errors, and a SessionClosedError, which
+// reports a batch the session never handled, are returned unchanged (spec E5).
 func withPriorUncertainty(err error, priorUncertainty bool) error {
-	if err == nil || !priorUncertainty || !HasNoSideEffects(err) {
+	var s2Err S2Error
+	if !priorUncertainty || !errors.As(err, &s2Err) || !s2Err.HasNoSideEffects() || isSessionClosed(err) {
 		return err
 	}
-	return &AppendIndefiniteFailureError{FinalAttemptError: err}
+	return &IndefiniteAppendError{finalAttemptError: s2Err}
 }
 
+// SeqNumMismatchError is a 412 response to an append whose MatchSeqNum did
+// not match (spec E2a). It is also a *ServerError.
 type SeqNumMismatchError struct {
-	*S2Error
-	ExpectedSeqNum uint64
+	*ServerError
+	// AssignableSeqNum is the sequence number the stream will assign next.
+	AssignableSeqNum uint64
 }
 
 func (e *SeqNumMismatchError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
-	return e.S2Error
+	return e.ServerError
 }
 
 // Typed errors keep the body as their message and have no code (spec E2).
-func newSeqNumMismatchError(status int, body string, expectedSeqNum uint64) *SeqNumMismatchError {
+func newSeqNumMismatchError(status int, body string, assignableSeqNum uint64) *SeqNumMismatchError {
 	return &SeqNumMismatchError{
-		S2Error: &S2Error{
+		ServerError: &ServerError{
 			Message: body,
 			Status:  status,
-			Origin:  "server",
 		},
-		ExpectedSeqNum: expectedSeqNum,
+		AssignableSeqNum: assignableSeqNum,
 	}
 }
 
+// FencingTokenMismatchError is a 412 response to an append whose fencing
+// token did not match (spec E2a). It is also a *ServerError.
 type FencingTokenMismatchError struct {
-	*S2Error
-	ExpectedFencingToken string
+	*ServerError
+	// CurrentFencingToken is the stream's current fencing token.
+	CurrentFencingToken string
 }
 
-func newFencingTokenMismatchError(status int, body string, expectedToken string) *FencingTokenMismatchError {
+func newFencingTokenMismatchError(status int, body string, currentToken string) *FencingTokenMismatchError {
 	return &FencingTokenMismatchError{
-		S2Error: &S2Error{
+		ServerError: &ServerError{
 			Message: body,
 			Status:  status,
-			Origin:  "server",
 		},
-		ExpectedFencingToken: expectedToken,
+		CurrentFencingToken: currentToken,
 	}
 }
 
@@ -329,31 +405,32 @@ func (e *FencingTokenMismatchError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
-	return e.S2Error
+	return e.ServerError
 }
 
-type RangeNotSatisfiableError struct {
-	*S2Error
-	// The current tail position of the stream, if available.
-	Tail *StreamPosition
+// ReadUnwrittenError is a 416 response to a read that started past the
+// stream's tail (spec E2b). It is also a *ServerError.
+type ReadUnwrittenError struct {
+	*ServerError
+	// Tail is the stream's tail.
+	Tail StreamPosition
 }
 
-func newRangeNotSatisfiableError(status int, body string, tail *StreamPosition) *RangeNotSatisfiableError {
-	return &RangeNotSatisfiableError{
-		S2Error: &S2Error{
+func newReadUnwrittenError(status int, body string, tail StreamPosition) *ReadUnwrittenError {
+	return &ReadUnwrittenError{
+		ServerError: &ServerError{
 			Message: body,
 			Status:  status,
-			Origin:  "server",
 		},
 		Tail: tail,
 	}
 }
 
-func (e *RangeNotSatisfiableError) Unwrap() error {
+func (e *ReadUnwrittenError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
-	return e.S2Error
+	return e.ServerError
 }
 
 func decodeAPIError(status int, body []byte) error {
@@ -388,7 +465,7 @@ func decodeAPIError(status int, body []byte) error {
 			} `json:"tail"`
 		}
 		if json.Unmarshal(trimmed, &payload) == nil && payload.Tail != nil && payload.Tail.SeqNum != nil && payload.Tail.Timestamp != nil {
-			return newRangeNotSatisfiableError(status, string(trimmed), &StreamPosition{
+			return newReadUnwrittenError(status, string(trimmed), StreamPosition{
 				SeqNum:    *payload.Tail.SeqNum,
 				Timestamp: *payload.Tail.Timestamp,
 			})
@@ -398,24 +475,21 @@ func decodeAPIError(status int, body []byte) error {
 	if len(trimmed) > 0 && utf8.Valid(trimmed) {
 		var apiErr ErrorInfo
 		if json.Unmarshal(trimmed, &apiErr) == nil && apiErr.Message != "" {
-			return &S2Error{
+			return &ServerError{
 				Message: apiErr.Message,
 				Code:    apiErr.Code,
 				Status:  status,
-				Origin:  "server",
 			}
 		}
-		return &S2Error{
+		return &ServerError{
 			Message: string(trimmed),
 			Status:  status,
-			Origin:  "server",
 		}
 	}
 
-	return &S2Error{
+	return &ServerError{
 		Message: statusFallbackMessage(status),
 		Status:  status,
-		Origin:  "server",
 	}
 }
 
@@ -425,53 +499,149 @@ func statusFallbackMessage(status int) string {
 	return strconv.Itoa(status)
 }
 
-// newBodyReadError reports a failure to read an HTTP error-response body. The
-// HTTP status is preserved, but Origin is "network" because the body read (not
-// the server) is what failed; any partial body is included for diagnostics.
-// Without this, a body read that fails mid-stream would feed partial bytes to
-// decodeAPIError and surface as a misleading server error.
-func newBodyReadError(status int, partial []byte, err error) *S2Error {
-	message := fmt.Sprintf("failed to read error response body: %s", err)
-	if trimmed := bytes.TrimSpace(partial); len(trimmed) > 0 {
-		message = fmt.Sprintf("%s (partial body: %q)", message, trimmed)
-	}
-	return &S2Error{
-		Message: message,
+// newBodyReadError reports a non-2xx response whose body could not be read.
+// It is still that server error, with the decimal status as its message
+// (spec E2, T7).
+func newBodyReadError(status int) *ServerError {
+	return &ServerError{
+		Message: statusFallbackMessage(status),
 		Status:  status,
-		Origin:  "network",
 	}
 }
 
-func makeStreamResetError(err error, context string) error {
-	var message string
-	if err != nil {
-		message = fmt.Sprintf("Stream reset during %s: %s", context, err.Error())
-	} else {
-		message = fmt.Sprintf("Stream reset during %s", context)
-	}
-
-	return &S2Error{
-		Message: message,
-		Code:    "STREAM_RESET",
-		Status:  502,
-		Origin:  "network",
-	}
+// AbortedError reports that a call was canceled or a session was aborted
+// (spec E3, T8). In Go both happen by canceling a context, and that context's
+// error is in the Unwrap chain, so errors.Is(err, context.Canceled) holds.
+type AbortedError struct {
+	Message       string
+	cause         error
+	noSideEffects bool
+	call          errorContext
 }
 
-// makeConnectionLostError reports a response that broke or ended before it was
-// complete; it is retryable like any other network failure.
-func makeConnectionLostError(err error, context string) *S2Error {
-	message := fmt.Sprintf("Connection lost during %s", context)
-	if err != nil {
-		message = fmt.Sprintf("%s: %s", message, err.Error())
-	}
+func newAbortedError(cause error) *AbortedError {
+	return &AbortedError{Message: fmt.Sprintf("aborted: %v", cause), cause: cause}
+}
 
-	return &S2Error{
-		Message: message,
-		Code:    "CONNECTION_LOST",
-		Status:  502,
-		Origin:  "network",
+func (e *AbortedError) Error() string {
+	return e.call.format(e.Message)
+}
+
+// Unwrap returns the context's error.
+func (e *AbortedError) Unwrap() error {
+	return e.cause
+}
+
+// IsRetryable is always false: the caller asked to stop.
+func (e *AbortedError) IsRetryable() bool {
+	return false
+}
+
+// HasNoSideEffects reports whether the aborted call certainly had no side
+// effects, as for a canceled submit, which accepts nothing (spec A4c).
+func (e *AbortedError) HasNoSideEffects() bool {
+	return e.call.op.readOnly || e.noSideEffects
+}
+
+// newAbortedSubmitError reports a canceled submit, which accepts nothing
+// (spec A4c).
+func newAbortedSubmitError(cause error) *AbortedError {
+	aborted := newAbortedError(cause)
+	aborted.noSideEffects = true
+	return aborted
+}
+
+// abortedOnCancel returns err as an AbortedError if it is a context's error,
+// and any other error as is.
+func abortedOnCancel(err error) error {
+	var s2Err S2Error
+	if err == nil || errors.As(err, &s2Err) {
+		return err
 	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return newAbortedError(err)
+	}
+	return err
+}
+
+// ConnectError reports that a connection could not be established, or that
+// the connection timeout elapsed (spec E3, T7a). Nothing was sent.
+type ConnectError struct {
+	Message string
+	cause   error
+	call    errorContext
+}
+
+func (e *ConnectError) Error() string {
+	return e.call.format(e.Message)
+}
+
+// Unwrap returns the dial, proxy, or TLS error.
+func (e *ConnectError) Unwrap() error {
+	return e.cause
+}
+
+// IsRetryable is always true: a later attempt may connect.
+func (e *ConnectError) IsRetryable() bool {
+	return true
+}
+
+// HasNoSideEffects is always true: no request was sent.
+func (e *ConnectError) HasNoSideEffects() bool {
+	return true
+}
+
+// ConnectionLostError reports a request or connection that broke, or a
+// response that ended before it was complete (spec E3, T9).
+type ConnectionLostError struct {
+	Message string
+	cause   error
+	call    errorContext
+}
+
+func (e *ConnectionLostError) Error() string {
+	return e.call.format(e.Message)
+}
+
+// Unwrap returns the transport error, if any.
+func (e *ConnectionLostError) Unwrap() error {
+	return e.cause
+}
+
+// IsRetryable is always true: a new connection may succeed.
+func (e *ConnectionLostError) IsRetryable() bool {
+	return true
+}
+
+// HasNoSideEffects is false unless the call was read-only: the server may
+// have processed the request.
+func (e *ConnectionLostError) HasNoSideEffects() bool {
+	return e.call.op.readOnly || false
+}
+
+// makeConnectionLostError reports a request, connection, or response that
+// broke during context.
+func makeConnectionLostError(err error, context string) *ConnectionLostError {
+	message := "connection lost during " + context
+	if err != nil {
+		message = fmt.Sprintf("%s: %v", message, err)
+	}
+	return &ConnectionLostError{Message: message, cause: err}
+}
+
+// transportError classifies an error from sending a request or waiting for
+// its response. An error the SDK already classified, such as a ConnectError
+// from its dialer or a ValidationError from its round tripper, is returned as
+// is; net/http wraps it in a *url.Error.
+func transportError(err error, context string) error {
+	var classified S2Error
+	if errors.As(err, &classified) {
+		return classified
+	}
+	if isConnectError(err) {
+		return &ConnectError{Message: fmt.Sprintf("failed to connect during %s: %v", context, err), cause: err}
+	}
+	return makeConnectionLostError(err, context)
 }
 
 // makeProtocolError reports a response or session message that violates the
@@ -480,4 +650,178 @@ func makeProtocolError(err error, context string) *ProtocolError {
 	return &ProtocolError{
 		Message: fmt.Sprintf("Protocol error during %s: %s", context, err.Error()),
 	}
+}
+
+func (e *ServerError) RootCause() S2Error               { return e }
+func (e *SeqNumMismatchError) RootCause() S2Error       { return e }
+func (e *FencingTokenMismatchError) RootCause() S2Error { return e }
+func (e *ReadUnwrittenError) RootCause() S2Error        { return e }
+func (e *ValidationError) RootCause() S2Error           { return e }
+func (e *ProtocolError) RootCause() S2Error             { return e }
+func (e *TimeoutError) RootCause() S2Error              { return e }
+func (e *ConnectError) RootCause() S2Error              { return e }
+func (e *ConnectionLostError) RootCause() S2Error       { return e }
+func (e *AbortedError) RootCause() S2Error              { return e }
+
+func (e *ServerError) callContext() errorContext           { return e.call }
+func (e *ValidationError) callContext() errorContext       { return e.call }
+func (e *ProtocolError) callContext() errorContext         { return e.call }
+func (e *TimeoutError) callContext() errorContext          { return e.call }
+func (e *ConnectError) callContext() errorContext          { return e.call }
+func (e *ConnectionLostError) callContext() errorContext   { return e.call }
+func (e *AbortedError) callContext() errorContext          { return e.call }
+func (e *IndefiniteAppendError) callContext() errorContext { return e.call }
+func (e *SessionClosedError) callContext() errorContext    { return e.call }
+
+func (e *ServerError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *SeqNumMismatchError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.ServerError = e.ServerError.withContext(c).(*ServerError)
+	return &cp
+}
+
+func (e *FencingTokenMismatchError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.ServerError = e.ServerError.withContext(c).(*ServerError)
+	return &cp
+}
+
+func (e *ReadUnwrittenError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.ServerError = e.ServerError.withContext(c).(*ServerError)
+	return &cp
+}
+
+func (e *ValidationError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *ProtocolError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *TimeoutError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *ConnectError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *ConnectionLostError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *AbortedError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+// withContext names the call on the final attempt error too, so it names
+// the call when read through FinalAttemptError or RootCause (spec E7).
+func (e *IndefiniteAppendError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	if e.finalAttemptError.callContext().op.operation == "" {
+		cp.finalAttemptError = e.finalAttemptError.withContext(c)
+	}
+	return &cp
+}
+
+func (e *SessionClosedError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+// opScope is a call: its operation, the basin and stream it acts on, and
+// whether it is read-only.
+type opScope struct {
+	operation string
+	basin     string
+	stream    string
+	readOnly  bool
+}
+
+func accountOp(operation string, readOnly bool) opScope {
+	return opScope{operation: operation, readOnly: readOnly}
+}
+
+func basinOp(operation string, basin BasinName, readOnly bool) opScope {
+	return opScope{operation: operation, basin: string(basin), readOnly: readOnly}
+}
+
+func streamOp(operation string, basin BasinName, stream StreamName, readOnly bool) opScope {
+	return opScope{operation: operation, basin: string(basin), stream: string(stream), readOnly: readOnly}
+}
+
+// errorContext is the call an error came from. Every error from a read-only
+// call has no side effects (spec Terms).
+type errorContext struct {
+	op opScope
+	// attempts is how many attempts the call made in its retry budget.
+	attempts int
+}
+
+// format prefixes detail with the operation, the basin and stream, and the
+// attempts if more than one (spec E7).
+func (c errorContext) format(detail string) string {
+	if c.op.operation == "" {
+		return detail
+	}
+	var b strings.Builder
+	b.WriteString(c.op.operation)
+	switch {
+	case c.op.basin != "" && c.op.stream != "":
+		fmt.Fprintf(&b, " (basin=%s, stream=%s)", c.op.basin, c.op.stream)
+	case c.op.basin != "":
+		fmt.Fprintf(&b, " (basin=%s)", c.op.basin)
+	case c.op.stream != "":
+		fmt.Fprintf(&b, " (stream=%s)", c.op.stream)
+	}
+	if c.attempts > 1 {
+		fmt.Fprintf(&b, " after %d attempts", c.attempts)
+	}
+	b.WriteString(": ")
+	b.WriteString(detail)
+	return b.String()
+}
+
+// attemptsOf returns how many attempts the call that err came from made.
+func attemptsOf(err error) int {
+	var s2Err S2Error
+	if errors.As(err, &s2Err) {
+		return s2Err.callContext().attempts
+	}
+	return 0
+}
+
+// fail returns the S2Error in err as a copy that names this call, made the
+// given number of attempts. An error that already names a call keeps it, and
+// the original is never changed, since other calls may share it.
+func (op opScope) fail(err error, attempts int) error {
+	var s2Err S2Error
+	if op.operation == "" || !errors.As(err, &s2Err) {
+		return err
+	}
+	if s2Err.callContext().op.operation != "" {
+		return s2Err
+	}
+	return s2Err.withContext(errorContext{op: op, attempts: attempts})
 }

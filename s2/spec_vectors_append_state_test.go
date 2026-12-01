@@ -649,7 +649,7 @@ func appendErrorMismatches(t *testing.T, err error, raw json.RawMessage) []strin
 	if got := errorKind(err); got != want.Type {
 		mismatch("type", got, want.Type)
 	}
-	var s2Err *S2Error
+	var s2Err *ServerError
 	hasS2Err := errors.As(err, &s2Err)
 	if want.Status != nil && (!hasS2Err || s2Err.Status != *want.Status) {
 		mismatch("status", statusOf(s2Err, hasS2Err), *want.Status)
@@ -657,8 +657,8 @@ func appendErrorMismatches(t *testing.T, err error, raw json.RawMessage) []strin
 	if want.Code != nil && (!hasS2Err || s2Err.Code != *want.Code) {
 		mismatch("code", codeOf(s2Err, hasS2Err), *want.Code)
 	}
-	if want.HasNoSideEffects != nil && HasNoSideEffects(err) != *want.HasNoSideEffects {
-		mismatch("has_no_side_effects", HasNoSideEffects(err), *want.HasNoSideEffects)
+	if want.HasNoSideEffects != nil && hasNoSideEffects(err) != *want.HasNoSideEffects {
+		mismatch("has_no_side_effects", hasNoSideEffects(err), *want.HasNoSideEffects)
 	}
 	if want.IsRetryable != nil {
 		// An error with no IsRetryable in its chain reads as not retryable.
@@ -676,35 +676,46 @@ func appendErrorMismatches(t *testing.T, err error, raw json.RawMessage) []strin
 			mismatch("root_cause", got, *want.RootCause)
 		}
 	}
-	// A Go ErrSessionClosed carries no failure, so only a clean close (null)
-	// can match.
-	if want.Failure != nil && string(want.Failure) != "null" {
-		problems = append(problems, fmt.Sprintf("failure: not exposed, want %s", want.Failure))
+	if want.Failure != nil {
+		var closed *SessionClosedError
+		switch {
+		case !errors.As(err, &closed):
+			problems = append(problems, fmt.Sprintf("failure: %T is not a SessionClosedError, want %s", err, want.Failure))
+		case string(want.Failure) == "null":
+			if closed.Failure() != nil {
+				problems = append(problems, fmt.Sprintf("failure: got %s, want null", describeAppendError(closed.Failure())))
+			}
+		case closed.Failure() == nil:
+			problems = append(problems, fmt.Sprintf("failure: got null, want %s", want.Failure))
+		default:
+			for _, p := range appendErrorMismatches(t, closed.Failure(), want.Failure) {
+				problems = append(problems, "failure "+p)
+			}
+		}
 	}
 	if want.FinalAttemptError != nil {
-		var indefinite *AppendIndefiniteFailureError
+		var indefinite *IndefiniteAppendError
 		if errors.As(err, &indefinite) {
-			for _, p := range appendErrorMismatches(t, indefinite.FinalAttemptError, want.FinalAttemptError) {
+			for _, p := range appendErrorMismatches(t, indefinite.FinalAttemptError(), want.FinalAttemptError) {
 				problems = append(problems, "final_attempt_error "+p)
 			}
 		}
 	}
 	var seqNum *SeqNumMismatchError
-	if want.AssignableSeqNum != nil && errors.As(err, &seqNum) && seqNum.ExpectedSeqNum != want.AssignableSeqNum.uint64Value(t) {
-		mismatch("assignable_seq_num", seqNum.ExpectedSeqNum, *want.AssignableSeqNum)
+	if want.AssignableSeqNum != nil && errors.As(err, &seqNum) && seqNum.AssignableSeqNum != want.AssignableSeqNum.uint64Value(t) {
+		mismatch("assignable_seq_num", seqNum.AssignableSeqNum, *want.AssignableSeqNum)
 	}
 	var token *FencingTokenMismatchError
-	if want.CurrentFencingToken != nil && errors.As(err, &token) && token.ExpectedFencingToken != *want.CurrentFencingToken {
-		mismatch("current_fencing_token", token.ExpectedFencingToken, *want.CurrentFencingToken)
+	if want.CurrentFencingToken != nil && errors.As(err, &token) && token.CurrentFencingToken != *want.CurrentFencingToken {
+		mismatch("current_fencing_token", token.CurrentFencingToken, *want.CurrentFencingToken)
 	}
 	return problems
 }
 
-// rootCauseKind follows an indefinite error to its final attempt's error.
 func rootCauseKind(err error) string {
-	var indefinite *AppendIndefiniteFailureError
-	if errors.As(err, &indefinite) {
-		return rootCauseKind(indefinite.FinalAttemptError)
+	var s2Err S2Error
+	if errors.As(err, &s2Err) {
+		return errorKind(s2Err.RootCause())
 	}
 	return errorKind(err)
 }
@@ -713,14 +724,14 @@ func describeAppendError(err error) string {
 	return fmt.Sprintf("%s (%v)", errorKind(err), err)
 }
 
-func statusOf(err *S2Error, ok bool) any {
+func statusOf(err *ServerError, ok bool) any {
 	if !ok {
 		return unsetLabel
 	}
 	return err.Status
 }
 
-func codeOf(err *S2Error, ok bool) any {
+func codeOf(err *ServerError, ok bool) any {
 	if !ok {
 		return unsetLabel
 	}

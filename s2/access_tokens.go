@@ -19,6 +19,7 @@ type AccessTokenIterator struct {
 
 // List access tokens.
 func (a *AccessTokensClient) List(ctx context.Context, args *ListAccessTokensArgs) (*ListAccessTokensResponse, error) {
+	op := accountOp("list_access_tokens", true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -28,7 +29,7 @@ func (a *AccessTokensClient) List(ctx context.Context, args *ListAccessTokensArg
 
 	path := "/access-tokens" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
-	return withRetries(ctx, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*ListAccessTokensResponse, error) {
+	return withRetries(ctx, op, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*ListAccessTokensResponse, error) {
 		httpClient := &httpClient{
 			client:      a.client.httpClient,
 			baseURL:     a.client.baseURL,
@@ -95,24 +96,25 @@ func (it *AccessTokenIterator) Err() error {
 
 // Issue an access token.
 func (a *AccessTokensClient) Issue(ctx context.Context, args IssueAccessTokenArgs) (*IssueAccessTokenResponse, error) {
+	op := accountOp("issue_access_token", false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := validateAccessTokenID(args.ID); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	if args.ExpiresAt != nil {
 		year := args.ExpiresAt.UTC().Year()
 		if year < 0 || year > 9999 {
-			return nil, newValidationError("access token expires_at year must be between 0000 and 9999")
+			return nil, op.fail(newValidationError("access token expires_at year must be between 0000 and 9999"), 0)
 		}
 	}
 
 	reqBody, err := snapshotBody(args)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
-	return withDefiniteRetries(ctx, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*IssueAccessTokenResponse, error) {
+	return withDefiniteRetries(ctx, op, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*IssueAccessTokenResponse, error) {
 		httpClient := &httpClient{
 			client:      a.client.httpClient,
 			baseURL:     a.client.baseURL,
@@ -133,16 +135,17 @@ func (a *AccessTokensClient) Issue(ctx context.Context, args IssueAccessTokenArg
 
 // Revoke an access token.
 func (a *AccessTokensClient) Revoke(ctx context.Context, args RevokeAccessTokenArgs) error {
+	op := accountOp("revoke_access_token", false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := validateAccessTokenID(args.ID); err != nil {
-		return err
+		return op.fail(err, 0)
 	}
 
 	path := fmt.Sprintf("/access-tokens/%s", url.PathEscape(string(args.ID)))
 
-	_, err := withRetries(ctx, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*struct{}, error) {
+	_, err := withRetries(ctx, op, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*struct{}, error) {
 		httpClient := &httpClient{
 			client:      a.client.httpClient,
 			baseURL:     a.client.baseURL,

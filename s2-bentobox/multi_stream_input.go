@@ -262,8 +262,8 @@ func streamSourceRecvLoop(
 				return false
 			}
 
-			var rangeErr *s2.RangeNotSatisfiableError
-			if errors.As(err, &rangeErr) && rangeErr.Tail != nil {
+			var rangeErr *s2.ReadUnwrittenError
+			if errors.As(err, &rangeErr) {
 				logger.With("stream", stream, "tail_seq_num", rangeErr.Tail.SeqNum).
 					Warn("Cached position beyond stream tail, resetting to tail")
 				if setErr := cache.ResetToTail(ctx, stream, rangeErr.Tail.SeqNum); setErr != nil {

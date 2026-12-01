@@ -296,15 +296,15 @@ func TestCaughtUpFutureReturnsSessionClosedOnClose(t *testing.T) {
 	if session.IsCaughtUp() {
 		t.Fatal("closed session accepted a late update")
 	}
-	if _, err := future.Wait(context.Background()); !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed, got %v", err)
+	if _, err := future.Wait(context.Background()); !isSessionClosed(err) || err.Error() != "read_session (stream=test): session closed" {
+		t.Fatalf("expected SessionClosedError, got %v", err)
 	}
 	if session.Next() {
 		t.Fatal("closed session returned a record")
 	}
 	// Only a stop condition ends iteration cleanly (spec R9b).
-	if err := session.Err(); !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed after close, got %v", err)
+	if err := session.Err(); !isSessionClosed(err) || err.Error() != "read_session (stream=test): session closed" {
+		t.Fatalf("expected the read session's SessionClosedError after close, got %v", err)
 	}
 	select {
 	case _, ok := <-session.reader.recordsCh:
@@ -320,12 +320,12 @@ func TestCaughtUpFutureReturnsSessionClosedOnClose(t *testing.T) {
 }
 
 func TestCaughtUpFutureSurvivesCanceledWait(t *testing.T) {
-	session := &ReadSession{reader: &streamReader{}}
+	session := &ReadSession{reader: &streamReader{op: streamOp("read_session", "b", "s", true)}}
 	future := session.CaughtUp()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := future.Wait(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context cancellation, got %v", err)
+	if _, err := future.Wait(ctx); !isAborted(err, context.Canceled) || !hasNoSideEffects(err) {
+		t.Fatalf("expected a side-effect-free AbortedError, got %v", err)
 	}
 
 	want := StreamPosition{SeqNum: 10, Timestamp: 20}
@@ -458,8 +458,8 @@ func TestReadSessionCleanEndClosesCaughtUpFutureWithoutNext(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if _, err := session.CaughtUp().Wait(ctx); !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed, got %v", err)
+	if _, err := session.CaughtUp().Wait(ctx); !isSessionClosed(err) {
+		t.Fatalf("expected SessionClosedError, got %v", err)
 	}
 }
 
@@ -498,9 +498,9 @@ func TestReadSessionFatalErrorRejectsCaughtUpFutureWithoutNext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, waitErr := session.CaughtUp().Wait(ctx)
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(waitErr, &s2Err) {
-		t.Fatalf("expected S2Error, got %v", waitErr)
+		t.Fatalf("expected ServerError, got %v", waitErr)
 	}
 	if s2Err.Code != "BAD_READ" || s2Err.Message != "bad read" {
 		t.Fatalf("unexpected fatal error: %+v", s2Err)
@@ -508,7 +508,7 @@ func TestReadSessionFatalErrorRejectsCaughtUpFutureWithoutNext(t *testing.T) {
 
 	for session.Next() {
 	}
-	var sessionErr *S2Error
+	var sessionErr *ServerError
 	if !errors.As(session.Err(), &sessionErr) || sessionErr.Code != "BAD_READ" {
 		t.Fatalf("expected Next to preserve the fatal error, got %v", session.Err())
 	}
@@ -541,8 +541,8 @@ func TestReadSessionHeartbeatMarksCaughtUpWithoutRecords(t *testing.T) {
 	if session.IsCaughtUp() {
 		t.Error("expected session not to be caught up once iteration ended")
 	}
-	if _, err := session.CaughtUp().Wait(context.Background()); !errors.Is(err, ErrSessionClosed) {
-		t.Errorf("expected a new CaughtUp after the end to fail with ErrSessionClosed, got %v", err)
+	if _, err := session.CaughtUp().Wait(context.Background()); !isSessionClosed(err) {
+		t.Errorf("expected a new CaughtUp after the end to fail with SessionClosedError, got %v", err)
 	}
 	last := session.LastObservedTail()
 	if last == nil || last.SeqNum != 5 || last.Timestamp != 99 {
@@ -715,7 +715,7 @@ func TestReadSessionDeliversBufferedRecordsBeforeFatalError(t *testing.T) {
 	if len(got) != batches {
 		t.Fatalf("expected %d buffered records before the fatal error, got %v", batches, got)
 	}
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(session.Err(), &s2Err) || s2Err.Status != http.StatusBadRequest {
 		t.Fatalf("expected the fatal error after buffered records, got %v", session.Err())
 	}
@@ -748,9 +748,9 @@ func TestReadSessionCleanEndRetriesWithoutStopOption(t *testing.T) {
 				t.Fatal("unexpected record")
 			}
 			err = session.Err()
-			var s2Err *S2Error
-			if tt.wantErr && (!errors.As(err, &s2Err) || !s2Err.IsRetryable()) {
-				t.Fatalf("expected retryable connection error, got %v", err)
+			var lostErr *ConnectionLostError
+			if tt.wantErr && !errors.As(err, &lostErr) {
+				t.Fatalf("expected ConnectionLostError, got %v", err)
 			}
 			if !tt.wantErr && err != nil {
 				t.Fatalf("unexpected session error: %v", err)
@@ -786,7 +786,7 @@ func TestReadSessionDecodesCompressedErrorResponse(t *testing.T) {
 	if session.Next() {
 		t.Fatal("unexpected record")
 	}
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(session.Err(), &s2Err) || s2Err.Code != "invalid" || s2Err.Message != "bad stream config" {
 		t.Fatalf("expected decoded server error, got %v", session.Err())
 	}
@@ -1263,8 +1263,18 @@ func TestReadSessionRequestTimeoutEndsStalledAttempt(t *testing.T) {
 				t.Fatal("read session hung on a stalled response")
 			}
 
+			err = session.Err()
+			if tc.stallBody {
+				// A non-2xx response that began before the timeout is that
+				// server error, with the status as its message (spec T7, E2).
+				var s2Err *ServerError
+				if !errors.As(err, &s2Err) || s2Err.Status != http.StatusServiceUnavailable || s2Err.Message != "503" {
+					t.Fatalf("expected the 503 server error, got %v", err)
+				}
+				return
+			}
 			var timeoutErr *TimeoutError
-			if err := session.Err(); !errors.As(err, &timeoutErr) {
+			if !errors.As(err, &timeoutErr) {
 				t.Fatalf("expected TimeoutError, got %v", err)
 			}
 		})
@@ -1284,9 +1294,9 @@ func TestReadSessionTruncatedFrameIsConnectionLost(t *testing.T) {
 	for session.Next() {
 	}
 
-	var s2Err *S2Error
-	if err := session.Err(); !errors.As(err, &s2Err) || s2Err.Code != "CONNECTION_LOST" {
-		t.Fatalf("expected a connection-lost error, got %v", err)
+	var lostErr *ConnectionLostError
+	if err := session.Err(); !errors.As(err, &lostErr) {
+		t.Fatalf("expected ConnectionLostError, got %v", err)
 	}
 }
 
@@ -1409,5 +1419,54 @@ func TestReadSessionRejectsInvalidBatches(t *testing.T) {
 				t.Errorf("expected last observed tail 5/50, got %v", tail)
 			}
 		})
+	}
+}
+
+// spec: r1 R9d
+func TestReadSessionAbortedByOpeningContext(t *testing.T) {
+	// The response never begins, so only the abort can end the session.
+	streamClient := newFrameServedStreamClient(stallRoundTripper{})
+	ctx, abort := context.WithCancel(context.Background())
+	session, err := streamClient.ReadSession(ctx, nil)
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+
+	done := make(chan struct{})
+	go func() {
+		for session.Next() {
+		}
+		close(done)
+	}()
+	abort()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("read session did not end after abort")
+	}
+	err = session.Err()
+	if !isAborted(err, context.Canceled) {
+		t.Fatalf("expected AbortedError wrapping context.Canceled, got %v", err)
+	}
+	if want := "read_session (stream=test): aborted: context canceled"; err.Error() != want {
+		t.Fatalf("message: got %q, want %q", err.Error(), want)
+	}
+}
+
+// Once a session is closed, a later abort has no effect (spec R9).
+func TestReadSessionAbortAfterCloseKeepsClose(t *testing.T) {
+	for range 20 {
+		ctx, abort := context.WithCancel(context.Background())
+		session, err := newFrameServedStreamClient(stallRoundTripper{}).ReadSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.Close()
+		abort()
+		session.Next()
+		if err := session.Err(); !isSessionClosed(err) {
+			t.Fatalf("expected SessionClosedError, got %v", err)
+		}
 	}
 }

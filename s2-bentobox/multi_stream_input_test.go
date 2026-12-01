@@ -61,13 +61,12 @@ func TestStreamSourceRecvLoopResetsCacheOn416(t *testing.T) {
 	const stream = "demo"
 	const tailSeqNum uint64 = 9001
 
-	rangeErr := &s2.RangeNotSatisfiableError{
-		S2Error: &s2.S2Error{
+	rangeErr := &s2.ReadUnwrittenError{
+		ServerError: &s2.ServerError{
 			Status: 416,
 			Code:   "RANGE_NOT_SATISFIABLE",
-			Origin: "server",
 		},
-		Tail: &s2.StreamPosition{SeqNum: tailSeqNum},
+		Tail: s2.StreamPosition{SeqNum: tailSeqNum},
 	}
 
 	src := &fakeBatchSource{
@@ -135,9 +134,9 @@ func TestStaleAckDoesNotOverwrite416TailReset(t *testing.T) {
 		t.Fatalf("handleBatch: %v", err)
 	}
 
-	rangeErr := &s2.RangeNotSatisfiableError{
-		S2Error: &s2.S2Error{Status: 416, Code: "RANGE_NOT_SATISFIABLE", Origin: "server"},
-		Tail:    &s2.StreamPosition{SeqNum: tailSeqNum},
+	rangeErr := &s2.ReadUnwrittenError{
+		ServerError: &s2.ServerError{Status: 416, Code: "RANGE_NOT_SATISFIABLE"},
+		Tail:        s2.StreamPosition{SeqNum: tailSeqNum},
 	}
 	src := &fakeBatchSource{results: []readResult{{err: rangeErr}}}
 	streamSourceRecvLoop(context.Background(), src, cache, stream, make(chan recvOutput, 1), silentLogger{})
@@ -239,49 +238,6 @@ func TestStreamSourceRecvLoopForwardsOtherErrors(t *testing.T) {
 	}
 }
 
-func TestStreamSourceRecvLoopForwards416WhenTailMissing(t *testing.T) {
-	const stream = "demo"
-
-	rangeErr := &s2.RangeNotSatisfiableError{
-		S2Error: &s2.S2Error{Status: 416, Code: "RANGE_NOT_SATISFIABLE", Origin: "server"},
-	}
-
-	src := &fakeBatchSource{
-		results: []readResult{{err: rangeErr}},
-	}
-	cache := newSeqNumCache(nil, silentLogger{})
-	if err := cache.Set(context.Background(), stream, 42, 0); err != nil {
-		t.Fatalf("seed cache failed: %v", err)
-	}
-
-	inputStream := make(chan recvOutput, 1)
-	done := make(chan struct{})
-	go func() {
-		streamSourceRecvLoop(context.Background(), src, cache, stream, inputStream, silentLogger{})
-		close(done)
-	}()
-
-	select {
-	case out := <-inputStream:
-		var got *s2.RangeNotSatisfiableError
-		if !errors.As(out.Err, &got) {
-			t.Fatalf("expected RangeNotSatisfiableError forwarded, got %T", out.Err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("expected 416 without tail to be forwarded")
-	}
-
-	<-done
-
-	got, err := cache.Get(context.Background(), stream)
-	if err != nil {
-		t.Fatalf("cache.Get: %v", err)
-	}
-	if got != 42 {
-		t.Fatalf("cache should be untouched without Tail; got %d", got)
-	}
-}
-
 func TestSeqNumCacheForgetDropsInMemoryEntry(t *testing.T) {
 	cache := newSeqNumCache(nil, silentLogger{})
 	if err := cache.Set(context.Background(), "s", 7, 0); err != nil {
@@ -364,9 +320,9 @@ func TestStreamSourceRecvLoopKeepsTailInMemWhenSetFails(t *testing.T) {
 		t.Fatalf("warm cache: %v", err)
 	}
 
-	rangeErr := &s2.RangeNotSatisfiableError{
-		S2Error: &s2.S2Error{Status: 416, Code: "RANGE_NOT_SATISFIABLE", Origin: "server"},
-		Tail:    &s2.StreamPosition{SeqNum: tailSeqNum},
+	rangeErr := &s2.ReadUnwrittenError{
+		ServerError: &s2.ServerError{Status: 416, Code: "RANGE_NOT_SATISFIABLE"},
+		Tail:        s2.StreamPosition{SeqNum: tailSeqNum},
 	}
 	src := &fakeBatchSource{results: []readResult{{err: rangeErr}}}
 	inputStream := make(chan recvOutput, 1)
@@ -515,5 +471,46 @@ func TestLateAckAfterForget(t *testing.T) {
 	}
 	if got, err := cache.Get(ctx, stream); err != nil || got != 2 {
 		t.Fatalf("expected in-memory position 2, got %d (err %v)", got, err)
+	}
+}
+
+func TestStreamSourceRecvLoopForwards416WhenTailMissing(t *testing.T) {
+	const stream = "demo"
+
+	// A 416 without a tail is a plain server error, not a ReadUnwrittenError.
+	rangeErr := &s2.ServerError{Status: 416, Message: "416"}
+
+	src := &fakeBatchSource{
+		results: []readResult{{err: rangeErr}},
+	}
+	cache := newSeqNumCache(nil, silentLogger{})
+	if err := cache.Set(context.Background(), stream, 42, 0); err != nil {
+		t.Fatalf("seed cache failed: %v", err)
+	}
+
+	inputStream := make(chan recvOutput, 1)
+	done := make(chan struct{})
+	go func() {
+		streamSourceRecvLoop(context.Background(), src, cache, stream, inputStream, silentLogger{})
+		close(done)
+	}()
+
+	select {
+	case out := <-inputStream:
+		if !errors.Is(out.Err, rangeErr) {
+			t.Fatalf("expected the 416 forwarded, got %v", out.Err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected 416 without tail to be forwarded")
+	}
+
+	<-done
+
+	got, err := cache.Get(context.Background(), stream)
+	if err != nil {
+		t.Fatalf("cache.Get: %v", err)
+	}
+	if got != 42 {
+		t.Fatalf("cache should be untouched without a tail; got %d", got)
 	}
 }

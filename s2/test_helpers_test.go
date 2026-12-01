@@ -1,5 +1,7 @@
 package s2
 
+import "errors"
+
 type fakeAppendSession struct {
 	nextSeq   uint64
 	submitErr error
@@ -38,4 +40,10 @@ func (f *fakeAppendSession) Close() error {
 
 func testBasinBaseURL(string) string {
 	return "http://basin.test"
+}
+
+// isAborted reports whether err is an *AbortedError around want (spec T8).
+func isAborted(err, want error) bool {
+	var aborted *AbortedError
+	return errors.As(err, &aborted) && errors.Is(err, want)
 }

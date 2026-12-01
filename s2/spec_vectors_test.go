@@ -6,7 +6,6 @@
 package s2
 
 import (
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -66,22 +65,23 @@ func runVectors[T interface{ label() string }](t *testing.T, file string, run fu
 	}
 }
 
-const originServer = "server"
-
 // errorKind names an error by its spec type, mapping the Go errors that stand
 // in for one today.
 func errorKind(err error) string {
 	var (
-		indefinite *AppendIndefiniteFailureError
+		indefinite *IndefiniteAppendError
 		seqNum     *SeqNumMismatchError
 		token      *FencingTokenMismatchError
-		unwritten  *RangeNotSatisfiableError
-		s2Err      *S2Error
+		unwritten  *ReadUnwrittenError
+		aborted    *AbortedError
+		lost       *ConnectionLostError
+		timeout    *TimeoutError
+		s2Err      *ServerError
 	)
 	switch {
-	case errors.Is(err, ErrSessionClosed):
+	case isSessionClosed(err):
 		return "SessionClosedError"
-	case errors.Is(err, context.Canceled):
+	case errors.As(err, &aborted):
 		return "AbortedError"
 	case errors.As(err, &indefinite):
 		return "IndefiniteAppendError"
@@ -97,9 +97,11 @@ func errorKind(err error) string {
 		return "ProtocolError"
 	case isConnectError(err):
 		return "ConnectError"
-	case errors.As(err, &s2Err) && (s2Err.Code == "CONNECTION_LOST" || s2Err.Code == "STREAM_RESET"):
+	case errors.As(err, &lost):
 		return "ConnectionLostError"
-	case errors.As(err, &s2Err) && s2Err.Origin == originServer:
+	case errors.As(err, &timeout):
+		return "TimeoutError"
+	case errors.As(err, &s2Err):
 		return "ServerError"
 	default:
 		return fmt.Sprintf("%T (%v)", err, err)

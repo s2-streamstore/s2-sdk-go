@@ -38,14 +38,14 @@ func (a *advisedReconnects) isRecent(now time.Time) bool {
 }
 
 func isServerDraining(err error) bool {
-	var s2Err *S2Error
+	var s2Err *ServerError
 	return errors.As(err, &s2Err) &&
 		s2Err.Status == http.StatusServiceUnavailable &&
 		s2Err.Code == "server_draining"
 }
 
 func isHotServer(err error) bool {
-	var s2Err *S2Error
+	var s2Err *ServerError
 	return errors.As(err, &s2Err) &&
 		s2Err.Status == http.StatusBadGateway &&
 		s2Err.Code == "hot_server"

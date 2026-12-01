@@ -3,7 +3,6 @@ package s2
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 )
@@ -15,6 +14,8 @@ import (
 //   - ticket.Ack() returns an IndexedAppendAck that resolves once the record is durable.
 //   - Flush() establishes a reusable durability boundary without closing the producer.
 type Producer struct {
+	// op names the Producer in its errors (spec E7).
+	op           opScope
 	batcher      *Batcher
 	session      appendSessionAPI
 	capacity     *capacityTracker
@@ -114,7 +115,13 @@ func newProducerWithSession(ctx context.Context, batcher *Batcher, session appen
 		maxInflightBytes = provider.producerMaxInflightBytes()
 	}
 
+	var op opScope
+	if s, ok := session.(*AppendSession); ok {
+		op = s.op
+		op.operation = "producer"
+	}
 	p := &Producer{
+		op:           op,
 		batcher:      batcher,
 		session:      session,
 		capacity:     newCapacityTracker(maxInflightBytes, 0),
@@ -129,7 +136,7 @@ func newProducerWithSession(ctx context.Context, batcher *Batcher, session appen
 	context.AfterFunc(batcher.ctx, func() {
 		cause := batcher.shutdownCause()
 		cancelSubmit(cause)
-		if !errors.Is(cause, ErrSessionClosed) {
+		if !isSessionClosed(cause) {
 			p.recordTerminalError(cause)
 		}
 	})
@@ -148,11 +155,16 @@ func newProducerWithSession(ctx context.Context, batcher *Batcher, session appen
 // Returns a [RecordSubmitFuture] that resolves to a RecordSubmitTicket once the record has been
 // accepted. Blocks if the underlying [AppendSession] is at capacity.
 func (p *Producer) Submit(record AppendRecord) (*RecordSubmitFuture, error) {
+	future, err := p.submit(record)
+	return future, p.op.fail(err, 0)
+}
+
+func (p *Producer) submit(record AppendRecord) (*RecordSubmitFuture, error) {
 	if err := p.terminalError(); err != nil {
 		return nil, err
 	}
 	if p.closing.Load() {
-		return nil, ErrSessionClosed
+		return nil, newSessionClosedError(nil)
 	}
 	if err := p.ctx.Err(); err != nil {
 		return nil, p.recordTerminalError(err)
@@ -188,7 +200,7 @@ func (p *Producer) Submit(record AppendRecord) (*RecordSubmitFuture, error) {
 	}
 	if p.closing.Load() {
 		permit.release()
-		return nil, ErrSessionClosed
+		return nil, newSessionClosedError(nil)
 	}
 	if err := p.ctx.Err(); err != nil {
 		permit.release()
@@ -200,14 +212,14 @@ func (p *Producer) Submit(record AppendRecord) (*RecordSubmitFuture, error) {
 
 	if err := p.batcher.addWithPermit(record, resultCh, permit); err != nil {
 		permit.release()
-		if errors.Is(err, ErrSessionClosed) {
+		if isSessionClosed(err) {
 			if terminalErr := p.terminalError(); terminalErr != nil {
 				return nil, terminalErr
 			}
 		}
 		return nil, err
 	}
-	ticketCh <- &RecordSubmitTicket{ackCh: resultCh}
+	ticketCh <- &RecordSubmitTicket{ackCh: resultCh, op: p.op}
 
 	return &RecordSubmitFuture{ticketCh: ticketCh}, nil
 }
@@ -217,11 +229,11 @@ func (p *Producer) mapSubmitError(err error) error {
 		return terminalErr
 	}
 	if p.closing.Load() {
-		return ErrSessionClosed
+		return newSessionClosedError(nil)
 	}
 	if cause := context.Cause(p.submitCtx); cause != nil {
-		if errors.Is(cause, ErrSessionClosed) {
-			return ErrSessionClosed
+		if isSessionClosed(cause) {
+			return newSessionClosedError(nil)
 		}
 		return p.recordTerminalError(cause)
 	}
@@ -243,17 +255,21 @@ func (p *Producer) mapSubmitError(err error) error {
 // whose covered records were all durably acknowledged.
 // Unlike [Batcher.Flush], this method waits for durable acknowledgments.
 func (p *Producer) Flush(ctx context.Context) error {
+	return p.op.fail(p.flush(ctx), 0)
+}
+
+func (p *Producer) flush(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return newAbortedError(err)
 	}
 	if err := p.terminalError(); err != nil {
 		return p.waitForTerminalDrain(ctx, err)
 	}
 	if p.closing.Load() {
-		return ErrSessionClosed
+		return newSessionClosedError(nil)
 	}
 	if err := p.ctx.Err(); err != nil {
 		terminalErr := p.recordTerminalError(err)
@@ -264,7 +280,7 @@ func (p *Producer) Flush(ctx context.Context) error {
 	ordered := make(chan error, 1)
 	go func() {
 		err := p.batcher.flushBarrier(barrier)
-		if err != nil && !errors.Is(err, ErrSessionClosed) {
+		if err != nil && !isSessionClosed(err) {
 			err = p.recordTerminalError(err)
 		}
 		ordered <- err
@@ -275,7 +291,7 @@ func (p *Producer) Flush(ctx context.Context) error {
 		if err == nil {
 			break
 		}
-		if errors.Is(err, ErrSessionClosed) {
+		if isSessionClosed(err) {
 			if terminalErr := p.terminalError(); terminalErr != nil {
 				return p.waitForTerminalDrain(ctx, terminalErr)
 			}
@@ -283,14 +299,14 @@ func (p *Producer) Flush(ctx context.Context) error {
 		}
 		return p.waitForTerminalDrain(ctx, err)
 	case <-ctx.Done():
-		return ctx.Err()
+		return newAbortedError(ctx.Err())
 	}
 
 	select {
 	case err := <-barrier:
 		return err
 	case <-ctx.Done():
-		return ctx.Err()
+		return newAbortedError(ctx.Err())
 	}
 }
 
@@ -366,7 +382,7 @@ func (p *Producer) waitForBatchSubmission(future *SubmitFuture) (*BatchSubmitTic
 func (p *Producer) waitForBatchAck(ticket *BatchSubmitTicket) (*AppendAck, error) {
 	result := func(outcome *inflightResult, ok bool) (*AppendAck, error) {
 		if !ok || outcome == nil {
-			return nil, fmt.Errorf("batch submit ticket resolved without a payload")
+			return nil, makeProtocolError(errors.New("batch submit ticket resolved without a payload"), "ticket")
 		}
 		return outcome.ack, outcome.err
 	}
@@ -438,6 +454,8 @@ func (p *Producer) recordTerminalError(err error) error {
 	if err == nil {
 		return nil
 	}
+	// Canceling the Producer's context aborts it (spec A8c).
+	err = abortedOnCancel(err)
 
 	p.errMu.Lock()
 	first := p.terminalErr == nil
@@ -468,7 +486,7 @@ func (p *Producer) waitForTerminalDrain(ctx context.Context, terminalErr error) 
 	case <-p.consumerDone:
 		return terminalErr
 	case <-ctx.Done():
-		return ctx.Err()
+		return newAbortedError(ctx.Err())
 	}
 }
 
@@ -479,7 +497,7 @@ func (p *Producer) waitForTerminalDrain(ctx context.Context, terminalErr error) 
 func (p *Producer) Close() error {
 	p.closeOnce.Do(func() {
 		p.closing.Store(true)
-		p.cancelSubmit(ErrSessionClosed)
+		p.cancelSubmit(newSessionClosedError(nil))
 		p.capacity.Close()
 		if err := p.batcher.close(); err != nil {
 			p.recordTerminalError(err)
@@ -496,7 +514,7 @@ func (p *Producer) Close() error {
 		close(p.closeDone)
 	})
 	<-p.closeDone
-	return p.closeErr
+	return p.op.fail(p.closeErr, 0)
 }
 
 // Represents a pending single-record submission to a [Producer].
@@ -509,11 +527,18 @@ func (f *RecordSubmitFuture) Wait(ctx context.Context) (*RecordSubmitTicket, err
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// An accepted record's ticket is ready at once; return it even if ctx
+	// is already done.
+	select {
+	case ticket := <-f.ticketCh:
+		return ticket, nil
+	default:
+	}
 	select {
 	case ticket := <-f.ticketCh:
 		return ticket, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, newAbortedError(ctx.Err())
 	}
 }
 
@@ -522,6 +547,7 @@ func (f *RecordSubmitFuture) Wait(ctx context.Context) (*RecordSubmitTicket, err
 type RecordSubmitTicket struct {
 	ackCh   <-chan *producerOutcome
 	outcome ticketOutcome[producerOutcome]
+	op      opScope
 }
 
 // Blocks until the record is durable and returns the [IndexedAppendAck].
@@ -532,13 +558,13 @@ func (t *RecordSubmitTicket) Ack(ctx context.Context) (*IndexedAppendAck, error)
 	}
 	outcome, err := t.outcome.await(ctx, t.ackCh)
 	if err != nil {
-		return nil, err
+		return nil, t.op.fail(err, 0)
 	}
 	if outcome == nil {
-		return nil, fmt.Errorf("record submit ticket resolved without a payload")
+		return nil, makeProtocolError(errors.New("record submit ticket resolved without a payload"), "ticket")
 	}
 	if outcome.err != nil {
-		return nil, outcome.err
+		return nil, t.op.fail(outcome.err, 0)
 	}
 	return outcome.indexedAck, nil
 }

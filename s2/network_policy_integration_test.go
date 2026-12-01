@@ -59,7 +59,7 @@ func TestNetworkPolicy_RestrictsAccessToken(t *testing.T) {
 
 	restricted := testClientWithToken(t, issued.AccessToken)
 	_, err = restricted.Basins.List(ctx, nil)
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 403 {
 		t.Fatalf("expected 403 from outside the policy, got %v", err)
 	}

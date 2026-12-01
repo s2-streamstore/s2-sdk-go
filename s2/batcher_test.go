@@ -2,7 +2,6 @@ package s2
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 )
@@ -324,8 +323,8 @@ func TestBatcher_FlushOnCtxCancelResolvesPending(t *testing.T) {
 		if !ok {
 			t.Fatal("resultCh closed without payload")
 		}
-		if outcome == nil || outcome.err == nil {
-			t.Fatalf("resultCh got %+v, want non-nil err", outcome)
+		if outcome == nil || !isAborted(outcome.err, context.Canceled) {
+			t.Fatalf("resultCh got %+v, want AbortedError", outcome)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("resultCh never resolved on ctx cancellation; flushLocked dropped the batch")
@@ -450,8 +449,8 @@ func TestBatcher_CloseWaitsForConsumerWithoutBlockingOthers(t *testing.T) {
 			}()
 			select {
 			case err := <-added:
-				if !errors.Is(err, ErrSessionClosed) {
-					t.Fatalf("expected ErrSessionClosed from Add during Close, got %v", err)
+				if !isSessionClosed(err) {
+					t.Fatalf("expected SessionClosedError from Add during Close, got %v", err)
 				}
 			case <-time.After(time.Second):
 				cancel()

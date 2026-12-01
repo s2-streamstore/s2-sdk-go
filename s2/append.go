@@ -37,13 +37,14 @@ func (p AppendRetryPolicy) isNoSideEffects() bool {
 // All records in a single append call must use the same format (either all string or all bytes).
 // For high-throughput sequential appends, use [AppendSession] instead.
 func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendAck, error) {
+	op := streamOp("append", BasinName(s.basinClient.name), s.name, false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	prepared, _, err := prepareAppendInput(input)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	path := fmt.Sprintf("/streams/%s/records", url.PathEscape(string(s.name)))
@@ -58,7 +59,7 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 		compression: s.basinClient.compression,
 	}
 
-	ack, err := withAppendRetries(ctx, s.basinClient.retryConfig, s.logger, prepared, func(ctx context.Context) (*AppendAck, error) {
+	ack, err := withAppendRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*AppendAck, error) {
 		var pbAck pb.AppendAck
 		if err := httpClient.requestProto(
 			ctx,
@@ -97,7 +98,13 @@ type transportAppendSession struct {
 	reconnectAdvised  atomic.Bool
 	reconnectDeclined atomic.Bool
 	ackReceived       atomic.Bool
-	poisonCapture     *poisonCapture
+	// claimed is set once the session claims this request's failure; nothing
+	// more is sent on it.
+	claimed atomic.Bool
+	// settled is set once that failure was handled: a batch sent only on
+	// settled requests was either marked uncertain or not appended.
+	settled       atomic.Bool
+	poisonCapture *poisonCapture
 	// halfClosed defers closing the request to the in-progress write, if
 	// any, so a frame is never cut short.
 	halfClosed bool
@@ -110,6 +117,11 @@ type transportAppendSession struct {
 // errAppendHalfClosed reports that an input was not sent because the request
 // was half-closed for a reconnect.
 var errAppendHalfClosed = errors.New("append request half-closed")
+
+// errAppendRequestClosed reports a write to a request that already ended. It
+// is internal: the session decides from how the request ended whether to
+// retry, so it must not read as the caller-facing SessionClosedError.
+var errAppendRequestClosed = errors.New("append request closed")
 
 func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *StreamConfig) (*transportAppendSession, error) {
 	if s.appendSessionFactory != nil {
@@ -150,7 +162,7 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, pipeReader)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
 
 	req.Header.Set("Authorization", "Bearer "+p.streamClient.basinClient.accessToken)
@@ -179,17 +191,12 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *io.PipeWriter) {
 	resp, err := p.streamClient.getHTTPClient().Do(req)
 	if err != nil {
+		err = transportError(err, "append session")
 		pipeWriter.CloseWithError(err)
-
-		if isStreamResetError(err) {
-			p.reportError(makeStreamResetError(err, "pipelined session"))
-			return
-		}
-
-		logError(p.streamClient.logger, "pipelined append session connect error",
+		logDebug(p.streamClient.logger, "pipelined append session connect error",
 			"stream", string(p.streamClient.name),
 			"error", err)
-		p.reportError(fmt.Errorf("failed to connect: %w", err))
+		p.reportError(err)
 		return
 	}
 
@@ -260,7 +267,7 @@ func (p *transportAppendSession) marshalInput(input *AppendInput) ([]byte, error
 
 	frame, err := framing.MarshalProtoFrame(pbInput, p.streamClient.basinClient.compression)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal append input: %w", err)
+		return nil, newValidationError(fmt.Sprintf("cannot encode append input: %v", err))
 	}
 	return frame, nil
 }
@@ -279,7 +286,7 @@ func (p *transportAppendSession) beginWrite() (io.WriteCloser, error) {
 		if p.terminalErr != nil {
 			return nil, p.terminalErr
 		}
-		return nil, ErrSessionClosed
+		return nil, errAppendRequestClosed
 	}
 	p.writing = true
 	return p.requestWriter, nil
@@ -294,9 +301,9 @@ func (p *transportAppendSession) writeFrame(writer io.WriteCloser, frame []byte)
 			return terminalErr
 		}
 		if p.isClosed() {
-			return ErrSessionClosed
+			return errAppendRequestClosed
 		}
-		return fmt.Errorf("failed to write frame: %w", err)
+		return makeConnectionLostError(err, "append session write")
 	}
 
 	return nil
@@ -430,7 +437,7 @@ func (p *transportAppendSession) readAcksLoop(conn *http.Response) {
 				p.reportErrorIfOpen(makeProtocolError(err, "append session frame"))
 				return
 			}
-			p.reportErrorIfOpen(fmt.Errorf("read frame error: %w", err))
+			p.reportErrorIfOpen(makeConnectionLostError(err, "append session"))
 			return
 		}
 

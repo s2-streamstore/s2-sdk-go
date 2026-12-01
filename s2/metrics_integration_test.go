@@ -163,7 +163,7 @@ func TestAccountMetrics_MissingStart(t *testing.T) {
 		End: &now,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestAccountMetrics_MissingEnd(t *testing.T) {
 		Start: &start,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestAccountMetrics_MissingBothStartAndEnd(t *testing.T) {
 		Set: s2.AccountMetricSetActiveBasins,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestAccountMetrics_InvalidTimeRange(t *testing.T) {
 			Start: &tc.start,
 			End:   &tc.end,
 		})
-		var s2Err *s2.S2Error
+		var s2Err *s2.ServerError
 		if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 			t.Errorf("%s: expected 422 error, got: %v", tc.name, err)
 		} else {
@@ -475,7 +475,7 @@ func TestBasinMetrics_MissingStart(t *testing.T) {
 		End:   &now,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -496,7 +496,7 @@ func TestBasinMetrics_MissingEnd(t *testing.T) {
 		Start: &start,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -515,7 +515,7 @@ func TestBasinMetrics_MissingBothStartAndEnd(t *testing.T) {
 		Set:   s2.BasinMetricSetStorage,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -547,7 +547,7 @@ func TestBasinMetrics_InvalidTimeRange(t *testing.T) {
 			Start: &tc.start,
 			End:   &tc.end,
 		})
-		var s2Err *s2.S2Error
+		var s2Err *s2.ServerError
 		if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 			t.Errorf("%s: expected 422 error, got: %v", tc.name, err)
 		} else {
@@ -739,7 +739,7 @@ func TestStreamMetrics_MissingStart(t *testing.T) {
 		End:    &now,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -771,7 +771,7 @@ func TestStreamMetrics_MissingEnd(t *testing.T) {
 		Start:  &start,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -800,7 +800,7 @@ func TestStreamMetrics_MissingBothStartAndEnd(t *testing.T) {
 		Set:    s2.StreamMetricSetStorage,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -900,7 +900,7 @@ func TestStreamMetrics_InvalidTimeRange(t *testing.T) {
 			Start:  &tc.start,
 			End:    &tc.end,
 		})
-		var s2Err *s2.S2Error
+		var s2Err *s2.ServerError
 		if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 			t.Errorf("%s: expected 422 error, got: %v", tc.name, err)
 		} else {

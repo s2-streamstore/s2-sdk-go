@@ -59,7 +59,7 @@ func TestMain(m *testing.M) {
 		if err == nil {
 			break
 		}
-		var s2Err *s2.S2Error
+		var s2Err *s2.ServerError
 		if errors.As(err, &s2Err) && s2Err.Code == "unavailable" {
 			time.Sleep(500 * time.Millisecond)
 			continue
@@ -104,7 +104,7 @@ func deleteStream(ctx context.Context, basin *s2.BasinClient, name s2.StreamName
 }
 
 func isStreamFreeTierLimitation(err error) bool {
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if errors.As(err, &s2Err) && s2Err.Code == "invalid" {
 		msg := strings.ToLower(s2Err.Message)
 		return strings.Contains(msg, "free tier")
@@ -640,7 +640,7 @@ func TestCreateStream_DuplicateName(t *testing.T) {
 	}
 
 	_, err = basin.Streams.Create(ctx, s2.CreateStreamArgs{Stream: streamName})
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 409 {
 		t.Errorf("Expected 409 conflict, got: %v", err)
 	}
@@ -668,7 +668,7 @@ func TestCreateStream_InvalidRetentionAgeZero(t *testing.T) {
 		},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -716,7 +716,7 @@ func TestGetStreamConfig_NonExistent(t *testing.T) {
 	basin := getSharedBasin(t)
 	_, err := basin.Streams.GetConfig(ctx, "nonexistent-stream-12345")
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 404 {
 		t.Errorf("Expected 404 error, got: %v", err)
 	}
@@ -932,7 +932,7 @@ func TestReconfigureStream_NonExistent(t *testing.T) {
 		},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 404 {
 		t.Errorf("Expected 404 error, got: %v", err)
 	}
@@ -1047,7 +1047,7 @@ func TestCheckTail_NonExistentStream(t *testing.T) {
 	stream := basin.Stream("nonexistent-stream-12345")
 
 	_, err := stream.CheckTail(ctx)
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 404 {
 		t.Errorf("Expected 404 error, got: %v", err)
 	}
@@ -1256,7 +1256,7 @@ func TestAppend_ToNonExistentStream(t *testing.T) {
 		Records: []s2.AppendRecord{{Body: []byte("test")}},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 404 {
 		t.Errorf("Expected 404 error, got: %v", err)
 	}
@@ -1550,7 +1550,7 @@ func TestRead_EmptyStream(t *testing.T) {
 		SeqNum: s2.Ptr[uint64](0),
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
 		t.Errorf("Expected 416 error (tail is 0, no records exist), got: %v", err)
 	}
@@ -1569,7 +1569,7 @@ func TestRead_NonExistentStream(t *testing.T) {
 		SeqNum: s2.Ptr[uint64](0),
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 404 {
 		t.Errorf("Expected 404 error, got: %v", err)
 	}
@@ -1604,7 +1604,7 @@ func TestRead_WithClampTrue(t *testing.T) {
 		Clamp:  s2.Ptr(true),
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
 		t.Errorf("Expected 416 error (clamped TO tail, but no record exists there), got: %v", err)
 	}
@@ -1901,7 +1901,7 @@ func TestAppend_WithoutTimestamp_ClientRequire(t *testing.T) {
 		Records: []s2.AppendRecord{{Body: []byte("no timestamp")}},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error for missing timestamp on client-require, got: %v", err)
 	}
@@ -2284,7 +2284,7 @@ func TestAppend_HeaderWithEmptyName_NonCommand(t *testing.T) {
 		},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error for empty header name with non-command value, got: %v", err)
 	}
@@ -2318,7 +2318,7 @@ func TestAppend_HeaderWithEmptyName_AdditionalHeaders(t *testing.T) {
 		},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error for empty header name with additional headers, got: %v", err)
 	}
@@ -2354,7 +2354,7 @@ func TestRead_FromTail(t *testing.T) {
 		TailOffset: s2.Ptr[int64](0),
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
 		t.Errorf("Expected 416 error (position at tail with no records), got: %v", err)
 	}
@@ -2529,7 +2529,7 @@ func TestRead_TimestampGreaterOrEqualUntil(t *testing.T) {
 		Until:     &ts,
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error for timestamp >= until, got: %v", err)
 		return
@@ -2635,7 +2635,7 @@ func TestRead_ClampFalse_BeyondTail(t *testing.T) {
 		Clamp:  s2.Ptr(false),
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
 		t.Errorf("Expected 416 error, got: %v", err)
 	}
@@ -2664,7 +2664,7 @@ func TestRead_MultipleStartParams(t *testing.T) {
 		Timestamp: s2.Ptr[uint64](0),
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error for mutually exclusive start params, got: %v", err)
 	}
@@ -3105,7 +3105,7 @@ func TestReconfigureStream_InvalidRetentionAgeZero(t *testing.T) {
 		},
 	})
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
 		t.Errorf("Expected 422 error, got: %v", err)
 	}
@@ -3147,7 +3147,7 @@ func TestClient_InvalidToken(t *testing.T) {
 
 	_, err := client.Basins.List(ctx, nil)
 
-	var s2Err *s2.S2Error
+	var s2Err *s2.ServerError
 	if !errors.As(err, &s2Err) || (s2Err.Status != 401 && s2Err.Status != 403) {
 		t.Errorf("Expected 401 or 403 error, got: %v", err)
 	}

@@ -178,9 +178,9 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 
 	assertRedirectError := func(name string, err error) {
 		t.Helper()
-		var s2Err *S2Error
+		var s2Err *ServerError
 		if !errors.As(err, &s2Err) || s2Err.Status != http.StatusTemporaryRedirect {
-			t.Errorf("%s: expected S2Error with status 307, got %v", name, err)
+			t.Errorf("%s: expected ServerError with status 307, got %v", name, err)
 		}
 		if got := requests.Swap(0); got != 1 {
 			t.Errorf("%s: expected 1 request, got %d", name, got)

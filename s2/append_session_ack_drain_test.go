@@ -113,11 +113,7 @@ func TestAppendSession_ReadAcksDrainsBeforeError(t *testing.T) {
 					if result == nil || result.err == nil {
 						t.Fatalf("unacknowledged batch did not fail: %+v", result)
 					}
-					if tc.maxAttempts == 1 {
-						if !errors.Is(result.err, ErrMaxAttemptsExhausted) {
-							t.Fatalf("expected exhausted retries, got %v", result.err)
-						}
-					} else if !errors.Is(result.err, transport.terminalError()) {
+					if !errors.Is(result.err, transport.terminalError()) {
 						t.Fatalf("expected terminal error %v, got %v", transport.terminalError(), result.err)
 					}
 				default:
@@ -167,11 +163,11 @@ func TestAppendSession_PreservesUncertaintyForUnresolvedBatches(t *testing.T) {
 
 	for i, entry := range entries {
 		result := <-entry.resultCh
-		var indefinite *AppendIndefiniteFailureError
-		if result == nil || !errors.As(result.err, &indefinite) || indefinite.FinalAttemptError != final {
+		var indefinite *IndefiniteAppendError
+		if result == nil || !errors.As(result.err, &indefinite) || indefinite.FinalAttemptError() != final {
 			t.Fatalf("batch %d: expected indefinite failure wrapping final error, got %+v", i, result)
 		}
-		if HasNoSideEffects(result.err) {
+		if hasNoSideEffects(result.err) {
 			t.Fatalf("batch %d reported as side-effect free", i)
 		}
 	}
@@ -189,7 +185,7 @@ func TestAppendSession_ReadAcksHandlesErrorAfterAckChannelCloses(t *testing.T) {
 			AppendRetryPolicy: AppendRetryPolicyAll,
 			MaxAttempts:       3,
 		}, 1)
-		terminalErr := &S2Error{Status: 400, Message: "bad request"}
+		terminalErr := &ServerError{Status: 400, Message: "bad request"}
 		transport.reportError(terminalErr)
 		close(transport.errorsCh)
 		close(transport.acksCh)
@@ -212,7 +208,7 @@ func TestAppendSession_ReadAcksErrorDoesNotWaitForChannelClose(t *testing.T) {
 		AppendRetryPolicy: AppendRetryPolicyAll,
 		MaxAttempts:       3,
 	}, 1)
-	terminalErr := &S2Error{Status: 400, Message: "connection rejected"}
+	terminalErr := &ServerError{Status: 400, Message: "connection rejected"}
 	transport.reportError(terminalErr)
 	// connectAndRead can report an error without ever starting readAcksLoop,
 	// so neither channel is closed in this case.
@@ -310,22 +306,19 @@ func TestAppendSession_MaxAttemptsKeepsFinalErrorReachable(t *testing.T) {
 				if result == nil {
 					t.Fatalf("batch %d: no result", i)
 				}
-				var indefinite *AppendIndefiniteFailureError
+				var indefinite *IndefiniteAppendError
 				if errors.As(result.err, &indefinite) != tc.wantIndefinite {
 					t.Fatalf("batch %d: indefinite = %v, want %v (%v)", i, !tc.wantIndefinite, tc.wantIndefinite, result.err)
 				}
 				inner := result.err
 				if indefinite != nil {
-					inner = indefinite.FinalAttemptError
+					inner = indefinite.FinalAttemptError()
 				}
-				if !errors.Is(inner, ErrMaxAttemptsExhausted) {
-					t.Fatalf("batch %d: expected max attempts error, got %v", i, inner)
-				}
-				var s2Err *S2Error
+				var s2Err *ServerError
 				if !errors.As(inner, &s2Err) || s2Err != final {
-					t.Fatalf("batch %d: final S2Error not reachable from %v", i, inner)
+					t.Fatalf("batch %d: final ServerError not reachable from %v", i, inner)
 				}
-				if HasNoSideEffects(result.err) == tc.wantIndefinite {
+				if hasNoSideEffects(result.err) == tc.wantIndefinite {
 					t.Fatalf("batch %d: HasNoSideEffects = %v, want %v", i, tc.wantIndefinite, !tc.wantIndefinite)
 				}
 			}

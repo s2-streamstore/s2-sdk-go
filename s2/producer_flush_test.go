@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -285,12 +286,12 @@ func TestProducer_FlushPropagatesTerminalAckError(t *testing.T) {
 	}
 	// A batch behind a definite rejection gets SessionClosedError (spec A6a),
 	// and its records must get that error, not the first one.
-	second.resolve(nil, ErrSessionClosed)
+	second.resolve(nil, newSessionClosedError(nil))
 
 	if err := waitFlush(t, flushDone); err != conditionErr {
 		t.Fatalf("flush error: %v", err)
 	}
-	if _, err := tickets[1].Ack(ctx); err != ErrSessionClosed {
+	if _, err := tickets[1].Ack(ctx); !isSessionClosed(err) {
 		t.Fatalf("second record error: %v", err)
 	}
 	if err := waitFlush(t, startFlush(producer, ctx)); err != conditionErr {
@@ -355,13 +356,13 @@ func TestProducer_FlushSucceedsWhenParentCanceledAfterCoveredAck(t *testing.T) {
 	if err := waitFlush(t, flushDone); err != nil {
 		t.Fatalf("flush of durably acknowledged record: %v", err)
 	}
-	if _, err := producer.Submit(AppendRecord{}); !errors.Is(err, context.Canceled) {
+	if _, err := producer.Submit(AppendRecord{}); !isAborted(err, context.Canceled) {
 		t.Fatalf("submit after cancellation: %v", err)
 	}
-	if err := producer.Flush(ctx); !errors.Is(err, context.Canceled) {
+	if err := producer.Flush(ctx); !isAborted(err, context.Canceled) {
 		t.Fatalf("flush after cancellation: %v", err)
 	}
-	if err := producer.Close(); !errors.Is(err, context.Canceled) {
+	if err := producer.Close(); !isAborted(err, context.Canceled) {
 		t.Fatalf("close after cancellation: %v", err)
 	}
 }
@@ -436,7 +437,7 @@ func TestProducer_FlushCancellationWhileBackpressured(t *testing.T) {
 		runtime.Gosched()
 	}
 	cancelFlush()
-	if err := waitFlush(t, flushDone); !errors.Is(err, context.Canceled) {
+	if err := waitFlush(t, flushDone); !isAborted(err, context.Canceled) {
 		t.Fatalf("canceled flush: %v", err)
 	}
 
@@ -456,5 +457,54 @@ func TestProducer_FlushCancellationWhileBackpressured(t *testing.T) {
 	}
 	if err := producer.Close(); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+}
+
+// spec: r1 E7
+func TestProducerErrorsNameTheProducer(t *testing.T) {
+	ctx := context.Background()
+	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	session, err := stream.AppendSession(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	producer := NewProducer(ctx, NewBatcher(ctx, &BatchingOptions{MaxRecords: 1}), session)
+	defer producer.Close()
+
+	_, err = producer.Submit(AppendRecord{Body: make([]byte, 2*1024*1024)})
+	if want := "producer (stream=test): record exceeds max batch bytes"; err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+// An error the session already labeled keeps the session's label.
+func TestProducerKeepsSessionErrorLabel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	retryCfg := &RetryConfig{MaxAttempts: 1}
+	stream := newTestStreamClientForAppend(retryCfg)
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		return newTransportSession(stream, &signalWriteCloser{err: errors.New("boom")}), nil
+	}
+	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	producer := NewProducer(ctx, NewBatcher(ctx, &BatchingOptions{MaxRecords: 1}), session)
+	defer producer.Close()
+
+	future, err := producer.Submit(AppendRecord{Body: []byte("a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := future.Wait(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ticket.Ack(ctx)
+	if want := "append_session (stream=test): connection lost"; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("expected the message to start with %q, got %v", want, err)
 	}
 }

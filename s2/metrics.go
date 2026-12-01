@@ -59,6 +59,12 @@ type MetricsClient struct {
 }
 
 func (m *MetricsClient) Account(ctx context.Context, args *AccountMetricsArgs) (*MetricSetResponse, error) {
+	op := accountOp("get_account_metrics", true)
+	resp, err := m.account(ctx, op, args)
+	return resp, op.fail(err, 0)
+}
+
+func (m *MetricsClient) account(ctx context.Context, op opScope, args *AccountMetricsArgs) (*MetricSetResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -68,10 +74,19 @@ func (m *MetricsClient) Account(ctx context.Context, args *AccountMetricsArgs) (
 	if err := validateMetricsInterval(args.Interval); err != nil {
 		return nil, err
 	}
-	return m.fetchMetrics(ctx, fmt.Sprintf("%s/metrics", m.client.baseURL), string(args.Set), args.Start, args.End, args.Interval)
+	return m.fetchMetrics(ctx, op, fmt.Sprintf("%s/metrics", m.client.baseURL), string(args.Set), args.Start, args.End, args.Interval)
 }
 
 func (m *MetricsClient) Basin(ctx context.Context, args *BasinMetricsArgs) (*MetricSetResponse, error) {
+	op := accountOp("get_basin_metrics", true)
+	if args != nil {
+		op.basin = args.Basin
+	}
+	resp, err := m.basin(ctx, op, args)
+	return resp, op.fail(err, 0)
+}
+
+func (m *MetricsClient) basin(ctx context.Context, op opScope, args *BasinMetricsArgs) (*MetricSetResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -88,10 +103,19 @@ func (m *MetricsClient) Basin(ctx context.Context, args *BasinMetricsArgs) (*Met
 		return nil, newValidationError("basin storage metrics only support hour interval")
 	}
 	endpoint := fmt.Sprintf("%s/metrics/%s", m.client.baseURL, url.PathEscape(args.Basin))
-	return m.fetchMetrics(ctx, endpoint, string(args.Set), args.Start, args.End, args.Interval)
+	return m.fetchMetrics(ctx, op, endpoint, string(args.Set), args.Start, args.End, args.Interval)
 }
 
 func (m *MetricsClient) Stream(ctx context.Context, args *StreamMetricsArgs) (*MetricSetResponse, error) {
+	op := accountOp("get_stream_metrics", true)
+	if args != nil {
+		op.basin, op.stream = args.Basin, args.Stream
+	}
+	resp, err := m.stream(ctx, op, args)
+	return resp, op.fail(err, 0)
+}
+
+func (m *MetricsClient) stream(ctx context.Context, op opScope, args *StreamMetricsArgs) (*MetricSetResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -115,10 +139,10 @@ func (m *MetricsClient) Stream(ctx context.Context, args *StreamMetricsArgs) (*M
 		url.PathEscape(args.Basin),
 		url.PathEscape(args.Stream),
 	)
-	return m.fetchMetrics(ctx, endpoint, string(args.Set), args.Start, args.End, args.Interval)
+	return m.fetchMetrics(ctx, op, endpoint, string(args.Set), args.Start, args.End, args.Interval)
 }
 
-func (m *MetricsClient) fetchMetrics(ctx context.Context, endpoint string, set string, start, end *int64, interval *TimeseriesInterval) (*MetricSetResponse, error) {
+func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint string, set string, start, end *int64, interval *TimeseriesInterval) (*MetricSetResponse, error) {
 	if set == "" {
 		return nil, newValidationError("metrics set must be provided")
 	}
@@ -143,10 +167,10 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, endpoint string, set s
 	}
 	rawQuery := q.Encode()
 
-	return withRetries(ctx, m.client.retryConfig, m.client.logger, func(ctx context.Context) (*MetricSetResponse, error) {
+	return withRetries(ctx, op, m.client.retryConfig, m.client.logger, func(ctx context.Context) (*MetricSetResponse, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
-			return nil, fmt.Errorf("creating request: %w", err)
+			return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
 		}
 
 		req.Header.Set("Authorization", "Bearer "+m.client.accessToken)
@@ -161,7 +185,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, endpoint string, set s
 			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 				return nil, timeoutErr
 			}
-			return nil, fmt.Errorf("making request: %w", err)
+			return nil, transportError(err, "request")
 		}
 		defer resp.Body.Close()
 

@@ -292,7 +292,7 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		conn, err := dialer.dial(dialCtx, schemeHTTP, network, addr)
 		if err != nil {
 			if ctx.Err() == nil {
-				return nil, &connectError{err: err}
+				return nil, &ConnectError{Message: err.Error(), cause: err}
 			}
 			return nil, err
 		}
@@ -307,7 +307,7 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 
 		wrapConnectErr := func(err error) error {
 			if ctx.Err() == nil {
-				return &connectError{err: err}
+				return &ConnectError{Message: err.Error(), cause: err}
 			}
 			return err
 		}

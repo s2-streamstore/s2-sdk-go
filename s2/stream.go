@@ -89,13 +89,14 @@ func (s *StreamClient) getHTTPClient() *http.Client {
 // Check the tail of the stream.
 // Returns the next sequence number and timestamp to be assigned (tail).
 func (s *StreamClient) CheckTail(ctx context.Context) (*TailResponse, error) {
+	op := streamOp("check_tail", BasinName(s.basinClient.name), s.name, true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	path := fmt.Sprintf("/streams/%s/records/tail", url.PathEscape(string(s.name)))
 
-	return withRetries(ctx, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*TailResponse, error) {
+	return withRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*TailResponse, error) {
 		httpClient := &httpClient{
 			client:      s.basinClient.httpClient,
 			baseURL:     s.basinClient.baseURL,
@@ -119,7 +120,7 @@ func parseHTTPError(resp *http.Response) error {
 
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 	if readErr != nil {
-		return withRetryAfter(newBodyReadError(resp.StatusCode, body, readErr), resp.Header)
+		return withRetryAfter(newBodyReadError(resp.StatusCode), resp.Header)
 	}
 	// Requests that set Accept-Encoding themselves get compressed error
 	// bodies back as-is.
@@ -139,7 +140,7 @@ func parseHTTPError(resp *http.Response) error {
 // withRetryAfter records a valid retry-after-ms response header on err; a
 // malformed value is ignored (spec T3).
 func withRetryAfter(err error, header http.Header) error {
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(err, &s2Err) {
 		return err
 	}
@@ -457,58 +458,15 @@ func cloneReadSessionOptions(opts *ReadOptions) *ReadOptions {
 }
 
 func isRetryableReadError(ctx context.Context, err error) bool {
-	if err == nil {
+	if err == nil || ctx.Err() != nil {
 		return false
 	}
-	if ctx.Err() != nil {
-		return false
-	}
-
-	var classified classifiedError
-	if errors.As(err, &classified) {
-		return classified.IsRetryable()
-	}
-
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-
-	if isStreamResetError(err) || isGoAwayError(err) {
-		return true
-	}
-
-	// Connection-level failures surfaced to the stream: lost ping/keepalive, or
-	// net/http force-closing the connection after a write error on another
-	// stream (cleanupWriteRequest -> ClientConn.Close).
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "http2: client connection lost") ||
-		strings.Contains(msg, "http2: client connection force closed") {
-		return true
-	}
-
-	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
-		return true
-	}
-
-	if errors.Is(err, http.ErrBodyReadAfterClose) {
-		return true
-	}
-
-	return false
-}
-
-// net/http's HTTP/2 error types are unexported, so match on their messages.
-func isStreamResetError(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "stream error: stream ID")
-}
-
-func isGoAwayError(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "server sent GOAWAY")
+	var classified S2Error
+	return errors.As(err, &classified) && classified.IsRetryable()
 }
 
 func shouldRetryError(err error, config *RetryConfig) bool {
-	var classified classifiedError
+	var classified S2Error
 	if !errors.As(err, &classified) || !classified.IsRetryable() {
 		return false
 	}

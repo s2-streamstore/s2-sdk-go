@@ -57,7 +57,7 @@ func (c *caughtUpState) end(err error) {
 		return
 	}
 	if err == nil {
-		err = ErrSessionClosed
+		err = newSessionClosedError(nil)
 	} else {
 		c.tail = nil
 	}
@@ -71,13 +71,13 @@ func (c *caughtUpState) end(err error) {
 
 // finish ends the caught-up state once iteration ends (spec R7c): the session
 // is no longer caught up, and later futures fail with the session's failure
-// or ErrSessionClosed.
+// or a *SessionClosedError.
 func (c *caughtUpState) finish() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.tail = nil
 	if c.terminalErr == nil {
-		c.terminalErr = ErrSessionClosed
+		c.terminalErr = newSessionClosedError(nil)
 	}
 	for _, result := range c.pending {
 		result.err = c.terminalErr
@@ -128,12 +128,13 @@ type ReadSession struct {
 // Opens a streaming read session.
 // Call Close when done consuming records.
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
+	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true)
 	if err := s.basinClient.invalidNameErr; err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	reader, err := s.newStreamReader(ctx, opts)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	return &ReadSession{reader: reader}, nil
 }
@@ -172,7 +173,7 @@ func (s *ReadSession) Next() bool {
 			if s.closed.Load() {
 				// Fetched but undelivered records are dropped (spec R9b).
 				if len(delivery.records) > 0 {
-					s.err = ErrSessionClosed
+					s.err = s.reader.op.fail(newSessionClosedError(nil), 0)
 				} else {
 					s.failIfClosedEarly()
 				}
@@ -202,7 +203,7 @@ func (s *ReadSession) end() {
 	s.err = s.readerErr
 	// The reader ended because the caller closed the session.
 	if s.err == nil && s.closed.Load() && !s.reader.stoppedCleanly.Load() {
-		s.err = ErrSessionClosed
+		s.err = s.reader.op.fail(newSessionClosedError(nil), 0)
 	}
 	s.finished = true
 	s.Close()
@@ -222,7 +223,7 @@ func (s *ReadSession) failIfClosedEarly() {
 		undelivered = undelivered || len(delivery.records) > 0
 	}
 	if undelivered {
-		s.err = ErrSessionClosed
+		s.err = s.reader.op.fail(newSessionClosedError(nil), 0)
 		s.pending = nil
 		return
 	}
@@ -280,7 +281,7 @@ func (s *ReadSession) Err() error {
 
 // Stops the session. Unless iteration already ended on a stop condition or
 // error, a pending or later Next returns false and Err returns
-// ErrSessionClosed; records fetched but not yet returned are dropped.
+// a *SessionClosedError; records fetched but not yet returned are dropped.
 func (s *ReadSession) Close() error {
 	if s == nil || s.reader == nil {
 		return nil
@@ -311,34 +312,37 @@ func (s *ReadSession) CaughtUp() *CaughtUpFuture {
 	if s == nil || s.reader == nil {
 		return &CaughtUpFuture{}
 	}
-	return s.reader.caughtUp.newFuture()
+	future := s.reader.caughtUp.newFuture()
+	future.op = s.reader.op
+	return future
 }
 
 // CaughtUpFuture represents one caught-up state.
 type CaughtUpFuture struct {
 	result *caughtUpResult
+	op     opScope
 }
 
 // Wait returns the tail captured by the future.
-// It returns the read error or ErrSessionClosed if the session ends first.
+// It returns the read error or a *SessionClosedError if the session ends first.
 // Canceling ctx stops this call. The future can be waited on again.
 func (f *CaughtUpFuture) Wait(ctx context.Context) (StreamPosition, error) {
 	if f == nil || f.result == nil {
-		return StreamPosition{}, ErrSessionClosed
+		return StreamPosition{}, newSessionClosedError(nil)
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	select {
 	case <-f.result.done:
-		return f.result.tail, f.result.err
+		return f.result.tail, f.op.fail(f.result.err, 0)
 	default:
 	}
 	select {
 	case <-f.result.done:
-		return f.result.tail, f.result.err
+		return f.result.tail, f.op.fail(f.result.err, 0)
 	case <-ctx.Done():
-		return StreamPosition{}, ctx.Err()
+		return StreamPosition{}, f.op.fail(newAbortedError(ctx.Err()), 0)
 	}
 }
 

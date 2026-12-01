@@ -100,7 +100,7 @@ func TestAttemptHeaderCountsRetriesInBudget(t *testing.T) {
 		stream.appendSessionFactory = func(ctx context.Context) (*transportAppendSession, error) {
 			got = append(got, attemptFromContext(ctx))
 			transport := newTransportSession(stream, &signalWriteCloser{})
-			transport.reportError(&S2Error{Status: 503, Code: "server_draining", Origin: "server"})
+			transport.reportError(&ServerError{Status: 503, Code: "server_draining"})
 			return transport, nil
 		}
 		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})

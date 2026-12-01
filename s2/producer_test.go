@@ -59,7 +59,7 @@ func TestProducer_ErrorPropagation(t *testing.T) {
 		Linger:        5 * time.Millisecond,
 		ChannelBuffer: 10,
 	})
-	session := &fakeAppendSession{submitErr: ErrSessionClosed}
+	session := &fakeAppendSession{submitErr: newSessionClosedError(nil)}
 	producer := newProducerWithSession(ctx, batcher, session)
 
 	future, err := producer.Submit(AppendRecord{Body: []byte("a")})
@@ -497,4 +497,23 @@ func TestProducer_OversizedRecordRejected(t *testing.T) {
 	}
 
 	_ = producer.Close()
+}
+
+// An accepted record's ticket is returned even if the wait's context is
+// already done, since the record will be appended.
+func TestProducer_AcceptedRecordTicketIgnoresCanceledWait(t *testing.T) {
+	ctx := context.Background()
+	producer := newProducerWithSession(ctx, NewBatcher(ctx, &BatchingOptions{MaxRecords: 1}), &fakeAppendSession{})
+	defer producer.Close()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	for range 20 {
+		future, err := producer.Submit(AppendRecord{Body: []byte("a")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := future.Wait(canceled); err != nil {
+			t.Fatalf("expected the accepted record's ticket, got %v", err)
+		}
+	}
 }

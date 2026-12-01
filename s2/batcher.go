@@ -61,7 +61,7 @@ func (b *Batcher) flushForBackpressure() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
-		return ErrSessionClosed
+		return newSessionClosedError(nil)
 	}
 	return b.flushLocked()
 }
@@ -73,12 +73,12 @@ func (b *Batcher) shutdownCause() error {
 		return b.closeErr
 	}
 	if b.closed || b.closing.Load() {
-		return ErrSessionClosed
+		return newSessionClosedError(nil)
 	}
 	if err := b.ctx.Err(); err != nil {
-		return err
+		return newAbortedError(err)
 	}
-	return ErrSessionClosed
+	return newSessionClosedError(nil)
 }
 
 func applyBatchingDefaults(opts *BatchingOptions) *BatchingOptions {
@@ -142,16 +142,16 @@ func (b *Batcher) Add(record AppendRecord, resultCh chan *producerOutcome) error
 func (b *Batcher) addWithPermit(record AppendRecord, resultCh chan *producerOutcome, permit *producerPermit) error {
 	// Checked before mu, which a flush blocked on a full Batches may hold.
 	if b.closing.Load() {
-		return ErrSessionClosed
+		return newSessionClosedError(nil)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if b.closed || b.closing.Load() {
-		return ErrSessionClosed
+		return newSessionClosedError(nil)
 	}
 	if err := b.ctx.Err(); err != nil {
-		return err
+		return newAbortedError(err)
 	}
 
 	cloned := cloneAppendRecords([]AppendRecord{record})
@@ -249,7 +249,7 @@ func (b *Batcher) send(output *BatchOutput) error {
 	case b.batchesCh <- output:
 		return nil
 	case <-b.ctx.Done():
-		err := b.ctx.Err()
+		err := newAbortedError(b.ctx.Err())
 		releaseProducerPermits(output.recordMeta)
 		for _, m := range output.recordMeta {
 			m.resolve(&producerOutcome{err: err})
@@ -266,20 +266,20 @@ func (b *Batcher) flushBarrier(barrier chan<- error) error {
 	defer b.mu.Unlock()
 
 	if b.closed {
-		return ErrSessionClosed
+		return newSessionClosedError(nil)
 	}
 	if err := b.flushLocked(); err != nil {
 		return err
 	}
 	if err := b.ctx.Err(); err != nil {
-		return err
+		return newAbortedError(err)
 	}
 
 	select {
 	case b.batchesCh <- &BatchOutput{barrier: barrier}:
 		return nil
 	case <-b.ctx.Done():
-		return b.ctx.Err()
+		return newAbortedError(b.ctx.Err())
 	}
 }
 

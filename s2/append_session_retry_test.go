@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -85,7 +85,7 @@ func newTransportSession(stream *StreamClient, writer io.WriteCloser) *transport
 	}
 }
 
-func TestTransportAppendSession_AppendInputReturnsErrSessionClosedOnConcurrentClose(t *testing.T) {
+func TestTransportAppendSession_AppendInputReturnsRequestClosedOnConcurrentClose(t *testing.T) {
 	stream := newTestStreamClientForAppend(DefaultRetryConfig)
 	writer := &blockingClosedPipeWriter{
 		started: make(chan struct{}),
@@ -112,8 +112,8 @@ func TestTransportAppendSession_AppendInputReturnsErrSessionClosedOnConcurrentCl
 
 	select {
 	case err := <-done:
-		if !errors.Is(err, ErrSessionClosed) {
-			t.Fatalf("expected ErrSessionClosed, got %v", err)
+		if !errors.Is(err, errAppendRequestClosed) {
+			t.Fatalf("expected errAppendRequestClosed, got %v", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for append to exit after close")
@@ -131,7 +131,7 @@ func TestTransportAppendSession_AppendInputPreservesWriteErrorsWhenOpen(t *testi
 	if err == nil {
 		t.Fatal("expected append error")
 	}
-	if errors.Is(err, ErrSessionClosed) {
+	if isSessionClosed(err) {
 		t.Fatalf("expected non-close error, got %v", err)
 	}
 	if !errors.Is(err, writeErr) {
@@ -247,8 +247,26 @@ func TestAppendSession_MaxAttemptsExhausted(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected ack error")
 	}
-	if !errors.Is(err, ErrMaxAttemptsExhausted) {
-		t.Fatalf("expected ErrMaxAttemptsExhausted, got %v", err)
+	// The final attempt's own error, not a wrapper (spec T1).
+	var lost *ConnectionLostError
+	if !errors.As(err, &lost) {
+		t.Fatalf("expected the final attempt's ConnectionLostError, got %T: %v", err, err)
+	}
+	if want := "append_session (stream=test): connection lost"; !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("expected the message to start with %q, got %q", want, err.Error())
+	}
+
+	// A later submit is refused with the session's failure (spec E6).
+	future, err = session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("y")}}})
+	if err == nil {
+		_, err = future.Wait(ctx)
+	}
+	var closed *SessionClosedError
+	if !errors.As(err, &closed) || closed.Failure() != S2Error(lost) {
+		t.Fatalf("expected a SessionClosedError carrying the session's failure, got %v", err)
+	}
+	if want := "append_session (stream=test): session closed: append_session (stream=test): connection lost"; !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("expected the message to start with %q, got %q", want, err.Error())
 	}
 }
 
@@ -369,8 +387,8 @@ func TestAppendSession_CloseRejectsNewSubmits(t *testing.T) {
 
 	// Submit after close should fail
 	_, err = session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
-	if !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed after close, got %v", err)
+	if !isSessionClosed(err) {
+		t.Fatalf("expected SessionClosedError after close, got %v", err)
 	}
 }
 
@@ -412,8 +430,8 @@ func TestAppendSession_CloseRejectsLateReservedEnqueue(t *testing.T) {
 	}
 
 	entry, err := session.enqueueReservedEntry(prepared, size)
-	if !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed, got %v", err)
+	if !isSessionClosed(err) {
+		t.Fatalf("expected SessionClosedError, got %v", err)
 	}
 	if entry != nil {
 		t.Fatal("expected no entry to be returned after close")
@@ -449,8 +467,8 @@ func TestAppendSession_CreateSubmitFutureReleasesCapacityWhenEnqueueRejected(t *
 	future := session.createSubmitFuture(prepared, size)
 
 	_, err = future.Wait(ctx)
-	if !errors.Is(err, ErrSessionClosed) {
-		t.Fatalf("expected ErrSessionClosed, got %v", err)
+	if !isSessionClosed(err) {
+		t.Fatalf("expected SessionClosedError, got %v", err)
 	}
 
 	session.capacity.mu.Lock()
@@ -618,10 +636,9 @@ func TestAppendSession_NoSideEffectsWithMatchSeqNumDoesNotRetryWhenEffectSignall
 		t.Fatal("timed out waiting for first write")
 	}
 
-	firstSession.errorsCh <- &S2Error{
+	firstSession.errorsCh <- &ServerError{
 		Message: "unavailable",
 		Status:  503,
-		Origin:  "server",
 	}
 
 	if _, err := ticket.Ack(ctx); err == nil {
@@ -652,7 +669,7 @@ func TestAppendSession_NoSideEffectsRetriesWhenEffectNotSignalled(t *testing.T) 
 		factoryCalls++
 		if factoryCalls == 1 {
 			// Fail before any session/write exists: no effect signalled, retry is safe.
-			return nil, &S2Error{Message: "connect failed", Status: 503, Origin: "server"}
+			return nil, &ServerError{Message: "connect failed", Status: 503}
 		}
 		transport := newTransportSession(stream, &signalWriteCloser{signal: writeSignal})
 		secondSession = transport
@@ -706,7 +723,7 @@ func TestAppendSession_NoSideEffectsRetriesWhenEffectNotSignalled(t *testing.T) 
 
 // Canceling the session context aborts it. A batch already written to the
 // server may have been applied, so its error must not claim no side effects.
-func TestAppendSession_AbortReportsSentBatchAsIndefinite(t *testing.T) {
+func TestAppendSession_AbortFailsSentBatchWithAbortedError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -744,16 +761,15 @@ func TestAppendSession_AbortReportsSentBatchAsIndefinite(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected ack error after abort")
 	}
-	var sentIndefinite *AppendIndefiniteFailureError
-	if !errors.As(err, &sentIndefinite) || !errors.Is(sentIndefinite.FinalAttemptError, ErrSessionClosed) {
-		t.Fatalf("expected an indefinite error around ErrSessionClosed, got %v", err)
+	var aborted *AbortedError
+	if !errors.As(err, &aborted) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected AbortedError wrapping context.Canceled, got %v", err)
 	}
-	if HasNoSideEffects(err) {
+	if hasNoSideEffects(err) {
 		t.Fatalf("sent batch reported as side-effect free after abort: %v", err)
 	}
-	var indefinite *AppendIndefiniteFailureError
-	if err := session.Close(); !errors.As(err, &indefinite) {
-		t.Fatalf("expected Close to return the indefinite failure, got %v", err)
+	if err := session.Close(); !errors.As(err, &aborted) {
+		t.Fatalf("expected Close to return the abort, got %v", err)
 	}
 }
 
@@ -819,11 +835,10 @@ func TestAppendSession_NoSideEffectsNoRetryWithNonIdempotentSentPipeline(t *test
 		}
 	}
 
-	firstSession.errorsCh <- &S2Error{
+	firstSession.errorsCh <- &ServerError{
 		Message: "rate limited",
 		Status:  429,
 		Code:    "rate_limited",
-		Origin:  "server",
 	}
 
 	if _, err := ticket1.Ack(ctx); err == nil {
@@ -914,8 +929,8 @@ func TestAppendSession_IgnoresTimeoutAfterTransportFailure(t *testing.T) {
 				AppendRetryPolicy: policy,
 			}, 1)
 
-			session.handleSessionError(transport, &S2Error{
-				Status: 429, Code: "rate_limited", Origin: "server",
+			session.handleSessionError(transport, &ServerError{
+				Status: 429, Code: "rate_limited",
 			})
 			session.handleSessionError(nil, &TimeoutError{Message: "timed out"})
 
@@ -983,10 +998,9 @@ func TestAppendSession_WriteUnblockedByTerminalErrorUsesServerError(t *testing.T
 		t.Fatal("timed out waiting for append write to start")
 	}
 
-	terminalErr := &S2Error{
+	terminalErr := &ServerError{
 		Message: "bad request",
 		Status:  400,
-		Origin:  "server",
 	}
 	failed.reportError(terminalErr)
 	if err := failed.Close(); err != nil {
@@ -1004,9 +1018,9 @@ func TestAppendSession_WriteUnblockedByTerminalErrorUsesServerError(t *testing.T
 		if result == nil || result.err == nil {
 			t.Fatalf("expected terminal error result, got %#v", result)
 		}
-		var s2Err *S2Error
+		var s2Err *ServerError
 		if !errors.As(result.err, &s2Err) || s2Err.Status != 400 {
-			t.Fatalf("expected terminal S2Error status 400, got %v", result.err)
+			t.Fatalf("expected terminal ServerError status 400, got %v", result.err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for inflight entry to fail")
@@ -1035,7 +1049,7 @@ func TestAppendSession_PersistentDrainExhaustsRetries(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		requests.Add(1)
 		transport := newTransportSession(stream, &signalWriteCloser{})
-		transport.reportError(&S2Error{Status: 503, Code: "server_draining", Origin: "server"})
+		transport.reportError(&ServerError{Status: 503, Code: "server_draining"})
 		return transport, nil
 	}
 	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
@@ -1107,7 +1121,7 @@ func TestAppendSession_NoSideEffectsRetriesRefusedConnection(t *testing.T) {
 	}
 	// The batch was handed to the request body, but the connection was
 	// refused, so none of it left the client.
-	next().reportError(fmt.Errorf("failed to connect: %w", dialRefusedError()))
+	next().reportError(transportError(dialRefusedError(), "append session"))
 	next().acksCh <- &AppendAck{
 		Start: StreamPosition{SeqNum: 0},
 		End:   StreamPosition{SeqNum: 1},
@@ -1385,5 +1399,131 @@ func TestAppendSessionUploadStallTimesOutAfterEarlierAck(t *testing.T) {
 	var timeoutErr *TimeoutError
 	if !errors.As(err, &timeoutErr) {
 		t.Fatalf("expected TimeoutError, got %v", err)
+	}
+}
+
+// A request that ended without an error, but before readAcks saw the end,
+// is retried on a new request rather than failing the session.
+func TestAppendSession_WriteToEndedRequestRetries(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond})
+	requests := 0
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		requests++
+		writes := make(chan struct{}, 1)
+		transport := newTransportSession(stream, &signalWriteCloser{signal: writes})
+		if requests == 1 {
+			transport.Close()
+		} else {
+			go func() {
+				<-writes
+				transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+			}()
+		}
+		return transport, nil
+	}
+	session, err := stream.AppendSession(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := future.Wait(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ticket.Ack(ctx); err != nil {
+		t.Fatalf("expected the batch to be retried on a new request, got %v", err)
+	}
+}
+
+// spec: r1 A8c
+func TestAppendSession_AbortClosesOnUnsentBatch(t *testing.T) {
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: 10 * time.Second, MaxBaseDelay: 10 * time.Second})
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		return nil, &ServerError{Status: 503, Code: "unavailable", Message: "try later"}
+	}
+	ctx, abort := context.WithCancel(context.Background())
+	session, err := stream.AppendSession(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := future.Wait(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Abort while the batch, never sent, waits out the backoff.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		session.stateMu.RLock()
+		backingOff := !session.retryAt.IsZero()
+		session.stateMu.RUnlock()
+		if backingOff {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("session did not back off")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	abort()
+
+	_, err = ticket.Ack(context.Background())
+	var closed *SessionClosedError
+	if !errors.As(err, &closed) || !isAborted(closed.Failure(), context.Canceled) {
+		t.Fatalf("expected a SessionClosedError whose failure is the abort, got %v", err)
+	}
+	if want := "append_session (stream=test): session closed: append_session (stream=test): aborted: context canceled"; err.Error() != want {
+		t.Fatalf("message: got %q, want %q", err.Error(), want)
+	}
+}
+
+// A batch's wrapper error names the session too (spec E7).
+func TestAppendSession_IndefiniteOutcomeNamesTheSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond})
+	requests := 0
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		requests++
+		transport := newTransportSession(stream, &signalWriteCloser{})
+		failure := error(makeConnectionLostError(io.ErrUnexpectedEOF, "append session"))
+		if requests > 1 {
+			failure = &ServerError{Status: 403, Code: "permission_denied", Message: "no"}
+		}
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			transport.reportError(failure)
+		}()
+		return transport, nil
+	}
+	session, err := stream.AppendSession(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := future.Wait(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ackErr := ticket.Ack(ctx)
+	closeErr := session.Close()
+	for _, err := range []error{ackErr, closeErr} {
+		var indefinite *IndefiniteAppendError
+		if !errors.As(err, &indefinite) || !strings.HasPrefix(err.Error(), "append_session (stream=test) after 2 attempts: append may have taken effect") {
+			t.Fatalf("expected a labeled IndefiniteAppendError, got %v", err)
+		}
 	}
 }

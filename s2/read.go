@@ -102,11 +102,12 @@ func validateReadOptions(opts *ReadOptions) error {
 }
 
 func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch, error) {
+	op := streamOp("read", BasinName(s.basinClient.name), s.name, true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := validateReadOptions(opts); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	queryParams := buildReadQueryParams(opts)
@@ -130,7 +131,7 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 		client = &extended
 	}
 
-	batch, err := withRetries(ctx, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*ReadBatch, error) {
+	batch, err := withRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*ReadBatch, error) {
 		httpClient := &httpClient{
 			client:      client,
 			baseURL:     s.basinClient.baseURL,
@@ -157,7 +158,7 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 	})
 
 	if err != nil {
-		return nil, fmt.Errorf("unary read failed: %w", err)
+		return nil, err
 	}
 
 	if ignoreCommandRecords {
@@ -171,6 +172,9 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 var (
 	errReconnectAdvised   = errors.New("reconnect advised")
 	errReadRequestTimeout = errors.New("read session request timed out")
+	// errReaderClosed is why Close cancels the session's context, which
+	// tells it apart from an abort through the opening context.
+	errReaderClosed = errors.New("read session closed")
 )
 
 type readDelivery struct {
@@ -184,6 +188,11 @@ type readDelivery struct {
 
 type streamReader struct {
 	streamClient *StreamClient
+	// op names the session in its errors (spec E7).
+	op opScope
+	// parentCtx is the context the session was opened with; canceling it
+	// aborts the session (spec R9d).
+	parentCtx context.Context
 
 	recordsCh chan readDelivery
 	errorCh   chan error
@@ -232,14 +241,16 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 		retryCfg = &cfgCopy
 	}
 
-	sessionCtx, sessionCancel := context.WithCancel(ctx)
+	sessionCtx, sessionCancel := context.WithCancelCause(ctx)
 
 	session := &streamReader{
 		streamClient: s,
+		op:           streamOp("read_session", BasinName(s.basinClient.name), s.name, true),
+		parentCtx:    ctx,
 		recordsCh:    make(chan readDelivery, readSessionBatchesBuffer),
 		errorCh:      make(chan error, 1),
 		ctx:          sessionCtx,
-		cancel:       sessionCancel,
+		cancel:       func() { sessionCancel(errReaderClosed) },
 		baseOpts:     cloneReadSessionOptions(opts),
 		retryConfig:  retryCfg,
 		logger:       s.basinClient.logger,
@@ -254,17 +265,26 @@ func (r *streamReader) run() {
 	var terminalErr error
 	canceled := false
 	defer func() {
+		// A session whose count or bytes limit was reached closed on its
+		// final record, so a later abort has no effect (spec R10c).
+		// Once closed, a later abort has no effect (spec R9).
+		closed := errors.Is(context.Cause(r.ctx), errReaderClosed)
+		if canceled && terminalErr == nil && !closed && !r.limitsReached() {
+			if err := r.parentCtx.Err(); err != nil {
+				terminalErr = r.op.fail(newAbortedError(err), 0)
+			}
+		}
 		r.stoppedCleanly.Store(terminalErr == nil && !canceled)
 		r.caughtUp.end(terminalErr)
 		if terminalErr != nil {
-			logError(r.logger, "s2 read session error forwarded", "stream", string(r.streamClient.name), "error", terminalErr)
+			logDebug(r.logger, "s2 read session error forwarded", "stream", string(r.streamClient.name), "error", terminalErr)
 			r.errorCh <- terminalErr
 		}
 		close(r.recordsCh)
 		close(r.errorCh)
 	}()
 
-	logInfo(r.logger, "s2 read session start", "stream", string(r.streamClient.name))
+	logDebug(r.logger, "s2 read session start", "stream", string(r.streamClient.name))
 
 	cfg := DefaultRetryConfig
 	if r.retryConfig != nil {
@@ -281,11 +301,11 @@ func (r *streamReader) run() {
 
 	for {
 		if r.limitsReached() {
-			logInfo(r.logger, "s2 read session limits reached")
+			logDebug(r.logger, "s2 read session limits reached")
 			return
 		}
 
-		logInfo(r.logger, "s2 read session attempt", "stream", string(r.streamClient.name), "attempt", consecutiveFailures+1)
+		logDebug(r.logger, "s2 read session attempt", "stream", string(r.streamClient.name), "attempt", consecutiveFailures+1)
 
 		batchesBefore := r.batchesRead
 		recordsBefore := r.recordsRead
@@ -321,7 +341,7 @@ func (r *streamReader) run() {
 
 		if errors.Is(err, errReconnectAdvised) {
 			if r.limitsReached() {
-				logInfo(r.logger, "s2 read session limits reached on server advice")
+				logDebug(r.logger, "s2 read session limits reached on server advice")
 				return
 			}
 			// The advised connection's pooled entry was already poisoned when
@@ -329,7 +349,7 @@ func (r *streamReader) run() {
 			r.caughtUp.setBehind()
 
 			r.advisedReconnects.record(time.Now())
-			logInfo(r.logger, "s2 read session reconnecting on server advice",
+			logDebug(r.logger, "s2 read session reconnecting on server advice",
 				"stream", string(r.streamClient.name),
 				"advised_reconnects", r.advisedReconnects.count)
 
@@ -346,7 +366,7 @@ func (r *streamReader) run() {
 				return
 			}
 			r.caughtUp.setBehind()
-			logInfo(r.logger, "s2 read session reconnecting while server drains",
+			logDebug(r.logger, "s2 read session reconnecting while server drains",
 				"stream", string(r.streamClient.name))
 			opts = r.buildAttemptOptions(0)
 			continue
@@ -362,15 +382,15 @@ func (r *streamReader) run() {
 
 		if !isRetryableReadError(r.ctx, err) || consecutiveFailures >= maxAttempts {
 			if r.ctx.Err() == nil {
-				terminalErr = err
-				r.caughtUp.end(err)
+				terminalErr = r.op.fail(err, consecutiveFailures)
+				r.caughtUp.end(terminalErr)
 				if consecutiveFailures >= maxAttempts {
-					logError(r.logger, "s2 read session max attempts exhausted",
+					logDebug(r.logger, "s2 read session max attempts exhausted",
 						"stream", string(r.streamClient.name),
 						"attempts", consecutiveFailures,
 						"error", err)
 				} else {
-					logError(r.logger, "s2 read session non-retryable error",
+					logDebug(r.logger, "s2 read session non-retryable error",
 						"stream", string(r.streamClient.name),
 						"error", err)
 				}
@@ -386,7 +406,7 @@ func (r *streamReader) run() {
 		delay := calculateRetryBackoff(cfg, consecutiveFailures)
 		opts = r.buildAttemptOptions(delay)
 
-		logInfo(r.logger, "s2 read session retrying",
+		logDebug(r.logger, "s2 read session retrying",
 			"stream", string(r.streamClient.name),
 			"consecutive_failures", consecutiveFailures,
 			"max_attempts", maxAttempts,
@@ -503,7 +523,7 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 
 func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 	if opts != nil {
-		logInfo(r.logger, "s2 read session run once args",
+		logDebug(r.logger, "s2 read session run once args",
 			"stream", string(r.streamClient.name),
 			"seq_num", opts.SeqNum,
 			"count", opts.Count,
@@ -525,7 +545,7 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
 
 	req.Header.Set("Authorization", "Bearer "+r.streamClient.basinClient.accessToken)
@@ -552,17 +572,11 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 	}
 	responseTimer := time.AfterFunc(requestTimeout, func() { cancelReq(errReadRequestTimeout) })
 	defer responseTimer.Stop()
-	// An error decoded in full before the timer fired is kept.
+	// An error decoded in full before the timer fired is kept, and so is a
+	// non-2xx response whose body the timer cut off (spec T7).
 	timedOut := func(err error) bool {
-		if !errors.Is(context.Cause(reqCtx), errReadRequestTimeout) {
-			return false
-		}
-		var s2Err *S2Error
-		if errors.As(err, &s2Err) {
-			return s2Err.Origin == "network"
-		}
-		var classified classifiedError
-		return !errors.As(err, &classified)
+		var classified S2Error
+		return errors.Is(context.Cause(reqCtx), errReadRequestTimeout) && !errors.As(err, &classified)
 	}
 	timeoutErr := &TimeoutError{
 		Message: fmt.Sprintf("read session request timed out after %v", requestTimeout),
@@ -573,16 +587,14 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 		if timedOut(err) {
 			return timeoutErr
 		}
-		if isStreamResetError(err) {
-			logError(r.logger, "s2 read session stream reset", "stream", string(r.streamClient.name), "error", err)
-			return makeStreamResetError(err, "read session")
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
-
-		logError(r.logger, "s2 read session connect error", "stream", string(r.streamClient.name), "error", err)
-		return fmt.Errorf("failed to connect: %w", err)
+		logDebug(r.logger, "s2 read session connect error", "stream", string(r.streamClient.name), "error", err)
+		return transportError(err, "read session")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		logError(r.logger, "s2 read session http status", "stream", string(r.streamClient.name), "status", resp.StatusCode)
+		logDebug(r.logger, "s2 read session http status", "stream", string(r.streamClient.name), "status", resp.StatusCode)
 		err := parseHTTPError(resp)
 		if timedOut(err) {
 			return timeoutErr
@@ -667,32 +679,32 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 			// so any other end means the connection was lost.
 			// A response cut off mid-frame is a lost connection too (spec T9).
 			if fr.err == io.EOF || errors.Is(fr.err, io.ErrUnexpectedEOF) || isExpectedFrameReadError(fr.err) {
-				logError(r.logger, "s2 read session response ended early", "stream", string(r.streamClient.name), "error", fr.err)
+				logDebug(r.logger, "s2 read session response ended early", "stream", string(r.streamClient.name), "error", fr.err)
 				return makeConnectionLostError(fr.err, "read session")
 			}
 			if errors.Is(fr.err, internalframing.ErrMalformedFrame) {
-				logError(r.logger, "s2 read session malformed frame", "stream", string(r.streamClient.name), "error", fr.err)
+				logDebug(r.logger, "s2 read session malformed frame", "stream", string(r.streamClient.name), "error", fr.err)
 				return makeProtocolError(fr.err, "read session frame")
 			}
-			logError(r.logger, "s2 read session frame error", "stream", string(r.streamClient.name), "error", fr.err)
-			return fmt.Errorf("read frame error: %w", fr.err)
+			logDebug(r.logger, "s2 read session frame error", "stream", string(r.streamClient.name), "error", fr.err)
+			return makeConnectionLostError(fr.err, "read session")
 		}
 
 		body, err := fr.frame.DecompressedBody()
 		if err != nil {
-			logError(r.logger, "s2 read session frame decompress error", "stream", string(r.streamClient.name), "error", err)
+			logDebug(r.logger, "s2 read session frame decompress error", "stream", string(r.streamClient.name), "error", err)
 			return makeProtocolError(err, "read session frame decompression")
 		}
 
 		if fr.frame.Terminal {
 			if fr.frame.StatusCode == nil || *fr.frame.StatusCode < 300 || *fr.frame.StatusCode > 599 {
-				logError(r.logger, "s2 read session invalid terminal status", "stream", string(r.streamClient.name), "status", formatTerminalStatus(fr.frame.StatusCode))
+				logDebug(r.logger, "s2 read session invalid terminal status", "stream", string(r.streamClient.name), "status", formatTerminalStatus(fr.frame.StatusCode))
 				return makeProtocolError(
 					fmt.Errorf("terminal frame status out of range: %s", formatTerminalStatus(fr.frame.StatusCode)),
 					"read session terminal frame",
 				)
 			}
-			logError(r.logger, "s2 read session terminal error", "stream", string(r.streamClient.name), "status", *fr.frame.StatusCode)
+			logDebug(r.logger, "s2 read session terminal error", "stream", string(r.streamClient.name), "status", *fr.frame.StatusCode)
 			err := decodeAPIError(*fr.frame.StatusCode, body)
 			if shouldRetireConnection(err) {
 				capture.poison()
@@ -705,17 +717,17 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 
 		batch, err := parseReadBatch(body)
 		if err != nil {
-			logError(r.logger, "s2 read session batch parse error", "stream", string(r.streamClient.name), "error", err)
+			logDebug(r.logger, "s2 read session batch parse error", "stream", string(r.streamClient.name), "error", err)
 			return err
 		}
-		logInfo(r.logger, "s2 read session batch", "stream", string(r.streamClient.name), "records", len(batch.Records))
+		logDebug(r.logger, "s2 read session batch", "stream", string(r.streamClient.name), "records", len(batch.Records))
 
 		if err := r.checkBatch(batch); err != nil {
 			return err
 		}
 
 		if batch.Tail != nil {
-			logInfo(r.logger, "s2 read session batch tail", "stream", string(r.streamClient.name), "seq_num", batch.Tail.SeqNum)
+			logDebug(r.logger, "s2 read session batch tail", "stream", string(r.streamClient.name), "seq_num", batch.Tail.SeqNum)
 			r.stateMu.Lock()
 			if r.lastTailAt.IsZero() {
 				r.lastTailAt = time.Now()
@@ -899,7 +911,7 @@ func hasNoWaitRemaining(opts *ReadOptions) bool {
 // a resumed request with no wait remaining that receives 416 closes cleanly
 // unless the 416 carries a tail behind the requested seq_num.
 func (r *streamReader) handleStopCondition416(ctx context.Context, opts *ReadOptions, err error) (bool, error) {
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != http.StatusRequestedRangeNotSatisfiable {
 		return false, nil
 	}
@@ -910,9 +922,10 @@ func (r *streamReader) handleStopCondition416(ctx context.Context, opts *ReadOpt
 		return false, nil
 	}
 	var tailPtr *StreamPosition
-	var rangeErr *RangeNotSatisfiableError
+	var rangeErr *ReadUnwrittenError
 	if errors.As(err, &rangeErr) {
-		tailPtr = rangeErr.Tail
+		tail := rangeErr.Tail
+		tailPtr = &tail
 	}
 	if tailPtr != nil && opts != nil && opts.SeqNum != nil && tailPtr.SeqNum < *opts.SeqNum {
 		return false, nil

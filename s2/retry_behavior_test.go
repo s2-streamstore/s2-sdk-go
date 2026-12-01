@@ -23,10 +23,10 @@ func TestWithRetries_RetryableStatusRetries(t *testing.T) {
 	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
 
 	attempts := 0
-	result, err := withRetries(ctx, cfg, nil, func(ctx context.Context) (int, error) {
+	result, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
 		attempts++
 		if attempts < 3 {
-			return 0, &S2Error{Status: 503}
+			return 0, &ServerError{Status: 503}
 		}
 		return 42, nil
 	})
@@ -47,9 +47,9 @@ func TestWithRetries_NonRetryableStatusStops(t *testing.T) {
 
 	// A typed error must come back as is, so callers keep its type and
 	// payload (spec T1: the final error is the last attempt's own error).
-	want := newRangeNotSatisfiableError(416, "", &StreamPosition{SeqNum: 5})
+	want := newReadUnwrittenError(416, "", StreamPosition{SeqNum: 5})
 	attempts := 0
-	_, err := withRetries(ctx, cfg, nil, func(ctx context.Context) (int, error) {
+	_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
 		attempts++
 		return 0, want
 	})
@@ -66,9 +66,9 @@ func TestWithRetries_MaxAttemptsRespected(t *testing.T) {
 	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
 
 	attempts := 0
-	_, err := withRetries(ctx, cfg, nil, func(ctx context.Context) (int, error) {
+	_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
 		attempts++
-		return 0, &S2Error{Status: 503}
+		return 0, &ServerError{Status: 503}
 	})
 	if err == nil {
 		t.Fatalf("expected error")
@@ -83,10 +83,10 @@ func TestWithRetries_NetworkErrorRetries(t *testing.T) {
 	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
 
 	attempts := 0
-	_, err := withRetries(ctx, cfg, nil, func(ctx context.Context) (int, error) {
+	_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
 		attempts++
 		if attempts < 2 {
-			return 0, fakeNetErr{}
+			return 0, makeConnectionLostError(fakeNetErr{}, "test")
 		}
 		return 7, nil
 	})
@@ -130,7 +130,7 @@ func TestWithAppendRetries_PreservesUncertaintyAcrossAttempts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyAll}
 			attempts := 0
-			_, err := withAppendRetries(context.Background(), cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
+			_, err := withAppendRetries(context.Background(), opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 				resp := tc.responses[attempts]
 				attempts++
 				return nil, resp
@@ -139,15 +139,15 @@ func TestWithAppendRetries_PreservesUncertaintyAcrossAttempts(t *testing.T) {
 				t.Fatalf("expected %d attempts, got %d", tc.wantAttempts, attempts)
 			}
 			final := tc.responses[tc.wantAttempts-1]
-			var indefinite *AppendIndefiniteFailureError
+			var indefinite *IndefiniteAppendError
 			if got := errors.As(err, &indefinite); got != tc.wantWrapped {
 				t.Fatalf("wrapped = %v, want %v (err: %v)", got, tc.wantWrapped, err)
 			}
-			if got := HasNoSideEffects(err); got != tc.wantDefinite {
+			if got := hasNoSideEffects(err); got != tc.wantDefinite {
 				t.Fatalf("HasNoSideEffects = %v, want %v: %v", got, tc.wantDefinite, err)
 			}
-			if tc.wantWrapped && indefinite.FinalAttemptError != final {
-				t.Fatalf("FinalAttemptError = %v, want %v", indefinite.FinalAttemptError, final)
+			if tc.wantWrapped && indefinite.FinalAttemptError() != final {
+				t.Fatalf("FinalAttemptError = %v, want %v", indefinite.FinalAttemptError(), final)
 			}
 			if !tc.wantWrapped && err != final {
 				t.Fatalf("expected the final attempt error, got %v", err)
@@ -159,7 +159,7 @@ func TestWithAppendRetries_PreservesUncertaintyAcrossAttempts(t *testing.T) {
 func TestWithAppendRetries_SuccessAfterIndefiniteFailure(t *testing.T) {
 	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyAll}
 	attempts := 0
-	ack, err := withAppendRetries(context.Background(), cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
+	ack, err := withAppendRetries(context.Background(), opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
 		if attempts == 1 {
 			return nil, serverError(503, "unavailable")
@@ -171,8 +171,8 @@ func TestWithAppendRetries_SuccessAfterIndefiniteFailure(t *testing.T) {
 	}
 }
 
-func serverError(status int, code string) *S2Error {
-	return &S2Error{Message: code, Code: code, Status: status, Origin: "server"}
+func serverError(status int, code string) *ServerError {
+	return &ServerError{Message: code, Code: code, Status: status}
 }
 
 func TestWithAppendRetries_NoSideEffectsWithoutMatchSeqNum(t *testing.T) {
@@ -180,9 +180,9 @@ func TestWithAppendRetries_NoSideEffectsWithoutMatchSeqNum(t *testing.T) {
 	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
-	_, err := withAppendRetries(ctx, cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
+	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
-		return nil, &S2Error{Status: 503}
+		return nil, &ServerError{Status: 503}
 	})
 	if err == nil {
 		t.Fatalf("expected error")
@@ -192,14 +192,14 @@ func TestWithAppendRetries_NoSideEffectsWithoutMatchSeqNum(t *testing.T) {
 	}
 }
 
-func TestWithAppendRetries_NoSideEffectsWithMatchSeqNumDoesNotRetry(t *testing.T) {
+func TestWithAppendRetries_NoSideEffectsDoesNotRetryCodelessServerError(t *testing.T) {
 	ctx := context.Background()
 	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
-	_, err := withAppendRetries(ctx, cfg, nil, &AppendInput{MatchSeqNum: Uint64(0)}, func(ctx context.Context) (*AppendAck, error) {
+	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
-		return nil, &S2Error{Status: 503, Origin: "server"}
+		return nil, &ServerError{Status: 503}
 	})
 	if err == nil {
 		t.Fatalf("expected error")
@@ -214,10 +214,10 @@ func TestWithAppendRetries_NoSideEffectsRetriesNoSideEffectServerError(t *testin
 	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
-	_, err := withAppendRetries(ctx, cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
+	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
 		if attempts < 2 {
-			return nil, &S2Error{Status: 429, Code: "rate_limited", Origin: "server"}
+			return nil, &ServerError{Status: 429, Code: "rate_limited"}
 		}
 		return &AppendAck{}, nil
 	})
@@ -234,10 +234,10 @@ func TestWithAppendRetries_NoSideEffectsRetriesTransactionConflict(t *testing.T)
 	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
-	_, err := withAppendRetries(ctx, cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
+	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
 		if attempts < 2 {
-			return nil, &S2Error{Status: 409, Code: "transaction_conflict", Origin: "server"}
+			return nil, &ServerError{Status: 409, Code: "transaction_conflict"}
 		}
 		return &AppendAck{}, nil
 	})
@@ -254,9 +254,9 @@ func TestWithAppendRetries_NoSideEffectsDoesNotRetryUnavailable(t *testing.T) {
 	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
-	_, err := withAppendRetries(ctx, cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
+	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
-		return nil, &S2Error{Status: 503, Code: "unavailable", Origin: "server"}
+		return nil, &ServerError{Status: 503, Code: "unavailable"}
 	})
 	if err == nil {
 		t.Fatalf("expected error")
@@ -271,9 +271,9 @@ func TestWithAppendRetries_NoSideEffectsNetworkError(t *testing.T) {
 	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
-	_, err := withAppendRetries(ctx, cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
+	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
-		return nil, fakeNetErr{}
+		return nil, makeConnectionLostError(fakeNetErr{}, "test")
 	})
 	if err == nil {
 		t.Fatalf("expected error")
@@ -291,10 +291,10 @@ func TestWithAppendRetries_NoSideEffectsRetriesDialError(t *testing.T) {
 	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
-	_, err := withAppendRetries(context.Background(), cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
+	_, err := withAppendRetries(context.Background(), opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
 		if attempts == 1 {
-			return nil, dialRefusedError()
+			return nil, transportError(dialRefusedError(), "test")
 		}
 		return nil, serverError(429, "rate_limited")
 	})
@@ -302,14 +302,14 @@ func TestWithAppendRetries_NoSideEffectsRetriesDialError(t *testing.T) {
 		t.Fatalf("expected the refused dial to be retried, got %d attempts", attempts)
 	}
 	// The refused dial sent nothing, so the final error stays definite.
-	if !HasNoSideEffects(err) {
+	if !hasNoSideEffects(err) {
 		t.Fatalf("expected a definite final error, got %v", err)
 	}
 
-	_, err = withAppendRetries(context.Background(), cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
-		return nil, dialRefusedError()
+	_, err = withAppendRetries(context.Background(), opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
+		return nil, transportError(dialRefusedError(), "test")
 	})
-	if !HasNoSideEffects(err) {
+	if !hasNoSideEffects(err) {
 		t.Fatalf("expected a definite error when every dial was refused, got %v", err)
 	}
 }
@@ -323,13 +323,13 @@ func TestWithRetries_ContextCancellationStopsRetryLoop(t *testing.T) {
 
 	attempts := 0
 	start := time.Now()
-	_, err := withRetries(ctx, cfg, nil, func(ctx context.Context) (int, error) {
+	_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
 		attempts++
-		return 0, &S2Error{Status: 503, Message: "Service Unavailable"}
+		return 0, &ServerError{Status: 503, Message: "Service Unavailable"}
 	})
 	duration := time.Since(start)
 
-	if !errors.Is(err, context.Canceled) {
+	if !isAborted(err, context.Canceled) {
 		t.Fatalf("expected context cancellation error, got %v", err)
 	}
 	if duration > 350*time.Millisecond {
@@ -354,13 +354,13 @@ func TestWithAppendRetries_ContextCancellationStopsRetryLoop(t *testing.T) {
 
 	attempts := 0
 	start := time.Now()
-	_, err := withAppendRetries(ctx, cfg, nil, &AppendInput{MatchSeqNum: Uint64(0)}, func(ctx context.Context) (*AppendAck, error) {
+	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
-		return nil, &S2Error{Status: 503, Message: "Service Unavailable"}
+		return nil, &ServerError{Status: 503, Message: "Service Unavailable"}
 	})
 	duration := time.Since(start)
 
-	if !errors.Is(err, context.Canceled) {
+	if !isAborted(err, context.Canceled) {
 		t.Fatalf("expected context cancellation error, got %v", err)
 	}
 	if duration > 350*time.Millisecond {
@@ -376,25 +376,11 @@ func TestWithRetries_NonS2ErrorPropagates(t *testing.T) {
 	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
 
 	sentinel := errors.New("boom")
-	_, err := withRetries(ctx, cfg, nil, func(ctx context.Context) (int, error) {
+	_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
 		return 0, sentinel
 	})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("expected sentinel error, got %v", err)
-	}
-}
-
-func TestIsNetworkError_NetError(t *testing.T) {
-	if !isNetworkError(context.Background(), fakeNetErr{}) {
-		t.Fatalf("expected fakeNetErr to be treated as network error")
-	}
-	opErr := &net.OpError{Err: fakeNetErr{}}
-	if !isNetworkError(context.Background(), opErr) {
-		t.Fatalf("expected opErr to be treated as network error")
-	}
-	urlErr := &url.Error{Err: fakeNetErr{}}
-	if !isNetworkError(context.Background(), urlErr) {
-		t.Fatalf("expected urlErr to be treated as network error")
 	}
 }
 
@@ -542,5 +528,38 @@ func TestPartialRetryConfigKeepsDefaultMaxAttempts(t *testing.T) {
 
 	if _, err := client.Locations.List(context.Background()); err != nil {
 		t.Fatalf("expected success on attempt %d, got %v after %d attempts", defaultMaxAttempts, err, attempts)
+	}
+}
+
+// spec: r1 T8
+func TestRetryLoopsReturnAbortedWhenCanceledDuringAttempt(t *testing.T) {
+	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond}
+	loops := map[string]func(context.Context, func(context.Context) error) error{
+		"unary": func(ctx context.Context, attempt func(context.Context) error) error {
+			_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) { return 0, attempt(ctx) })
+			return err
+		},
+		"append": func(ctx context.Context, attempt func(context.Context) error) error {
+			_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) { return nil, attempt(ctx) })
+			return err
+		},
+	}
+	for name, loop := range loops {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			attempts := 0
+			err := loop(ctx, func(context.Context) error {
+				attempts++
+				cancel()
+				return &ServerError{Status: 503, Message: "unavailable"}
+			})
+			if !isAborted(err, context.Canceled) {
+				t.Fatalf("expected AbortedError wrapping context.Canceled, got %v", err)
+			}
+			if attempts != 1 {
+				t.Fatalf("expected 1 attempt, got %d", attempts)
+			}
+		})
 	}
 }

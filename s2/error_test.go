@@ -1,6 +1,7 @@
 package s2
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,9 +15,9 @@ import (
 func TestDecodeAPIError_WithMessageAndCode(t *testing.T) {
 	err := decodeAPIError(400, []byte(`{"code":"bad_request","message":"nope"}`))
 
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(err, &s2Err) {
-		t.Fatalf("expected S2Error, got %T", err)
+		t.Fatalf("expected ServerError, got %T", err)
 	}
 	if s2Err.Status != 400 {
 		t.Fatalf("expected status 400, got %d", s2Err.Status)
@@ -33,15 +34,12 @@ func TestDecodeAPIError_RangeNotSatisfiable_WithTail(t *testing.T) {
 	body := []byte(`{"tail":{"seq_num":42,"timestamp":1234}}`)
 	err := decodeAPIError(http.StatusRequestedRangeNotSatisfiable, body)
 
-	var rangeErr *RangeNotSatisfiableError
+	var rangeErr *ReadUnwrittenError
 	if !errors.As(err, &rangeErr) {
-		t.Fatalf("expected RangeNotSatisfiableError, got %T", err)
+		t.Fatalf("expected ReadUnwrittenError, got %T", err)
 	}
 	if rangeErr.Status != http.StatusRequestedRangeNotSatisfiable {
 		t.Fatalf("expected status 416, got %d", rangeErr.Status)
-	}
-	if rangeErr.Tail == nil {
-		t.Fatal("expected Tail to be set")
 	}
 	if rangeErr.Tail.SeqNum != 42 {
 		t.Fatalf("expected tail seq_num 42, got %d", rangeErr.Tail.SeqNum)
@@ -52,8 +50,8 @@ func TestDecodeAPIError_RangeNotSatisfiable_WithTail(t *testing.T) {
 }
 
 func TestWithPriorUncertainty(t *testing.T) {
-	definite := &S2Error{Code: "permission_denied", Status: 403, Origin: "server"}
-	indefinite := &S2Error{Code: "unavailable", Status: 503, Origin: "server"}
+	definite := &ServerError{Code: "permission_denied", Status: 403}
+	indefinite := &ServerError{Code: "unavailable", Status: 503}
 
 	if got := withPriorUncertainty(definite, false); got != definite {
 		t.Fatalf("no prior uncertainty should return error unchanged, got %v", got)
@@ -63,21 +61,57 @@ func TestWithPriorUncertainty(t *testing.T) {
 	}
 
 	wrapped := withPriorUncertainty(definite, true)
-	var indef *AppendIndefiniteFailureError
-	if !errors.As(wrapped, &indef) || indef.FinalAttemptError != definite {
+	var indef *IndefiniteAppendError
+	if !errors.As(wrapped, &indef) || indef.FinalAttemptError() != definite {
 		t.Fatalf("expected wrapper around final error, got %v", wrapped)
 	}
-	if HasNoSideEffects(wrapped) || !HasNoSideEffects(definite) || HasNoSideEffects(indefinite) {
+	if hasNoSideEffects(wrapped) || !hasNoSideEffects(definite) || hasNoSideEffects(indefinite) {
 		t.Fatal("HasNoSideEffects classification wrong")
 	}
 	// A caller that finds the definite final error would retry an append
 	// that may have taken effect (spec E5b).
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if errors.As(wrapped, &s2Err) {
 		t.Fatalf("errors.As found the final attempt error through the wrapper: %v", wrapped)
 	}
 	if got := withPriorUncertainty(wrapped, true); got != wrapped {
 		t.Fatal("wrapper must not be wrapped twice")
+	}
+	// A definite final error that may succeed on retry keeps that (spec E3).
+	rateLimited := &ServerError{Code: "rate_limited", Status: 429}
+	if !withPriorUncertainty(rateLimited, true).(S2Error).IsRetryable() {
+		t.Fatal("wrapper's IsRetryable differs from its final attempt error's")
+	}
+	if got := wrapped.(S2Error).RootCause(); got != definite {
+		t.Fatalf("RootCause: got %v, want the final attempt error", got)
+	}
+	closed := newSessionClosedError(definite)
+	if got := withPriorUncertainty(closed, true); got != closed {
+		t.Fatalf("SessionClosedError must not be wrapped, got %v", got)
+	}
+}
+
+// spec: r1 E5a, E5b, E5c, E6
+func TestSessionClosedError(t *testing.T) {
+	failure := &ServerError{Code: "unavailable", Status: 503}
+	failed := newSessionClosedError(fmt.Errorf("wrapped: %w", failure))
+	if failed.Failure() != failure || failed.RootCause() != failure {
+		t.Fatalf("Failure and RootCause: got %v and %v, want %v", failed.Failure(), failed.RootCause(), failure)
+	}
+	// The wrapper is definite and not retryable, whatever its failure is.
+	if !failed.HasNoSideEffects() || failed.IsRetryable() {
+		t.Fatal("SessionClosedError must be definite and not retryable")
+	}
+	var s2Err *ServerError
+	if errors.As(failed, &s2Err) {
+		t.Fatalf("errors.As found the failure through the wrapper: %v", failed)
+	}
+	if newSessionClosedError(failed) != failed {
+		t.Fatal("a SessionClosedError must not wrap another")
+	}
+	clean := newSessionClosedError(nil)
+	if clean.Failure() != nil || clean.RootCause() != clean {
+		t.Fatalf("clean close: got failure %v and root cause %v", clean.Failure(), clean.RootCause())
 	}
 }
 
@@ -97,13 +131,13 @@ func TestDecodeAPIError_RangeNotSatisfiableWithoutTailIsPlain(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			err := decodeAPIError(http.StatusRequestedRangeNotSatisfiable, []byte(tt.body))
 
-			var rangeErr *RangeNotSatisfiableError
+			var rangeErr *ReadUnwrittenError
 			if errors.As(err, &rangeErr) {
-				t.Fatalf("expected plain S2Error, got RangeNotSatisfiableError with tail %v", rangeErr.Tail)
+				t.Fatalf("expected plain ServerError, got ReadUnwrittenError with tail %v", rangeErr.Tail)
 			}
-			var s2Err *S2Error
+			var s2Err *ServerError
 			if !errors.As(err, &s2Err) {
-				t.Fatalf("expected S2Error, got %T", err)
+				t.Fatalf("expected ServerError, got %T", err)
 			}
 			if s2Err.Status != http.StatusRequestedRangeNotSatisfiable || s2Err.Code != tt.wantCode || s2Err.Message != tt.wantMessage {
 				t.Fatalf("expected status 416, code %q, message %q; got %d, %q, %q",
@@ -113,25 +147,37 @@ func TestDecodeAPIError_RangeNotSatisfiableWithoutTailIsPlain(t *testing.T) {
 	}
 }
 
-// spec: r1 E3
+// spec: r1 E1, E3, E4, E4d
 func TestSDKErrorClassification(t *testing.T) {
 	tests := []struct {
 		name          string
-		err           error
+		err           S2Error
+		retryable     bool
 		noSideEffects bool
 	}{
 		{name: "validation", err: newValidationError("bad input"), noSideEffects: true},
+		{name: "connect", err: &ConnectError{Message: "refused"}, retryable: true, noSideEffects: true},
+		{name: "connection lost", err: makeConnectionLostError(errors.New("reset"), "test"), retryable: true},
+		{name: "timeout", err: &TimeoutError{Message: "slow"}, retryable: true},
 		{name: "protocol", err: makeProtocolError(errors.New("bad ack"), "test")},
+		{name: "session closed", err: newSessionClosedError(nil), noSideEffects: true},
+		{name: "aborted", err: newAbortedError(context.Canceled)},
+		{name: "indefinite append", err: withPriorUncertainty(&ServerError{Code: "rate_limited", Status: 429}, true).(S2Error), retryable: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var s2Err *S2Error
-			if errors.As(tc.err, &s2Err) {
-				t.Fatalf("SDK error matched as S2Error, which carries a status: %v", tc.err)
+			if tc.err.IsRetryable() != tc.retryable || tc.err.HasNoSideEffects() != tc.noSideEffects {
+				t.Fatalf("IsRetryable %v, HasNoSideEffects %v; want %v, %v", tc.err.IsRetryable(), tc.err.HasNoSideEffects(), tc.retryable, tc.noSideEffects)
 			}
-			wrapped := fmt.Errorf("wrapped: %w", tc.err)
-			if got := HasNoSideEffects(wrapped); got != tc.noSideEffects {
-				t.Errorf("HasNoSideEffects: got %v, want %v", got, tc.noSideEffects)
+			// Only a ServerError carries a status or code.
+			var serverErr *ServerError
+			if errors.As(tc.err, &serverErr) {
+				t.Fatalf("SDK error matched as a ServerError: %v", tc.err)
+			}
+			// Callers catch every SDK error with one type.
+			var s2Err S2Error
+			if !errors.As(fmt.Errorf("wrapped: %w", tc.err), &s2Err) || s2Err != tc.err {
+				t.Fatalf("errors.As with S2Error did not find %v", tc.err)
 			}
 		})
 	}
@@ -140,52 +186,47 @@ func TestSDKErrorClassification(t *testing.T) {
 func TestS2Error_HasNoSideEffects(t *testing.T) {
 	tests := []struct {
 		name string
-		err  *S2Error
+		err  *ServerError
 		want bool
 	}{
 		{
 			name: "server rate_limited",
-			err:  &S2Error{Status: 429, Code: "rate_limited", Origin: "server"},
+			err:  &ServerError{Status: 429, Code: "rate_limited"},
 			want: true,
 		},
 		{
 			name: "server hot_server",
-			err:  &S2Error{Status: 502, Code: "hot_server", Origin: "server"},
+			err:  &ServerError{Status: 502, Code: "hot_server"},
 			want: true,
 		},
 		{
 			name: "server transaction_conflict",
-			err:  &S2Error{Status: 409, Code: "transaction_conflict", Origin: "server"},
+			err:  &ServerError{Status: 409, Code: "transaction_conflict"},
 			want: true,
 		},
 		{
 			name: "server server_draining",
-			err:  &S2Error{Status: 503, Code: "server_draining", Origin: "server"},
+			err:  &ServerError{Status: 503, Code: "server_draining"},
 			want: true,
 		},
 		{
 			name: "server unavailable",
-			err:  &S2Error{Status: 503, Code: "unavailable", Origin: "server"},
+			err:  &ServerError{Status: 503, Code: "unavailable"},
 			want: false,
 		},
 		{
 			name: "server rate_limited status mismatch",
-			err:  &S2Error{Status: 500, Code: "rate_limited", Origin: "server"},
+			err:  &ServerError{Status: 500, Code: "rate_limited"},
 			want: false,
 		},
 		{
 			name: "unknown server code",
-			err:  &S2Error{Status: 429, Code: "unknown", Origin: "server"},
-			want: false,
-		},
-		{
-			name: "non-server origin",
-			err:  &S2Error{Status: 429, Code: "rate_limited", Origin: "network"},
+			err:  &ServerError{Status: 429, Code: "unknown"},
 			want: false,
 		},
 		{
 			name: "generic retryable server error",
-			err:  &S2Error{Status: 503, Origin: "server"},
+			err:  &ServerError{Status: 503},
 			want: false,
 		},
 		{
@@ -207,52 +248,47 @@ func TestS2Error_HasNoSideEffects(t *testing.T) {
 func TestS2Error_IsRetryable(t *testing.T) {
 	tests := []struct {
 		name string
-		err  *S2Error
+		err  *ServerError
 		want bool
 	}{
 		{
 			name: "server transaction_conflict",
-			err:  &S2Error{Status: 409, Code: "transaction_conflict", Origin: "server"},
+			err:  &ServerError{Status: 409, Code: "transaction_conflict"},
 			want: true,
 		},
 		{
 			name: "server resource_already_exists",
-			err:  &S2Error{Status: 409, Code: "resource_already_exists", Origin: "server"},
+			err:  &ServerError{Status: 409, Code: "resource_already_exists"},
 			want: false,
 		},
 		{
 			name: "server unknown code non-retryable status",
-			err:  &S2Error{Status: 409, Code: "unknown", Origin: "server"},
+			err:  &ServerError{Status: 409, Code: "unknown"},
 			want: false,
 		},
 		{
 			name: "server unknown code retryable status",
-			err:  &S2Error{Status: 503, Code: "unknown", Origin: "server"},
+			err:  &ServerError{Status: 503, Code: "unknown"},
 			want: true,
 		},
 		{
 			name: "server empty code retryable status",
-			err:  &S2Error{Status: 500, Origin: "server"},
+			err:  &ServerError{Status: 500},
 			want: true,
 		},
 		{
 			name: "server invalid status mismatch falls back to status retryability",
-			err:  &S2Error{Status: 500, Code: "invalid", Origin: "server"},
+			err:  &ServerError{Status: 500, Code: "invalid"},
 			want: true,
 		},
 		{
 			name: "server other",
-			err:  &S2Error{Status: 500, Code: "other", Origin: "server"},
-			want: true,
-		},
-		{
-			name: "network stream reset",
-			err:  &S2Error{Status: 502, Code: "STREAM_RESET", Origin: "network"},
+			err:  &ServerError{Status: 500, Code: "other"},
 			want: true,
 		},
 		{
 			name: "status zero",
-			err:  &S2Error{Status: 0, Origin: "server"},
+			err:  &ServerError{Status: 0},
 			want: false,
 		},
 		{
@@ -314,6 +350,7 @@ func TestErrorCodesMatchSpec(t *testing.T) {
 	}
 }
 
+// spec: r1 E2a, E2b, E4e
 func TestErrorVectors(t *testing.T) {
 	vectorPath := filepath.Join("..", "s2-specs", "sdk", "vectors", "errors.json")
 	raw, err := os.ReadFile(vectorPath)
@@ -359,9 +396,9 @@ func TestErrorVectors(t *testing.T) {
 				want = *want.IfRepresentable
 			}
 			gotErr := decodeAPIError(tc.Status, []byte(tc.Body))
-			var s2Err *S2Error
+			var s2Err *ServerError
 			if !errors.As(gotErr, &s2Err) {
-				t.Fatalf("expected *S2Error, got %T", gotErr)
+				t.Fatalf("expected *ServerError, got %T", gotErr)
 			}
 			if s2Err.Status != want.Status {
 				t.Errorf("status=%d, want %d", s2Err.Status, want.Status)
@@ -369,8 +406,8 @@ func TestErrorVectors(t *testing.T) {
 			if s2Err.IsRetryable() != want.IsRetryable {
 				t.Errorf("IsRetryable()=%v, want %v", s2Err.IsRetryable(), want.IsRetryable)
 			}
-			if HasNoSideEffects(gotErr) != want.HasNoSideEffects {
-				t.Errorf("HasNoSideEffects()=%v, want %v", HasNoSideEffects(gotErr), want.HasNoSideEffects)
+			if hasNoSideEffects(gotErr) != want.HasNoSideEffects {
+				t.Errorf("hasNoSideEffects()=%v, want %v", hasNoSideEffects(gotErr), want.HasNoSideEffects)
 			}
 			if s2Err.Code != want.Code {
 				t.Errorf("code=%q, want %q", s2Err.Code, want.Code)
@@ -385,21 +422,21 @@ func TestErrorVectors(t *testing.T) {
 					t.Fatalf("expected *SeqNumMismatchError, got %T", gotErr)
 				}
 				wantSeq, _ := strconv.ParseUint(want.AssignableSeqNum, 10, 64)
-				if seqErr.ExpectedSeqNum != wantSeq {
-					t.Errorf("ExpectedSeqNum=%d, want %d", seqErr.ExpectedSeqNum, wantSeq)
+				if seqErr.AssignableSeqNum != wantSeq {
+					t.Errorf("AssignableSeqNum=%d, want %d", seqErr.AssignableSeqNum, wantSeq)
 				}
 			case "FencingTokenMismatchError":
 				var fenceErr *FencingTokenMismatchError
 				if !errors.As(gotErr, &fenceErr) {
 					t.Fatalf("expected *FencingTokenMismatchError, got %T", gotErr)
 				}
-				if fenceErr.ExpectedFencingToken != want.CurrentFencingToken {
-					t.Errorf("ExpectedFencingToken=%q, want %q", fenceErr.ExpectedFencingToken, want.CurrentFencingToken)
+				if fenceErr.CurrentFencingToken != want.CurrentFencingToken {
+					t.Errorf("CurrentFencingToken=%q, want %q", fenceErr.CurrentFencingToken, want.CurrentFencingToken)
 				}
 			case "ReadUnwrittenError":
-				var rangeErr *RangeNotSatisfiableError
-				if !errors.As(gotErr, &rangeErr) || rangeErr.Tail == nil {
-					t.Fatalf("expected *RangeNotSatisfiableError with Tail, got %T", gotErr)
+				var rangeErr *ReadUnwrittenError
+				if !errors.As(gotErr, &rangeErr) {
+					t.Fatalf("expected *ReadUnwrittenError, got %T", gotErr)
 				}
 				wantSeq, _ := strconv.ParseUint(want.Tail.SeqNum, 10, 64)
 				wantTS, _ := strconv.ParseUint(want.Tail.Timestamp, 10, 64)
@@ -416,9 +453,9 @@ func TestDecodeAPIError_InvalidUTF8BodyIsPlain(t *testing.T) {
 
 	var fenceErr *FencingTokenMismatchError
 	if errors.As(err, &fenceErr) {
-		t.Fatalf("expected a plain error, got FencingTokenMismatchError with token %q", fenceErr.ExpectedFencingToken)
+		t.Fatalf("expected a plain error, got FencingTokenMismatchError with token %q", fenceErr.CurrentFencingToken)
 	}
-	var s2Err *S2Error
+	var s2Err *ServerError
 	if !errors.As(err, &s2Err) || s2Err.Status != 412 || s2Err.Message != "412" {
 		t.Fatalf("expected a plain 412 with message \"412\", got %v", err)
 	}
