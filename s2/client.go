@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -436,7 +435,7 @@ func defaultUserAgent() string {
 	if ver == "" {
 		ver = "dev"
 	}
-	return fmt.Sprintf("s2-sdk-go/%s (%s)", ver, runtime.Version())
+	return "s2-sdk-go/" + ver
 }
 
 var moduleVersion = func() string {

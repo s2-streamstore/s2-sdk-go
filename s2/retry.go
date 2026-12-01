@@ -240,8 +240,8 @@ func waitForRetryBackoff(ctx context.Context, delay time.Duration) error {
 }
 
 // retryDelay is the backoff before the next attempt, raised to the server's
-// retry-after-ms hint when err carries one; the hint is not capped by
-// MaxBaseDelay (spec T3).
+// retry-after-ms delay when err carries one; that delay is capped at 60 s, not
+// by MaxBaseDelay (spec T3).
 func retryDelay(config *RetryConfig, attempt int, err error) time.Duration {
 	delay := calculateRetryBackoff(config, attempt)
 	var s2Err *ServerError

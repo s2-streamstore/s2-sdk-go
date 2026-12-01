@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -365,5 +366,21 @@ func TestCallerInputsAreReadOnce(t *testing.T) {
 	}
 	if len(bodies) != 2 || bodies[0] != bodies[1] {
 		t.Fatalf("expected the retry to resend the original body, got %q", bodies)
+	}
+}
+
+// spec: r1 C7
+func TestRequestsSendSDKUserAgent(t *testing.T) {
+	var got string
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		got = req.Header.Get("User-Agent")
+		return jsonResponse(http.StatusOK, "", `[]`), nil
+	})
+	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints, HTTPClient: &http.Client{Transport: rt}})
+	if _, err := client.Locations.List(context.Background()); err != nil {
+		t.Fatalf("list locations: %v", err)
+	}
+	if !regexp.MustCompile(`^s2-sdk-go/[^\s/()]+$`).MatchString(got) {
+		t.Fatalf("User-Agent %q, want s2-sdk-go/<version>", got)
 	}
 }

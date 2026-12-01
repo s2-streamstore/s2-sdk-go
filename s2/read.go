@@ -403,7 +403,7 @@ func (r *streamReader) run() {
 		r.caughtUp.setBehind()
 
 		// consecutiveFailures is 1-based after the increment above (attempt 1 -> 2^0).
-		delay := calculateRetryBackoff(cfg, consecutiveFailures)
+		delay := retryDelay(cfg, consecutiveFailures, err)
 		opts = r.buildAttemptOptions(delay)
 
 		logDebug(r.logger, "s2 read session retrying",

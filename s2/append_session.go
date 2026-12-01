@@ -478,7 +478,7 @@ func (r *AppendSession) handleSessionStartError(err error) {
 	r.currentAttempt++
 	r.stateMu.Unlock()
 
-	r.scheduleRetry()
+	r.scheduleRetry(err)
 }
 
 func (r *AppendSession) getSession() error {
@@ -1028,7 +1028,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	}
 	r.resetInflightAttemptStarts()
 
-	r.scheduleRetry()
+	r.scheduleRetry(err)
 }
 
 // markInflightUncertainty remembers, per entry, that an attempt which may have
@@ -1134,12 +1134,12 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	return sessionsToClose
 }
 
-func (r *AppendSession) scheduleRetry() {
+func (r *AppendSession) scheduleRetry(err error) {
 	r.stateMu.RLock()
 	attempt := r.currentAttempt
 	r.stateMu.RUnlock()
 
-	delay := calculateRetryBackoff(r.options.RetryConfig, attempt)
+	delay := retryDelay(r.options.RetryConfig, attempt, err)
 
 	logDebug(r.streamClient.logger, "append session scheduling retry",
 		"stream", string(r.streamClient.name),
