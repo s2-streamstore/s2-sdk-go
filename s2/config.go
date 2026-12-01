@@ -136,7 +136,7 @@ func parseEndpoint(raw string, allowPlaceholder bool) (endpoint, error) {
 		if err != nil || port[0] < '0' || port[0] > '9' || n < 1 || n > 65535 {
 			return endpoint{}, fmt.Errorf("port must be between 1 and 65535, got %q", port)
 		}
-		ep.port = port
+		ep.port = strconv.Itoa(n)
 	}
 	return ep, nil
 }
@@ -171,7 +171,7 @@ func validateHost(host string, placeholder bool) error {
 		if label == "" || len(label) > 63 {
 			return fmt.Errorf("invalid DNS name %q", host)
 		}
-		if strings.Trim(label, dnsLabelChars) != "" {
+		if strings.Trim(label, dnsLabelChars) != "" || label[0] == '-' || label[len(label)-1] == '-' {
 			return fmt.Errorf("invalid DNS name %q", host)
 		}
 	}

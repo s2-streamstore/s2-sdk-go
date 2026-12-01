@@ -157,6 +157,17 @@ func TestSharedBasinEndpoint_UsesBasinHeader(t *testing.T) {
 	if rt.url != "http://shared.test/v1/streams" {
 		t.Fatalf("expected request URL %q, got %q", "http://shared.test/v1/streams", rt.url)
 	}
+
+	client = newTestClient(t, &ClientOptions{
+		Endpoints:  &Endpoints{Account: "http://account.test", Basin: "http://{basin}.basin.test:8080"},
+		HTTPClient: httpClient,
+	})
+	if _, err := client.Basin("my-basin").Streams.List(ctx, nil); err != nil {
+		t.Fatalf("list streams failed: %v", err)
+	}
+	if rt.header != "" || rt.url != "http://my-basin.basin.test:8080/v1/streams" {
+		t.Fatalf("placeholder endpoint: expected no basin header and the basin in the host, got header %q, URL %q", rt.header, rt.url)
+	}
 }
 
 // spec: r1 C2
@@ -335,11 +346,16 @@ func TestCallerInputsAreReadOnce(t *testing.T) {
 		return jsonResponse(http.StatusCreated, "", `{"name":"s","created_at":"2026-01-01T00:00:00Z"}`), nil
 	})
 	hc := &http.Client{Transport: rt, Timeout: time.Second}
+	delay := time.Millisecond
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  hc,
-		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: &delay, MaxBaseDelay: &delay},
 	})
+	delay = time.Hour
+	if minDelay, maxDelay := client.retryConfig.delays(); minDelay != time.Millisecond || maxDelay != time.Millisecond {
+		t.Fatalf("changing the caller's delay after New changed the client's to %v, %v", minDelay, maxDelay)
+	}
 	if _, wrapped := hc.Transport.(userAgentRoundTripper); wrapped {
 		t.Fatal("New modified the caller's http.Client")
 	}

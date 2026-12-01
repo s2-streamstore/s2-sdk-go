@@ -14,7 +14,7 @@ import (
 // Retry configuration.
 type RetryConfig struct {
 	// Total number of attempts, including the initial try. A value of 1 means
-	// no retries. Must not be negative; 0 means the default, 3.
+	// no retries. Must not be negative; 0 leaves it unset (3 on a client).
 	MaxAttempts int
 	// Minimum base delay for exponential backoff. Defaults to 100ms.
 	MinBaseDelay *time.Duration
@@ -33,8 +33,9 @@ const (
 	defaultMaxBaseDelay = 1 * time.Second
 )
 
-// Default retry configuration.
-// It retries up to 3 times with exponential backoff between 100ms and 1s.
+// Default retry configuration: 3 attempts, with exponential backoff between
+// 100ms and 1s. Treat it as read-only; changing it changes the default for
+// every client created afterwards.
 var DefaultRetryConfig = &RetryConfig{
 	MaxAttempts:       defaultMaxAttempts,
 	MinBaseDelay:      Ptr(defaultMinBaseDelay),

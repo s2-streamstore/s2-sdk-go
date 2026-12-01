@@ -62,7 +62,9 @@ if errors.As(err, &closed) {
 - An endpoint without a scheme uses https, including `localhost`. Write `http://localhost:8080` for a local s2-lite.
 - `EndpointsFromEnv` replaces `LoadConfigFromEnv`. `Config` and `DefaultBaseURL` are removed.
 - `RetryConfig.MinBaseDelay` and `MaxBaseDelay` are `*time.Duration`, so 0 is a valid delay. Leave them nil for the defaults.
-- Invalid settings fail construction: negative timeouts or `MaxAttempts`, `MinBaseDelay` above `MaxBaseDelay` (including the 1s default), and unknown `Compression` or `AppendRetryPolicy` values. Append session retry settings are checked the same way when the session opens.
+- A basin endpoint that starts with `{basin}.` no longer sends the `s2-basin` header. Any other basin endpoint does.
+- Endpoint values are no longer trimmed, so surrounding whitespace fails. These rules also apply to `S2_ACCOUNT_ENDPOINT` and `S2_BASIN_ENDPOINT`, including in s2-bentobox.
+- Invalid settings fail construction: negative timeouts or `MaxAttempts`, unknown `Compression` or `AppendRetryPolicy` values, and a min delay above the max. A delay you leave unset counts at its default, so `MaxBaseDelay` below 100ms fails unless you also set `MinBaseDelay`, and `MinBaseDelay` above 1s fails unless you also set `MaxBaseDelay`. Append session retry settings are checked the same way, against the client's, when the session opens.
 
 #### Before
 ```go

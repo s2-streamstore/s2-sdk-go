@@ -393,8 +393,7 @@ func (c *Client) Basin(name string) *BasinClient {
 
 	// The name becomes part of the request host, so an invalid one could send
 	// requests and the access token to another host. Calls through this
-	// handle fail with the ValidationError instead (spec C9). It is checked
-	// before the endpoint mapping sees the name, which may panic on it.
+	// handle fail with the ValidationError instead (spec C9).
 	if err := validateBasinName(BasinName(name)); err != nil {
 		basin.invalidNameErr = err
 		basin.baseURL = "https://invalid-basin-name.invalid/v1"
