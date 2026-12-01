@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -39,73 +40,6 @@ func (r *basinHeaderRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 		Header:     make(http.Header),
 		Request:    req,
 	}, nil
-}
-
-func TestClient_DefaultHTTPTransport(t *testing.T) {
-	const requestTimeout = 17 * time.Second
-	client := newTestClient(t, &ClientOptions{
-		RequestTimeout:    requestTimeout,
-		ConnectionTimeout: 11 * time.Second,
-	})
-	defaultTransport := http.DefaultTransport.(*http.Transport)
-	if client.httpClient.Timeout != requestTimeout {
-		t.Fatalf("expected request timeout %s, got %s", requestTimeout, client.httpClient.Timeout)
-	}
-
-	userAgentTransport, ok := client.httpClient.Transport.(userAgentRoundTripper)
-	if !ok {
-		t.Fatalf("expected user-agent transport, got %T", client.httpClient.Transport)
-	}
-
-	transport, ok := userAgentTransport.base.(*http.Transport)
-	if !ok {
-		t.Fatalf("expected HTTP transport, got %T", userAgentTransport.base)
-	}
-	if transport == http.DefaultTransport {
-		t.Fatal("expected the default transport to be cloned")
-	}
-	if !transport.ForceAttemptHTTP2 {
-		t.Fatal("expected HTTP/2 attempts to be enabled")
-	}
-	if transport.MaxIdleConnsPerHost != defaultMaxIdleConnsPerHost {
-		t.Fatalf("expected %d idle connections per host, got %d", defaultMaxIdleConnsPerHost, transport.MaxIdleConnsPerHost)
-	}
-	if transport.MaxIdleConns != defaultTransport.MaxIdleConns {
-		t.Fatalf("expected default global idle connection limit %d, got %d", defaultTransport.MaxIdleConns, transport.MaxIdleConns)
-	}
-	if transport.IdleConnTimeout != defaultTransport.IdleConnTimeout {
-		t.Fatalf("expected default idle connection timeout %s, got %s", defaultTransport.IdleConnTimeout, transport.IdleConnTimeout)
-	}
-	if transport.DialContext == nil {
-		t.Fatal("expected a configured dialer")
-	}
-}
-
-func TestUnaryHTTPTransport_FallsBackForCustomDefault(t *testing.T) {
-	var nilTransport *http.Transport
-	testCases := []struct {
-		name string
-		base http.RoundTripper
-	}{
-		{name: "custom round tripper", base: &stubRoundTripper{}},
-		{name: "typed nil transport", base: nilTransport},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			transport := newUnaryHTTPTransport(tc.base, 11*time.Second)
-
-			if transport.DialContext == nil {
-				t.Fatal("expected a configured dialer")
-			}
-			if !transport.ForceAttemptHTTP2 {
-				t.Fatal("expected HTTP/2 attempts to be enabled")
-			}
-			if transport.MaxIdleConnsPerHost != defaultMaxIdleConnsPerHost {
-				t.Fatalf("expected %d idle connections per host, got %d", defaultMaxIdleConnsPerHost, transport.MaxIdleConnsPerHost)
-			}
-		})
-	}
 }
 
 func TestClient_CustomHTTPClientPreserved(t *testing.T) {
@@ -382,5 +316,36 @@ func TestRequestsSendSDKUserAgent(t *testing.T) {
 	}
 	if want := "s2-sdk-go/dev (" + runtime.Version() + ")"; got != want {
 		t.Fatalf("User-Agent %q, want %q", got, want)
+	}
+}
+
+// A client without its own HTTPClient sends unary calls through the shared
+// pool, which still applies RequestTimeout.
+//
+// spec: r1 T7b
+func TestDefaultClientTimesOutUnaryCalls(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
+	}))
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	srv.Config.Protocols = protocols
+	srv.Start()
+	defer srv.Close()
+
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:      &Endpoints{Account: srv.URL, Basin: srv.URL},
+		RequestTimeout: 100 * time.Millisecond,
+		RetryConfig:    &RetryConfig{MaxAttempts: 1},
+	})
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := client.Locations.List(ctx)
+	var timeoutErr *TimeoutError
+	if !errors.As(err, &timeoutErr) {
+		t.Fatalf("expected TimeoutError, got %T: %v", err, err)
 	}
 }

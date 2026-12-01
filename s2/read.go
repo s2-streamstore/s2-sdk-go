@@ -102,7 +102,7 @@ func validateReadOptions(opts *ReadOptions) error {
 }
 
 func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch, error) {
-	op := streamOp("read", BasinName(s.basinClient.name), s.name, true)
+	op := streamOp("read", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -190,9 +190,12 @@ type streamReader struct {
 	streamClient *StreamClient
 	// op names the session in its errors (spec E7).
 	op opScope
-	// parentCtx is the context the session was opened with; canceling it
-	// aborts the session (spec R9d).
+	// parentCtx is the context the session was opened with, bound to the
+	// client; canceling it or closing the client aborts the session (spec R9d,
+	// C12).
 	parentCtx context.Context
+	// releaseClient stops watching the client once run returns.
+	releaseClient func()
 
 	recordsCh chan readDelivery
 	errorCh   chan error
@@ -241,19 +244,25 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 		retryCfg = &cfgCopy
 	}
 
+	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
+	ctx, releaseClient, err := op.life.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
 	sessionCtx, sessionCancel := context.WithCancelCause(ctx)
 
 	session := &streamReader{
-		streamClient: s,
-		op:           streamOp("read_session", BasinName(s.basinClient.name), s.name, true),
-		parentCtx:    ctx,
-		recordsCh:    make(chan readDelivery, readSessionBatchesBuffer),
-		errorCh:      make(chan error, 1),
-		ctx:          sessionCtx,
-		cancel:       func() { sessionCancel(errReaderClosed) },
-		baseOpts:     cloneReadSessionOptions(opts),
-		retryConfig:  retryCfg,
-		logger:       s.basinClient.logger,
+		streamClient:  s,
+		op:            op,
+		parentCtx:     ctx,
+		releaseClient: releaseClient,
+		recordsCh:     make(chan readDelivery, readSessionBatchesBuffer),
+		errorCh:       make(chan error, 1),
+		ctx:           sessionCtx,
+		cancel:        func() { sessionCancel(errReaderClosed) },
+		baseOpts:      cloneReadSessionOptions(opts),
+		retryConfig:   retryCfg,
+		logger:        s.basinClient.logger,
 	}
 
 	go session.run()
@@ -265,13 +274,18 @@ func (r *streamReader) run() {
 	var terminalErr error
 	canceled := false
 	defer func() {
+		if r.releaseClient != nil {
+			r.releaseClient()
+		}
+	}()
+	defer func() {
 		// A session whose count or bytes limit was reached closed on its
 		// final record, so a later abort has no effect (spec R10c).
 		// Once closed, a later abort has no effect (spec R9).
 		closed := errors.Is(context.Cause(r.ctx), errReaderClosed)
 		if canceled && terminalErr == nil && !closed && !r.limitsReached() {
-			if err := r.parentCtx.Err(); err != nil {
-				terminalErr = r.op.fail(newAbortedError(err), 0)
+			if r.parentCtx.Err() != nil {
+				terminalErr = r.op.fail(newAbortedError(abortCause(r.parentCtx)), 0)
 			}
 		}
 		r.stoppedCleanly.Store(terminalErr == nil && !canceled)

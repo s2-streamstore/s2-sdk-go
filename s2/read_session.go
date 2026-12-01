@@ -128,7 +128,7 @@ type ReadSession struct {
 // Opens a streaming read session.
 // Call Close when done consuming records.
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
-	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true)
+	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if err := s.basinClient.invalidNameErr; err != nil {
 		return nil, op.fail(err, 0)
 	}

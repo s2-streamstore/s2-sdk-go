@@ -86,6 +86,9 @@ set [ClientOptions.Endpoints]:
 		},
 	})
 
+Call [Client.Close] when you're done with a client. It aborts the client's
+open sessions and calls, and closes its connections.
+
 # Reading Records
 
 Read session

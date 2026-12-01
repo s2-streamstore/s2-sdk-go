@@ -10,7 +10,7 @@ type LocationsClient struct {
 
 // List locations available to the account.
 func (l *LocationsClient) List(ctx context.Context) ([]LocationInfo, error) {
-	op := accountOp("list_locations", true)
+	op := accountOp("list_locations", true).on(l.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -34,7 +34,7 @@ func (l *LocationsClient) List(ctx context.Context) ([]LocationInfo, error) {
 
 // GetDefault returns the account's default location.
 func (l *LocationsClient) GetDefault(ctx context.Context) (*LocationInfo, error) {
-	op := accountOp("get_default_location", true)
+	op := accountOp("get_default_location", true).on(l.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -58,7 +58,7 @@ func (l *LocationsClient) GetDefault(ctx context.Context) (*LocationInfo, error)
 
 // SetDefault sets the account's default location.
 func (l *LocationsClient) SetDefault(ctx context.Context, location LocationName) (*LocationInfo, error) {
-	op := accountOp("set_default_location", false)
+	op := accountOp("set_default_location", false).on(l.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}

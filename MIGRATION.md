@@ -86,6 +86,14 @@ if err != nil {
 }
 ```
 
+### Closing a client and connections
+
+- Call `Client.Close` when you're done with a client. It stops the client's sessions and any calls still running, and closes its connections. Calls made after `Close` fail with `*ClientClosedError`.
+- If you don't set `ClientOptions.HTTPClient`, unary calls now use the same connections as sessions:
+  - Changes you make to `http.DefaultTransport` no longer apply to the SDK. Set `ClientOptions.HTTPClient` instead.
+  - Requests use HTTP/2. If you connect to a plain `http://` endpoint that only supports HTTP/1.1, requests to it will fail. s2-lite supports HTTP/2.
+  - `HTTPS_PROXY` and `HTTP_PROXY` are ignored. To use a proxy, set `ClientOptions.HTTPClient` with a transport that has `Proxy` set. Sessions will use it too.
+
 ## Client Initialization
 
 ### Before

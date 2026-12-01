@@ -28,7 +28,7 @@ func (n *NetworkPoliciesClient) http() *httpClient {
 
 // List network policies.
 func (n *NetworkPoliciesClient) List(ctx context.Context, args *ListNetworkPoliciesArgs) (*ListNetworkPoliciesResponse, error) {
-	op := accountOp("list_network_policies", true)
+	op := accountOp("list_network_policies", true).on(n.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -97,7 +97,7 @@ func (it *NetworkPolicyIterator) Err() error {
 // Create a network policy.
 // Policies are immutable; create a new one to change the restriction.
 func (n *NetworkPoliciesClient) Create(ctx context.Context, args CreateNetworkPolicyArgs) (*NetworkPolicyInfo, error) {
-	op := accountOp("create_network_policy", false)
+	op := accountOp("create_network_policy", false).on(n.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -117,7 +117,7 @@ func (n *NetworkPoliciesClient) Create(ctx context.Context, args CreateNetworkPo
 
 // Get a network policy by its slug or full `<slug>.<nonce>` reference.
 func (n *NetworkPoliciesClient) Get(ctx context.Context, id string) (*NetworkPolicyInfo, error) {
-	op := accountOp("get_network_policy", true)
+	op := accountOp("get_network_policy", true).on(n.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -135,7 +135,7 @@ func (n *NetworkPoliciesClient) Get(ctx context.Context, id string) (*NetworkPol
 
 // Delete a network policy by its slug or full `<slug>.<nonce>` reference.
 func (n *NetworkPoliciesClient) Delete(ctx context.Context, id string) error {
-	op := accountOp("delete_network_policy", false)
+	op := accountOp("delete_network_policy", false).on(n.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}

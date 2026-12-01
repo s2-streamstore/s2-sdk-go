@@ -34,7 +34,7 @@ func TestPrefixedDiscoveryPagesAcrossCalls(t *testing.T) {
 	var mu sync.Mutex
 	var startAfters []string
 	failNext := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		mu.Lock()
 		startAfters = append(startAfters, q.Get("start_after"))
@@ -65,6 +65,11 @@ func TestPrefixedDiscoveryPagesAcrossCalls(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	}))
+	// The SDK speaks HTTP/2 to plain-HTTP endpoints.
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	srv.Config.Protocols = protocols
+	srv.Start()
 	defer srv.Close()
 
 	client, err := s2.New("token", &s2.ClientOptions{

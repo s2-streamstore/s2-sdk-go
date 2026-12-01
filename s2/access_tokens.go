@@ -19,7 +19,7 @@ type AccessTokenIterator struct {
 
 // List access tokens.
 func (a *AccessTokensClient) List(ctx context.Context, args *ListAccessTokensArgs) (*ListAccessTokensResponse, error) {
-	op := accountOp("list_access_tokens", true)
+	op := accountOp("list_access_tokens", true).on(a.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -96,7 +96,7 @@ func (it *AccessTokenIterator) Err() error {
 
 // Issue an access token.
 func (a *AccessTokensClient) Issue(ctx context.Context, args IssueAccessTokenArgs) (*IssueAccessTokenResponse, error) {
-	op := accountOp("issue_access_token", false)
+	op := accountOp("issue_access_token", false).on(a.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -135,7 +135,7 @@ func (a *AccessTokensClient) Issue(ctx context.Context, args IssueAccessTokenArg
 
 // Revoke an access token.
 func (a *AccessTokensClient) Revoke(ctx context.Context, args RevokeAccessTokenArgs) error {
-	op := accountOp("revoke_access_token", false)
+	op := accountOp("revoke_access_token", false).on(a.client)
 	if ctx == nil {
 		ctx = context.Background()
 	}
