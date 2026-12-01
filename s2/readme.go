@@ -115,6 +115,17 @@ Read session
 		fmt.Printf("next time, start from seq %d\n", pos.SeqNum)
 	}
 
+The session reads from the network only while Next runs, so call Next from one
+goroutine at a time. To read everything already in the stream and then stop,
+leaving the session open, use UntilCaughtUp:
+
+	for rec, err := range session.UntilCaughtUp() {
+		if err != nil {
+			log.Fatal(err)
+		}
+		// process rec
+	}
+
 Unary Read
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
