@@ -179,17 +179,12 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *io.PipeWriter) {
 	resp, err := p.streamClient.getHTTPClient().Do(req)
 	if err != nil {
+		err = transportError(err, "append session")
 		pipeWriter.CloseWithError(err)
-
-		if isStreamResetError(err) {
-			p.reportError(makeStreamResetError(err, "pipelined session"))
-			return
-		}
-
 		logError(p.streamClient.logger, "pipelined append session connect error",
 			"stream", string(p.streamClient.name),
 			"error", err)
-		p.reportError(fmt.Errorf("failed to connect: %w", err))
+		p.reportError(err)
 		return
 	}
 
@@ -296,7 +291,7 @@ func (p *transportAppendSession) writeFrame(writer io.WriteCloser, frame []byte)
 		if p.isClosed() {
 			return ErrSessionClosed
 		}
-		return fmt.Errorf("failed to write frame: %w", err)
+		return makeConnectionLostError(err, "append session write")
 	}
 
 	return nil
@@ -430,7 +425,7 @@ func (p *transportAppendSession) readAcksLoop(conn *http.Response) {
 				p.reportErrorIfOpen(makeProtocolError(err, "append session frame"))
 				return
 			}
-			p.reportErrorIfOpen(fmt.Errorf("read frame error: %w", err))
+			p.reportErrorIfOpen(makeConnectionLostError(err, "append session"))
 			return
 		}
 

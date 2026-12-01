@@ -425,53 +425,92 @@ func statusFallbackMessage(status int) string {
 	return strconv.Itoa(status)
 }
 
-// newBodyReadError reports a failure to read an HTTP error-response body. The
-// HTTP status is preserved, but Origin is "network" because the body read (not
-// the server) is what failed; any partial body is included for diagnostics.
-// Without this, a body read that fails mid-stream would feed partial bytes to
-// decodeAPIError and surface as a misleading server error.
-func newBodyReadError(status int, partial []byte, err error) *S2Error {
-	message := fmt.Sprintf("failed to read error response body: %s", err)
-	if trimmed := bytes.TrimSpace(partial); len(trimmed) > 0 {
-		message = fmt.Sprintf("%s (partial body: %q)", message, trimmed)
-	}
+// newBodyReadError reports a non-2xx response whose body could not be read.
+// It is still that server error, with the decimal status as its message
+// (spec E2, T7).
+func newBodyReadError(status int) *S2Error {
 	return &S2Error{
-		Message: message,
+		Message: statusFallbackMessage(status),
 		Status:  status,
-		Origin:  "network",
+		Origin:  "server",
 	}
 }
 
-func makeStreamResetError(err error, context string) error {
-	var message string
-	if err != nil {
-		message = fmt.Sprintf("Stream reset during %s: %s", context, err.Error())
-	} else {
-		message = fmt.Sprintf("Stream reset during %s", context)
-	}
-
-	return &S2Error{
-		Message: message,
-		Code:    "STREAM_RESET",
-		Status:  502,
-		Origin:  "network",
-	}
+// ConnectError reports that a connection could not be established, or that
+// the connection timeout elapsed (spec E3, T7a). Nothing was sent.
+type ConnectError struct {
+	Message string
+	cause   error
 }
 
-// makeConnectionLostError reports a response that broke or ended before it was
-// complete; it is retryable like any other network failure.
-func makeConnectionLostError(err error, context string) *S2Error {
-	message := fmt.Sprintf("Connection lost during %s", context)
-	if err != nil {
-		message = fmt.Sprintf("%s: %s", message, err.Error())
-	}
+func (e *ConnectError) Error() string {
+	return e.Message
+}
 
-	return &S2Error{
-		Message: message,
-		Code:    "CONNECTION_LOST",
-		Status:  502,
-		Origin:  "network",
+// Unwrap returns the dial, proxy, or TLS error.
+func (e *ConnectError) Unwrap() error {
+	return e.cause
+}
+
+// IsRetryable is always true: a later attempt may connect.
+func (e *ConnectError) IsRetryable() bool {
+	return true
+}
+
+// HasNoSideEffects is always true: no request was sent.
+func (e *ConnectError) HasNoSideEffects() bool {
+	return true
+}
+
+// ConnectionLostError reports a request or connection that broke, or a
+// response that ended before it was complete (spec E3, T9).
+type ConnectionLostError struct {
+	Message string
+	cause   error
+}
+
+func (e *ConnectionLostError) Error() string {
+	return e.Message
+}
+
+// Unwrap returns the transport error, if any.
+func (e *ConnectionLostError) Unwrap() error {
+	return e.cause
+}
+
+// IsRetryable is always true: a new connection may succeed.
+func (e *ConnectionLostError) IsRetryable() bool {
+	return true
+}
+
+// HasNoSideEffects is false: the server may have processed the request.
+func (e *ConnectionLostError) HasNoSideEffects() bool {
+	return false
+}
+
+// makeConnectionLostError reports a request, connection, or response that
+// broke during context.
+func makeConnectionLostError(err error, context string) *ConnectionLostError {
+	message := "connection lost during " + context
+	if err != nil {
+		message = fmt.Sprintf("%s: %v", message, err)
 	}
+	return &ConnectionLostError{Message: message, cause: err}
+}
+
+// transportError classifies an error from sending a request or waiting for
+// its response. An error the SDK already classified, such as a ConnectError
+// from its dialer or a ValidationError from its round tripper, is returned as
+// is; net/http wraps it in a *url.Error.
+func transportError(err error, context string) error {
+	var classified classifiedError
+	if errors.As(err, &classified) {
+		return classified
+	}
+	if isConnectError(err) {
+		return &ConnectError{Message: fmt.Sprintf("failed to connect during %s: %v", context, err), cause: err}
+	}
+	return makeConnectionLostError(err, context)
 }
 
 // makeProtocolError reports a response or session message that violates the

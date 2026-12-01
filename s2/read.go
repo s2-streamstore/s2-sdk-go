@@ -552,17 +552,11 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 	}
 	responseTimer := time.AfterFunc(requestTimeout, func() { cancelReq(errReadRequestTimeout) })
 	defer responseTimer.Stop()
-	// An error decoded in full before the timer fired is kept.
+	// An error decoded in full before the timer fired is kept, and so is a
+	// non-2xx response whose body the timer cut off (spec T7).
 	timedOut := func(err error) bool {
-		if !errors.Is(context.Cause(reqCtx), errReadRequestTimeout) {
-			return false
-		}
-		var s2Err *S2Error
-		if errors.As(err, &s2Err) {
-			return s2Err.Origin == "network"
-		}
 		var classified classifiedError
-		return !errors.As(err, &classified)
+		return errors.Is(context.Cause(reqCtx), errReadRequestTimeout) && !errors.As(err, &classified)
 	}
 	timeoutErr := &TimeoutError{
 		Message: fmt.Sprintf("read session request timed out after %v", requestTimeout),
@@ -573,13 +567,11 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 		if timedOut(err) {
 			return timeoutErr
 		}
-		if isStreamResetError(err) {
-			logError(r.logger, "s2 read session stream reset", "stream", string(r.streamClient.name), "error", err)
-			return makeStreamResetError(err, "read session")
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
-
 		logError(r.logger, "s2 read session connect error", "stream", string(r.streamClient.name), "error", err)
-		return fmt.Errorf("failed to connect: %w", err)
+		return transportError(err, "read session")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		logError(r.logger, "s2 read session http status", "stream", string(r.streamClient.name), "status", resp.StatusCode)
@@ -675,7 +667,7 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 				return makeProtocolError(fr.err, "read session frame")
 			}
 			logError(r.logger, "s2 read session frame error", "stream", string(r.streamClient.name), "error", fr.err)
-			return fmt.Errorf("read frame error: %w", fr.err)
+			return makeConnectionLostError(fr.err, "read session")
 		}
 
 		body, err := fr.frame.DecompressedBody()

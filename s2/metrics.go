@@ -161,7 +161,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, endpoint string, set s
 			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 				return nil, timeoutErr
 			}
-			return nil, fmt.Errorf("making request: %w", err)
+			return nil, transportError(err, "request")
 		}
 		defer resp.Body.Close()
 

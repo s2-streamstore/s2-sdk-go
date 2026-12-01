@@ -86,7 +86,7 @@ func TestWithRetries_NetworkErrorRetries(t *testing.T) {
 	_, err := withRetries(ctx, cfg, nil, func(ctx context.Context) (int, error) {
 		attempts++
 		if attempts < 2 {
-			return 0, fakeNetErr{}
+			return 0, makeConnectionLostError(fakeNetErr{}, "test")
 		}
 		return 7, nil
 	})
@@ -273,7 +273,7 @@ func TestWithAppendRetries_NoSideEffectsNetworkError(t *testing.T) {
 	attempts := 0
 	_, err := withAppendRetries(ctx, cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
-		return nil, fakeNetErr{}
+		return nil, makeConnectionLostError(fakeNetErr{}, "test")
 	})
 	if err == nil {
 		t.Fatalf("expected error")
@@ -294,7 +294,7 @@ func TestWithAppendRetries_NoSideEffectsRetriesDialError(t *testing.T) {
 	_, err := withAppendRetries(context.Background(), cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
 		if attempts == 1 {
-			return nil, dialRefusedError()
+			return nil, transportError(dialRefusedError(), "test")
 		}
 		return nil, serverError(429, "rate_limited")
 	})
@@ -307,7 +307,7 @@ func TestWithAppendRetries_NoSideEffectsRetriesDialError(t *testing.T) {
 	}
 
 	_, err = withAppendRetries(context.Background(), cfg, nil, &AppendInput{}, func(ctx context.Context) (*AppendAck, error) {
-		return nil, dialRefusedError()
+		return nil, transportError(dialRefusedError(), "test")
 	})
 	if !HasNoSideEffects(err) {
 		t.Fatalf("expected a definite error when every dial was refused, got %v", err)
@@ -381,20 +381,6 @@ func TestWithRetries_NonS2ErrorPropagates(t *testing.T) {
 	})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("expected sentinel error, got %v", err)
-	}
-}
-
-func TestIsNetworkError_NetError(t *testing.T) {
-	if !isNetworkError(context.Background(), fakeNetErr{}) {
-		t.Fatalf("expected fakeNetErr to be treated as network error")
-	}
-	opErr := &net.OpError{Err: fakeNetErr{}}
-	if !isNetworkError(context.Background(), opErr) {
-		t.Fatalf("expected opErr to be treated as network error")
-	}
-	urlErr := &url.Error{Err: fakeNetErr{}}
-	if !isNetworkError(context.Background(), urlErr) {
-		t.Fatalf("expected urlErr to be treated as network error")
 	}
 }
 

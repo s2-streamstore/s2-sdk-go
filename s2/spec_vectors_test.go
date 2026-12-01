@@ -76,6 +76,8 @@ func errorKind(err error) string {
 		seqNum     *SeqNumMismatchError
 		token      *FencingTokenMismatchError
 		unwritten  *RangeNotSatisfiableError
+		lost       *ConnectionLostError
+		timeout    *TimeoutError
 		s2Err      *S2Error
 	)
 	switch {
@@ -97,8 +99,10 @@ func errorKind(err error) string {
 		return "ProtocolError"
 	case isConnectError(err):
 		return "ConnectError"
-	case errors.As(err, &s2Err) && (s2Err.Code == "CONNECTION_LOST" || s2Err.Code == "STREAM_RESET"):
+	case errors.As(err, &lost):
 		return "ConnectionLostError"
+	case errors.As(err, &timeout):
+		return "TimeoutError"
 	case errors.As(err, &s2Err) && s2Err.Origin == originServer:
 		return "ServerError"
 	default:

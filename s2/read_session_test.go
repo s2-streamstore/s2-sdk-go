@@ -748,9 +748,9 @@ func TestReadSessionCleanEndRetriesWithoutStopOption(t *testing.T) {
 				t.Fatal("unexpected record")
 			}
 			err = session.Err()
-			var s2Err *S2Error
-			if tt.wantErr && (!errors.As(err, &s2Err) || !s2Err.IsRetryable()) {
-				t.Fatalf("expected retryable connection error, got %v", err)
+			var lostErr *ConnectionLostError
+			if tt.wantErr && !errors.As(err, &lostErr) {
+				t.Fatalf("expected ConnectionLostError, got %v", err)
 			}
 			if !tt.wantErr && err != nil {
 				t.Fatalf("unexpected session error: %v", err)
@@ -1263,8 +1263,18 @@ func TestReadSessionRequestTimeoutEndsStalledAttempt(t *testing.T) {
 				t.Fatal("read session hung on a stalled response")
 			}
 
+			err = session.Err()
+			if tc.stallBody {
+				// A non-2xx response that began before the timeout is that
+				// server error, with the status as its message (spec T7, E2).
+				var s2Err *S2Error
+				if !errors.As(err, &s2Err) || s2Err.Status != http.StatusServiceUnavailable || s2Err.Message != "503" {
+					t.Fatalf("expected the 503 server error, got %v", err)
+				}
+				return
+			}
 			var timeoutErr *TimeoutError
-			if err := session.Err(); !errors.As(err, &timeoutErr) {
+			if !errors.As(err, &timeoutErr) {
 				t.Fatalf("expected TimeoutError, got %v", err)
 			}
 		})
@@ -1284,9 +1294,9 @@ func TestReadSessionTruncatedFrameIsConnectionLost(t *testing.T) {
 	for session.Next() {
 	}
 
-	var s2Err *S2Error
-	if err := session.Err(); !errors.As(err, &s2Err) || s2Err.Code != "CONNECTION_LOST" {
-		t.Fatalf("expected a connection-lost error, got %v", err)
+	var lostErr *ConnectionLostError
+	if err := session.Err(); !errors.As(err, &lostErr) {
+		t.Fatalf("expected ConnectionLostError, got %v", err)
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"math/rand"
 	"net"
-	"net/url"
 	"time"
 )
 
@@ -106,26 +105,6 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 		lastError = err
 
 		if safeToRepeat != nil && !safeToRepeat(err) {
-			return zero, err
-		}
-
-		if isNetworkError(ctx, err) {
-			if attemptNo < maxAttempts {
-				delay := calculateRetryBackoff(config, attemptNo)
-				logInfo(logger, "s2 retrying after network error",
-					"attempt", attemptNo,
-					"max_attempts", maxAttempts,
-					"delay", delay,
-					"error", err)
-				if err := waitForRetryBackoff(ctx, delay); err != nil {
-					return zero, err
-				}
-
-				continue
-			}
-			logError(logger, "s2 network error, max attempts exhausted",
-				"attempts", maxAttempts,
-				"error", err)
 			return zero, err
 		}
 
@@ -242,40 +221,6 @@ func calculateRetryBackoff(config *RetryConfig, attempt int) time.Duration {
 	return baseDelay + jitter
 }
 
-func isNetworkError(ctx context.Context, err error) bool {
-	if err == nil {
-		return false
-	}
-
-	if ctx.Err() != nil {
-		return false
-	}
-
-	// A response error raised inside RoundTrip (see userAgentRoundTripper)
-	// arrives wrapped in *url.Error, which is itself a net.Error.
-	var classified classifiedError
-	if errors.As(err, &classified) {
-		return false
-	}
-
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
-		return true
-	}
-
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return isNetworkError(ctx, urlErr.Err)
-	}
-
-	return false
-}
-
 func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Logger, _ *AppendInput, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
 	if config == nil {
 		config = DefaultRetryConfig
@@ -305,31 +250,6 @@ func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Lo
 
 		lastError = err
 
-		if isNetworkError(ctx, err) {
-			sentNothing := isConnectError(err)
-			if attemptNo == maxAttempts || (!sentNothing && !shouldRetryNetworkError(config)) {
-				logError(logger, "s2 append network error, max attempts exhausted or not retryable",
-					"attempts", maxAttempts,
-					"error", err)
-
-				break
-			}
-			if !sentNothing {
-				priorUncertainty = true
-			}
-			delay := calculateRetryBackoff(config, attemptNo)
-			logInfo(logger, "s2 append retrying after network error",
-				"attempt", attemptNo,
-				"max_attempts", maxAttempts,
-				"delay", delay,
-				"error", err)
-			if err := waitForRetryBackoff(ctx, delay); err != nil {
-				return nil, err
-			}
-
-			continue
-		}
-
 		if !shouldRetryError(err, config) || attemptNo == maxAttempts {
 			return nil, withPriorUncertainty(err, priorUncertainty)
 		}
@@ -355,28 +275,10 @@ func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Lo
 	return nil, withPriorUncertainty(lastError, priorUncertainty)
 }
 
-func shouldRetryNetworkError(config *RetryConfig) bool {
-	return !config.AppendRetryPolicy.isNoSideEffects()
-}
-
-// connectError marks an error from connection establishment (TCP dial, proxy
-// CONNECT, or TLS handshake) before any request bytes were sent (spec E3, T7a).
-type connectError struct {
-	err error
-}
-
-func (e *connectError) Error() string {
-	return e.err.Error()
-}
-
-func (e *connectError) Unwrap() error {
-	return e.err
-}
-
 // isConnectError reports whether err came from establishing a connection,
 // so no request bytes were sent and the attempt had no side effects.
 func isConnectError(err error) bool {
-	var connErr *connectError
+	var connErr *ConnectError
 	if errors.As(err, &connErr) {
 		return true
 	}
