@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,231 +149,44 @@ func (b *failingReadBody) Close() error {
 	return nil
 }
 
-type retryReadRoundTripper struct {
-	firstBody     io.ReadCloser
-	secondBody    []byte
-	secondStarted chan struct{}
-	releaseSecond <-chan struct{}
-	calls         int
-}
-
-func (r *retryReadRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	r.calls++
-	call := r.calls
-
-	if call == 1 {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       r.firstBody,
-			Header:     make(http.Header),
-			Request:    req,
-		}, nil
-	}
-	if call != 2 {
-		return nil, errors.New("unexpected extra read attempt")
-	}
-
-	close(r.secondStarted)
-	select {
-	case <-r.releaseSecond:
-	case <-req.Context().Done():
-		return nil, req.Context().Err()
-	}
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(bytes.NewReader(r.secondBody)),
-		Header:     make(http.Header),
-		Request:    req,
-	}, nil
-}
-
-type retryRead struct {
-	session       *ReadSession
-	failFirst     chan struct{}
-	secondStarted chan struct{}
-	releaseSecond chan struct{}
-}
-
-func newRetryRead(t *testing.T, first, second []byte) *retryRead {
-	t.Helper()
-
-	r := &retryRead{
-		failFirst:     make(chan struct{}),
-		secondStarted: make(chan struct{}),
-		releaseSecond: make(chan struct{}),
-	}
-	rt := &retryReadRoundTripper{
-		firstBody:     newFailingReadBody(first, r.failFirst),
-		secondBody:    second,
-		secondStarted: r.secondStarted,
-		releaseSecond: r.releaseSecond,
-	}
-	var err error
-	r.session, err = newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
-	if err != nil {
-		t.Fatalf("open read session: %v", err)
-	}
-	t.Cleanup(func() { _ = r.session.Close() })
-	return r
-}
-
-func (r *retryRead) startRetry(t *testing.T, ctx context.Context) {
-	t.Helper()
-	close(r.failFirst)
-	select {
-	case <-r.secondStarted:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for retry")
-	}
-}
-
-func waitCaughtUp(t *testing.T, future *CaughtUpFuture) StreamPosition {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	tail, err := future.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait for caught up: %v", err)
-	}
-	return tail
-}
-
-func TestCaughtUpFuturePinsTail(t *testing.T) {
-	want := StreamPosition{SeqNum: 10, Timestamp: 20}
-
-	t.Run("created before catch-up", func(t *testing.T) {
-		session := &ReadSession{reader: &streamReader{}}
-		future := *session.CaughtUp()
-		session.reader.caughtUp.setCaughtUp(want)
-		session.reader.caughtUp.setBehind()
-
-		if got := waitCaughtUp(t, &future); got != want {
-			t.Fatalf("expected tail %+v, got %+v", want, got)
-		}
-		if session.IsCaughtUp() {
-			t.Fatal("expected current state to be behind")
-		}
-	})
-
-	t.Run("created while caught up", func(t *testing.T) {
-		session := &ReadSession{reader: &streamReader{}}
-		session.reader.caughtUp.setCaughtUp(want)
-		future := session.CaughtUp()
-		session.reader.caughtUp.setBehind()
-
-		if got := waitCaughtUp(t, future); got != want {
-			t.Fatalf("expected tail %+v, got %+v", want, got)
-		}
-	})
-}
-
-func TestCaughtUpFutureReturnsSessionClosedOnClose(t *testing.T) {
+// Close from another goroutine interrupts a Next blocked on the network.
+//
+// spec: r1 R9b
+func TestReadSessionCloseInterruptsBlockedNext(t *testing.T) {
 	started := make(chan struct{})
 	body := newFailingReadBody(nil, make(chan struct{}))
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		close(started)
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       body,
-			Header:     make(http.Header),
-			Request:    req,
-		}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
 	})
 	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
-	future := session.CaughtUp()
+	done := make(chan bool, 1)
+	go func() { done <- session.Next() }()
+	defer func() {
+		_ = session.Close()
+		<-done
+	}()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
 		t.Fatal("read did not start")
 	}
-
-	if err := session.Close(); err != nil {
-		t.Fatalf("close read session: %v", err)
-	}
-	session.reader.caughtUp.setCaughtUp(StreamPosition{SeqNum: 1})
-	if session.IsCaughtUp() {
-		t.Fatal("closed session accepted a late update")
-	}
-	if _, err := future.Wait(context.Background()); !isSessionClosed(err) || err.Error() != "read_session (stream=test): session closed" {
-		t.Fatalf("expected SessionClosedError, got %v", err)
-	}
-	if session.Next() {
-		t.Fatal("closed session returned a record")
+	_ = session.Close()
+	select {
+	case ok := <-done:
+		done <- ok // for the deferred drain
+		if ok {
+			t.Fatal("closed session returned a record")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close did not interrupt Next")
 	}
 	// Only a stop condition ends iteration cleanly (spec R9b).
 	if err := session.Err(); !isSessionClosed(err) || err.Error() != "read_session (stream=test): session closed" {
 		t.Fatalf("expected the read session's SessionClosedError after close, got %v", err)
-	}
-	select {
-	case _, ok := <-session.reader.recordsCh:
-		if ok {
-			t.Fatal("reader returned records after close")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("reader did not stop after close")
-	}
-	if err, ok := <-session.reader.errorCh; ok {
-		t.Fatalf("reader returned an error after close: %v", err)
-	}
-}
-
-func TestCaughtUpFutureSurvivesCanceledWait(t *testing.T) {
-	session := &ReadSession{reader: &streamReader{op: streamOp("read_session", "b", "s", true)}}
-	future := session.CaughtUp()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := future.Wait(ctx); !isAborted(err, context.Canceled) || !hasNoSideEffects(err) {
-		t.Fatalf("expected a side-effect-free AbortedError, got %v", err)
-	}
-
-	want := StreamPosition{SeqNum: 10, Timestamp: 20}
-	session.reader.caughtUp.setCaughtUp(want)
-	if got := waitCaughtUp(t, future); got != want {
-		t.Fatalf("expected tail %+v, got %+v", want, got)
-	}
-}
-
-func TestReadBatchCaughtUp(t *testing.T) {
-	tests := []struct {
-		name  string
-		batch ReadBatch
-		want  bool
-	}{
-		{
-			name:  "heartbeat",
-			batch: ReadBatch{Tail: &StreamPosition{SeqNum: 5}},
-			want:  true,
-		},
-		{
-			name: "last record reaches tail",
-			batch: ReadBatch{
-				Records: []SequencedRecord{{SeqNum: 3}, {SeqNum: 4}},
-				Tail:    &StreamPosition{SeqNum: 5},
-			},
-			want: true,
-		},
-		{
-			name: "gap remains",
-			batch: ReadBatch{
-				Records: []SequencedRecord{{SeqNum: 1}},
-				Tail:    &StreamPosition{SeqNum: 5},
-			},
-		},
-		{
-			name:  "tail omitted",
-			batch: ReadBatch{Records: []SequencedRecord{{SeqNum: 4}}},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := readBatchCaughtUp(&tt.batch); got != tt.want {
-				t.Fatalf("expected %t, got %t", tt.want, got)
-			}
-		})
 	}
 }
 
@@ -390,48 +204,17 @@ func TestReadSessionCaughtUpAfterFinalRecord(t *testing.T) {
 	}
 	defer session.Close()
 
-	future := session.CaughtUp()
-	deadline := time.Now().Add(time.Second)
-	for session.LastObservedTail() == nil && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if session.LastObservedTail() == nil {
-		t.Fatal("timed out waiting for the batch")
-	}
-	// Like caught-up state, the resume position follows delivery.
-	if position := session.NextReadPosition(); position != nil {
-		t.Fatalf("expected no read position before Next, got %+v", position)
-	}
-	select {
-	case <-future.result.done:
-		t.Fatal("caught up before Next returned any records")
-	default:
-	}
-	if session.IsCaughtUp() {
-		t.Fatal("caught up before Next returned any records")
-	}
-
 	if !session.Next() || session.Record().SeqNum != 0 {
 		t.Fatal("expected record 0")
 	}
 	if position := session.NextReadPosition(); position == nil || position.SeqNum != 1 {
 		t.Fatalf("expected read position 1 after record 0, got %v", position)
 	}
-	select {
-	case <-future.result.done:
-		t.Fatal("caught up before Next returned the final record")
-	default:
-	}
 	if session.IsCaughtUp() {
 		t.Fatal("caught up before Next returned the final record")
 	}
-
 	if !session.Next() || session.Record().SeqNum != 1 {
 		t.Fatal("expected record 1")
-	}
-	want := StreamPosition{SeqNum: 2, Timestamp: 42}
-	if tail := waitCaughtUp(t, future); tail != want {
-		t.Fatalf("expected tail %+v, got %+v", want, tail)
 	}
 	if position := session.NextReadPosition(); position == nil || position.SeqNum != 2 {
 		t.Fatalf("expected read position 2 after record 1, got %v", position)
@@ -439,7 +222,6 @@ func TestReadSessionCaughtUpAfterFinalRecord(t *testing.T) {
 	if !session.IsCaughtUp() {
 		t.Fatal("expected caught up after the final record")
 	}
-
 	if session.Next() {
 		t.Fatal("expected the session to end")
 	}
@@ -448,40 +230,7 @@ func TestReadSessionCaughtUpAfterFinalRecord(t *testing.T) {
 	}
 }
 
-func TestReadSessionCleanEndClosesCaughtUpFutureWithoutNext(t *testing.T) {
-	rt := &staticStatusRoundTripper{status: http.StatusOK}
-	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
-	if err != nil {
-		t.Fatalf("failed to open read session: %v", err)
-	}
-	defer session.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if _, err := session.CaughtUp().Wait(ctx); !isSessionClosed(err) {
-		t.Fatalf("expected SessionClosedError, got %v", err)
-	}
-}
-
-func TestReadSessionFallsBehindOnGap(t *testing.T) {
-	var body bytes.Buffer
-	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 1}}, &pb.StreamPosition{SeqNum: 5}))
-
-	reader := &streamReader{
-		streamClient: newFrameServedStreamClient(&staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}),
-		recordsCh:    make(chan readDelivery, 1),
-	}
-	reader.caughtUp.setCaughtUp(StreamPosition{SeqNum: 1})
-
-	if err := reader.runOnce(context.Background(), &ReadOptions{Wait: Int32(0)}); err != nil {
-		t.Fatalf("read batch: %v", err)
-	}
-	if reader.caughtUp.isCaughtUp() {
-		t.Fatal("expected a gap before the reported tail to mark the session behind")
-	}
-}
-
-func TestReadSessionFatalErrorRejectsCaughtUpFutureWithoutNext(t *testing.T) {
+func TestReadSessionFatalErrorEndsIteration(t *testing.T) {
 	body := internalframing.CreateFrameWithStatus(
 		[]byte(`{"message":"bad read","code":"BAD_READ"}`),
 		true,
@@ -495,22 +244,11 @@ func TestReadSessionFatalErrorRejectsCaughtUpFutureWithoutNext(t *testing.T) {
 	}
 	defer session.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, waitErr := session.CaughtUp().Wait(ctx)
-	var s2Err *ServerError
-	if !errors.As(waitErr, &s2Err) {
-		t.Fatalf("expected ServerError, got %v", waitErr)
-	}
-	if s2Err.Code != "BAD_READ" || s2Err.Message != "bad read" {
-		t.Fatalf("unexpected fatal error: %+v", s2Err)
-	}
-
 	for session.Next() {
 	}
-	var sessionErr *ServerError
-	if !errors.As(session.Err(), &sessionErr) || sessionErr.Code != "BAD_READ" {
-		t.Fatalf("expected Next to preserve the fatal error, got %v", session.Err())
+	var s2Err *ServerError
+	if !errors.As(session.Err(), &s2Err) || s2Err.Code != "BAD_READ" || s2Err.Message != "bad read" {
+		t.Fatalf("expected the BAD_READ ServerError, got %v", session.Err())
 	}
 }
 
@@ -525,24 +263,15 @@ func TestReadSessionHeartbeatMarksCaughtUpWithoutRecords(t *testing.T) {
 	}
 	defer session.Close()
 
-	future := session.CaughtUp()
 	if session.Next() {
 		t.Fatalf("expected no records, got seq_num %d", session.Record().SeqNum)
-	}
-	tail := waitCaughtUp(t, future)
-	if tail.SeqNum != 5 || tail.Timestamp != 99 {
-		t.Errorf("expected tail seq_num 5 timestamp 99, got %+v", tail)
 	}
 	if err := session.Err(); err != nil {
 		t.Fatalf("unexpected session error: %v", err)
 	}
-
-	// Once iteration ends, the session is no longer caught up (spec R7c).
-	if session.IsCaughtUp() {
-		t.Error("expected session not to be caught up once iteration ended")
-	}
-	if _, err := session.CaughtUp().Wait(context.Background()); !isSessionClosed(err) {
-		t.Errorf("expected a new CaughtUp after the end to fail with SessionClosedError, got %v", err)
+	// State keeps its final values once the session ends (spec R7).
+	if !session.IsCaughtUp() {
+		t.Error("expected the heartbeat to leave the session caught up")
 	}
 	last := session.LastObservedTail()
 	if last == nil || last.SeqNum != 5 || last.Timestamp != 99 {
@@ -566,14 +295,11 @@ func TestReadSessionCaughtUpTailAdvancesAfterFilteredBatch(t *testing.T) {
 	}
 	defer session.Close()
 
-	future := session.CaughtUp()
 	if !session.Next() || session.Record().SeqNum != 0 {
 		t.Fatal("expected record 0")
 	}
-	select {
-	case <-future.result.done:
-		t.Fatal("caught up while a later filtered batch was still pending")
-	default:
+	if session.IsCaughtUp() {
+		t.Fatal("caught up while a later filtered batch was still unread")
 	}
 	if session.Next() {
 		t.Fatalf("expected no more records, got %d", session.Record().SeqNum)
@@ -583,105 +309,19 @@ func TestReadSessionCaughtUpTailAdvancesAfterFilteredBatch(t *testing.T) {
 	}
 
 	want := StreamPosition{SeqNum: 2, Timestamp: 20}
-	tail, err := future.Wait(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected wait error: %v", err)
+	if !session.IsCaughtUp() {
+		t.Fatal("expected the filtered batch to leave the session caught up")
 	}
-	if tail != want {
-		t.Fatalf("expected caught-up tail %+v, got %+v", want, tail)
-	}
-	last := session.LastObservedTail()
-	if last == nil || *last != want {
+	if last := session.LastObservedTail(); last == nil || *last != want {
 		t.Fatalf("expected last observed tail %+v, got %v", want, last)
 	}
-	position := session.NextReadPosition()
-	if position == nil || position.SeqNum != 2 {
+	if position := session.NextReadPosition(); position == nil || position.SeqNum != 2 {
 		t.Fatalf("expected next read position 2, got %v", position)
 	}
 }
 
-func TestReadSessionRetryMarksBehindBeforeNextAttempt(t *testing.T) {
-	first := buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{
-		{SeqNum: 0, Body: []byte("a")},
-	}, &pb.StreamPosition{SeqNum: 1, Timestamp: 10})
-	var second bytes.Buffer
-	second.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 2, Timestamp: 20}))
-
-	read := newRetryRead(t, first, second.Bytes())
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	firstFuture := read.session.CaughtUp()
-	if !read.session.Next() || read.session.Record().SeqNum != 0 {
-		t.Fatal("expected record 0")
-	}
-	firstTail := waitCaughtUp(t, firstFuture)
-	if firstTail.SeqNum != 1 {
-		t.Fatalf("expected first tail 1, got %+v", firstTail)
-	}
-
-	read.startRetry(t, ctx)
-	if read.session.IsCaughtUp() {
-		t.Fatal("expected retry to mark the session behind without calling Next")
-	}
-
-	future := read.session.CaughtUp()
-	close(read.releaseSecond)
-	if read.session.Next() {
-		t.Fatalf("expected no more records, got %d", read.session.Record().SeqNum)
-	}
-	secondTail, err := future.Wait(ctx)
-	if err != nil {
-		t.Fatalf("failed to reach second tail: %v", err)
-	}
-	want := StreamPosition{SeqNum: 2, Timestamp: 20}
-	if secondTail != want {
-		t.Fatalf("expected second tail %+v, got %+v", want, secondTail)
-	}
-}
-
-func TestReadSessionCaughtUpFutureStaysPendingAcrossRetry(t *testing.T) {
-	first := buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{
-		{SeqNum: 0, Body: []byte("a")},
-	}, &pb.StreamPosition{SeqNum: 5, Timestamp: 10})
-	var second bytes.Buffer
-	second.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 5, Timestamp: 20}))
-
-	read := newRetryRead(t, first, second.Bytes())
-	future := read.session.CaughtUp()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	read.startRetry(t, ctx)
-	select {
-	case <-future.result.done:
-		t.Fatal("expected future to stay pending across retry")
-	default:
-	}
-	if !read.session.Next() || read.session.Record().SeqNum != 0 {
-		t.Fatal("expected record 0")
-	}
-	select {
-	case <-future.result.done:
-		t.Fatal("expected future to stay pending after the gap batch")
-	default:
-	}
-
-	close(read.releaseSecond)
-	if read.session.Next() {
-		t.Fatalf("expected no more records, got %d", read.session.Record().SeqNum)
-	}
-	tail, err := future.Wait(ctx)
-	if err != nil {
-		t.Fatalf("failed to catch up after retry: %v", err)
-	}
-	want := StreamPosition{SeqNum: 5, Timestamp: 20}
-	if tail != want {
-		t.Fatalf("expected tail %+v, got %+v", want, tail)
-	}
-}
-
-func TestReadSessionDeliversBufferedRecordsBeforeFatalError(t *testing.T) {
-	const batches = readSessionBatchesBuffer
+func TestReadSessionDeliversRecordsBeforeFatalError(t *testing.T) {
+	const batches = 10
 	var body bytes.Buffer
 	for i := range batches {
 		body.Write(buildReadBatchFrame(t, []*pb.SequencedRecord{
@@ -701,19 +341,12 @@ func TestReadSessionDeliversBufferedRecordsBeforeFatalError(t *testing.T) {
 	}
 	defer session.Close()
 
-	// Wait until the reader has buffered every batch and reported the error.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if _, err := session.CaughtUp().Wait(ctx); err == nil {
-		t.Fatal("expected fatal error")
-	}
-
 	var got []uint64
 	for session.Next() {
 		got = append(got, session.Record().SeqNum)
 	}
 	if len(got) != batches {
-		t.Fatalf("expected %d buffered records before the fatal error, got %v", batches, got)
+		t.Fatalf("expected %d records before the fatal error, got %v", batches, got)
 	}
 	var s2Err *ServerError
 	if !errors.As(session.Err(), &s2Err) || s2Err.Status != http.StatusBadRequest {
@@ -1116,7 +749,6 @@ func TestReadSessionStopCondition416ClosesCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	future := session.CaughtUp()
 
 	if !session.Next() || session.Record().SeqNum != 0 {
 		t.Fatalf("expected record 0, err=%v", session.Err())
@@ -1128,12 +760,12 @@ func TestReadSessionStopCondition416ClosesCleanly(t *testing.T) {
 	if err := session.Err(); err != nil {
 		t.Fatalf("expected nil error on stop-condition 416, got %v", err)
 	}
-	tail := waitCaughtUp(t, future)
-	if tail.SeqNum != 5 || tail.Timestamp != 50 {
-		t.Fatalf("expected caught_up tail 5/50, got %+v", tail)
+	// A 416 never changes session state, even with a tail (spec R7).
+	if pos := session.NextReadPosition(); pos == nil || pos.SeqNum != 1 {
+		t.Fatalf("expected NextReadPosition 1, got %+v", pos)
 	}
-	if pos := session.NextReadPosition(); pos == nil || pos.SeqNum != 5 {
-		t.Fatalf("expected NextReadPosition 5, got %+v", pos)
+	if tail := session.LastObservedTail(); tail == nil || *tail != (StreamPosition{SeqNum: 5, Timestamp: 10}) || session.IsCaughtUp() {
+		t.Fatalf("expected the 416's tail to be ignored, got tail %v caught up %t", tail, session.IsCaughtUp())
 	}
 }
 
@@ -1311,15 +943,8 @@ func TestReadSessionCloseAfterStopConditionKeepsCleanEnd(t *testing.T) {
 		t.Fatalf("expected the only record, got err %v", session.Err())
 	}
 
-	// Once the reader has ended on the stop condition and every fetched
-	// record is delivered, the clean end is locked in (spec R9).
-	deadline := time.Now().Add(2 * time.Second)
-	for !session.reader.stoppedCleanly.Load() {
-		if time.Now().After(deadline) {
-			t.Fatal("reader did not stop on the stop condition")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	// Delivering the final record of a count stop settles the session, so a
+	// later close keeps the clean end (spec R9, R10c).
 	if err := session.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -1328,35 +953,6 @@ func TestReadSessionCloseAfterStopConditionKeepsCleanEnd(t *testing.T) {
 	}
 	if err := session.Err(); err != nil {
 		t.Fatalf("expected a clean end after the stop condition, got %v", err)
-	}
-}
-
-func TestReadSessionCloseDuringReaderShutdownKeepsCleanEnd(t *testing.T) {
-	// The reader has stopped on a stop condition but has not yet closed
-	// recordsCh when the caller closes the session and asks for the next record.
-	_, cancel := context.WithCancel(context.Background())
-	reader := &streamReader{recordsCh: make(chan readDelivery, 1), errorCh: make(chan error, 1), cancel: cancel}
-	reader.stoppedCleanly.Store(true)
-	session := &ReadSession{reader: reader}
-	session.closed.Store(true)
-
-	done := make(chan bool, 1)
-	go func() { done <- session.Next() }()
-	time.AfterFunc(20*time.Millisecond, func() {
-		close(reader.recordsCh)
-		close(reader.errorCh)
-	})
-
-	select {
-	case ok := <-done:
-		if ok {
-			t.Fatal("expected end of stream")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Next did not return after the reader finished")
-	}
-	if err := session.Err(); err != nil {
-		t.Fatalf("expected the locked-in clean end, got %v", err)
 	}
 }
 
@@ -1468,5 +1064,173 @@ func TestReadSessionAbortAfterCloseKeepsClose(t *testing.T) {
 		if err := session.Err(); !isSessionClosed(err) {
 			t.Fatalf("expected SessionClosedError, got %v", err)
 		}
+	}
+}
+
+// countingFrameBody hands out one frame per Read and counts the reads.
+type countingFrameBody struct {
+	frames [][]byte
+	reads  atomic.Int32
+}
+
+func (b *countingFrameBody) Read(p []byte) (int, error) {
+	i := int(b.reads.Add(1)) - 1
+	if i >= len(b.frames) {
+		return 0, io.EOF
+	}
+	return copy(p, b.frames[i]), nil
+}
+
+func (b *countingFrameBody) Close() error { return nil }
+
+// A session sends no request until iteration pulls, and reads only the frames
+// iteration needs.
+//
+// spec: r1 R5, R6b
+func TestReadSessionReadsOnlyWhenIterated(t *testing.T) {
+	body := &countingFrameBody{}
+	for i := range 5 {
+		body.frames = append(body.frames, buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: uint64(i)}}))
+	}
+	var requests atomic.Int32
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
+	})
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("expected no request before iteration, got %d", n)
+	}
+	if !session.Next() || session.Record().SeqNum != 0 {
+		t.Fatalf("expected record 0, err=%v", session.Err())
+	}
+	if n := body.reads.Load(); n != 1 {
+		t.Fatalf("expected only the first frame read, got %d reads", n)
+	}
+}
+
+// spec: r1 R8, R8a, R8b
+func TestReadSessionUntilCaughtUpStopsAtTailAndStaysOpen(t *testing.T) {
+	var body bytes.Buffer
+	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 0}, {SeqNum: 1}}, &pb.StreamPosition{SeqNum: 3}))
+	body.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 3, Timestamp: 30}))
+	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 3, Timestamp: 30}}, nil))
+	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+
+	collect := func() []uint64 {
+		var got []uint64
+		for record, err := range session.UntilCaughtUp() {
+			if err != nil {
+				t.Fatalf("until caught up: %v", err)
+			}
+			got = append(got, record.SeqNum)
+		}
+		return got
+	}
+	// Breaking out mid-batch leaves record 1 buffered for Next (spec R8b).
+	for record, err := range session.UntilCaughtUp() {
+		if err != nil || record.SeqNum != 0 {
+			t.Fatalf("expected record 0, got %d, %v", record.SeqNum, err)
+		}
+		break
+	}
+	if !session.Next() || session.Record().SeqNum != 1 {
+		t.Fatalf("expected Next to return record 1, err=%v", session.Err())
+	}
+	// Record 1 leaves the session one behind the tail, so it keeps pulling
+	// until the heartbeat catches it up, and stops before record 3.
+	if got := collect(); len(got) != 0 {
+		t.Fatalf("expected no more records before the heartbeat, got %v", got)
+	}
+	if !session.IsCaughtUp() {
+		t.Fatal("expected the session to be caught up")
+	}
+	if got := collect(); len(got) != 0 {
+		t.Fatalf("expected no records once caught up, got %v", got)
+	}
+	if !session.Next() || session.Record().SeqNum != 3 {
+		t.Fatalf("expected Next to continue with record 3, err=%v", session.Err())
+	}
+}
+
+// A reconnect the server advises after a failed attempt starts a fresh retry
+// budget, so the new request is attempt 1 and can retry again.
+//
+// spec: r1 T4, T5a, T6a
+func TestReadSessionHandoverRestoresRetryBudget(t *testing.T) {
+	advised := buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 0}})
+	advised[3] |= 0x10 // reconnect advised
+	last := buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 1}})
+	var mu sync.Mutex
+	var attempts []string
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		attempts = append(attempts, req.Header.Get("s2-attempt"))
+		n := len(attempts)
+		mu.Unlock()
+		switch n {
+		case 1, 3:
+			return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"retry"}`), nil
+		case 2:
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(advised)), Header: make(http.Header), Request: req}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(last)), Header: make(http.Header), Request: req}, nil
+		}
+	})
+	stream := newFrameServedStreamClient(withUserAgent(rt))
+	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	session, err := stream.ReadSession(context.Background(), &ReadOptions{Count: Uint64(2)})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+
+	var got []uint64
+	for session.Next() {
+		got = append(got, session.Record().SeqNum)
+	}
+	if err := session.Err(); err != nil || !slices.Equal(got, []uint64{0, 1}) {
+		t.Fatalf("expected records [0 1] and a clean end, got %v, %v", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"1", "2", "1", "2"}; !slices.Equal(attempts, want) {
+		t.Fatalf("s2-attempt: got %v, want %v", attempts, want)
+	}
+}
+
+// spec: r1 T7d
+func TestReadSessionHeartbeatTimeout(t *testing.T) {
+	previous := tailWatchdogTimeout
+	tailWatchdogTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { tailWatchdogTimeout = previous })
+
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := newFailingReadBody(nil, make(chan struct{}))
+		return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
+	})
+	stream := newFrameServedStreamClient(rt)
+	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 1}
+	session, err := stream.ReadSession(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+	if session.Next() {
+		t.Fatal("expected no records")
+	}
+	var timeoutErr *TimeoutError
+	if !errors.As(session.Err(), &timeoutErr) {
+		t.Fatalf("expected TimeoutError, got %v", session.Err())
 	}
 }

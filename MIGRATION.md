@@ -94,6 +94,34 @@ if err != nil {
   - Requests use HTTP/2. If you connect to a plain `http://` endpoint that only supports HTTP/1.1, requests to it will fail. s2-lite supports HTTP/2.
   - `HTTPS_PROXY` and `HTTP_PROXY` are ignored. To use a proxy, set `ClientOptions.HTTPClient` with a transport that has `Proxy` set. Sessions will use it too.
 
+### Read sessions
+
+- A read session now reads from the network only while `Next` or `UntilCaughtUp` runs. It sends no request until you first call one of them, and it doesn't fetch records ahead of you. Call `Next` from one goroutine at a time; `Close` and canceling the context still work from any goroutine.
+- `CaughtUp()` and `CaughtUpFuture` are removed. Use `UntilCaughtUp()`, which iterates records until the session is caught up with the stream's tail, then stops and leaves the session open.
+- `IsCaughtUp()` keeps its value after the session ends, and a reconnect no longer resets it.
+- A `416` response no longer changes `NextReadPosition()`, `LastObservedTail()`, or `IsCaughtUp()`.
+
+#### Before
+```go
+tail, err := session.CaughtUp().Wait(ctx)
+```
+
+#### After
+```go
+for rec, err := range session.UntilCaughtUp() {
+    if err != nil {
+        return err
+    }
+    // process rec
+}
+if session.IsCaughtUp() {
+    tail := session.LastObservedTail()
+    // use tail
+}
+```
+
+If a stop condition such as `Count` ends the session first, the loop ends with no error and `IsCaughtUp()` is false.
+
 ## Client Initialization
 
 ### Before

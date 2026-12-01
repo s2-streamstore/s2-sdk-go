@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/url"
 	"sync"
@@ -166,25 +167,26 @@ type readStateHarness struct {
 	// pending holds a pull started by next_request, which the next pull step
 	// takes over.
 	pending chan pullResult
+	// until is the until_caught_up() iterator that consecutive
+	// pull_until_caught_up steps share; untilStop releases it.
+	until     func() (SequencedRecord, error, bool)
+	untilStop func()
 	// reported is how many unexpected requests have been reported so far.
 	reported int
 }
 
-// finish closes the session and waits for its reader goroutine to stop, so
-// the final request check also counts requests the reader opened late.
+// finish closes the session and waits for any pull in progress to return,
+// so the final request check counts every request the session opened.
 func (h *readStateHarness) finish() {
 	_ = h.session.Close()
-	stopped := make(chan struct{})
-	go func() {
-		for range h.session.reader.recordsCh {
+	if h.pending != nil {
+		select {
+		case <-h.pending:
+		case <-time.After(vectorWaitTimeout):
+			h.t.Errorf("end: pull did not stop after Close")
 		}
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(vectorWaitTimeout):
-		h.t.Errorf("end: reader did not stop after Close")
 	}
+	h.releaseUntil()
 	h.checkRequests("end")
 }
 
@@ -227,10 +229,7 @@ func (h *readStateHarness) run(label string, step readStateStep, abort context.C
 	case "receive_error":
 		h.server.send(h.attempt, serverEvent{status: step.Status, body: step.errorBody(t)})
 	case "next_request":
-		if step.UntilCaughtUp {
-			t.Fatalf("%s: ReadSession has no UntilCaughtUp (R8)", label)
-		}
-		h.startPull()
+		h.startPull(step.UntilCaughtUp)
 		h.attempt++
 		query, ok := h.server.awaitRequest(h.attempt)
 		if !ok {
@@ -244,15 +243,13 @@ func (h *readStateHarness) run(label string, step readStateStep, abort context.C
 		if step.Expect != nil {
 			h.checkState(label, step.expect(t))
 		}
-	case "pull":
+	case "pull", "pull_until_caught_up":
 		want := step.expect(t)
-		got := h.pull(label)
+		got := h.pull(label, step.Op == "pull_until_caught_up")
 		if g, w := got.describe(), describeIteration(t, want.Iteration); g != w {
 			t.Errorf("%s: iteration: got %s, want %s", label, g, w)
 		}
 		h.checkState(label, want)
-	case "pull_until_caught_up":
-		t.Fatalf("%s: ReadSession has no UntilCaughtUp (R8)", label)
 	case "close":
 		_ = h.session.Close()
 		h.checkState(label, step.expect(t))
@@ -264,23 +261,53 @@ func (h *readStateHarness) run(label string, step readStateStep, abort context.C
 	}
 }
 
-func (h *readStateHarness) startPull() {
+func (h *readStateHarness) startPull(untilCaughtUp bool) {
 	if h.pending != nil {
 		return
 	}
+	if !untilCaughtUp {
+		// A normal pull drops the until_caught_up() iterator first (R8b).
+		h.releaseUntil()
+	} else if h.until == nil {
+		h.until, h.untilStop = iter.Pull2(h.session.UntilCaughtUp())
+	}
 	result := make(chan pullResult, 1)
 	h.pending = result
+	next := h.until
 	go func() {
-		ok := h.session.Next()
-		result <- pullResult{ok: ok, record: h.session.Record(), err: h.session.Err()}
+		if !untilCaughtUp {
+			ok := h.session.Next()
+			result <- pullResult{ok: ok, record: h.session.Record(), err: h.session.Err()}
+			return
+		}
+		record, err, ok := next()
+		switch {
+		case !ok:
+			result <- pullResult{}
+		case err != nil:
+			result <- pullResult{err: err}
+		default:
+			result <- pullResult{ok: true, record: record}
+		}
 	}()
 }
 
-func (h *readStateHarness) pull(label string) pullResult {
-	h.startPull()
+func (h *readStateHarness) releaseUntil() {
+	if h.untilStop != nil {
+		h.untilStop()
+	}
+	h.until, h.untilStop = nil, nil
+}
+
+func (h *readStateHarness) pull(label string, untilCaughtUp bool) pullResult {
+	h.startPull(untilCaughtUp)
 	select {
 	case result := <-h.pending:
 		h.pending = nil
+		if untilCaughtUp && (!result.ok || result.err != nil) {
+			// The iterator ended; the next pull_until_caught_up starts a new one.
+			h.releaseUntil()
+		}
 		return result
 	case <-time.After(vectorWaitTimeout):
 		h.t.Fatalf("%s: pull did not finish", label)

@@ -2,130 +2,607 @@ package s2
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"log/slog"
+	"net/http"
+	"net/url"
 	"sync"
-	"sync/atomic"
+	"time"
+
+	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
 )
 
-type caughtUpResult struct {
-	done chan struct{}
-	tail StreamPosition
-	err  error
+var (
+	errReadRequestTimeout = errors.New("read session request timed out")
+	errHeartbeatTimeout   = errors.New("read session heartbeat timed out")
+	// errReaderClosed is why Close cancels the session's context, which
+	// tells it apart from an abort through the opening context.
+	errReaderClosed = errors.New("read session closed")
+)
+
+// streamReader runs a read session on the goroutine that iterates it. It
+// opens requests, reads and decodes frames, and retries only while iteration
+// asks for the next record, so nothing is read ahead (spec R6b).
+type streamReader struct {
+	streamClient *StreamClient
+	// op names the session in its errors (spec E7).
+	op opScope
+	// parentCtx is the context the session was opened with, bound to the
+	// client; canceling it or closing the client aborts the session (spec R9d,
+	// C12).
+	parentCtx     context.Context
+	releaseClient func()
+	releaseOnce   sync.Once
+
+	// ctx is canceled by Close (with cause errReaderClosed) or with parentCtx.
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+
+	baseOpts    *ReadOptions
+	retryConfig *RetryConfig
+	logger      *slog.Logger
+
+	// The rest is owned by the iterating goroutine, except what stateMu
+	// guards.
+	attempt     *readAttempt
+	attemptOpts *ReadOptions
+	// attempts counts attempts in the current retry budget (spec T5a).
+	attempts       int
+	backoff        time.Duration
+	batchesAtStart uint64
+	recordsAtStart uint64
+	batchesRead    uint64
+	ended          bool
+	endErr         error
+
+	advisedReconnects advisedReconnects
+
+	stateMu sync.RWMutex
+	// lastTail and caughtUp are the R7 state that accessors read.
+	lastTail *StreamPosition
+	caughtUp bool
+	// position is the read position after the last delivered record.
+	position *StreamPosition
+	// lastTailAt starts the wait clock (spec R10d).
+	lastTailAt time.Time
+	// nextSeq and nextTS are the cursor after the last fetched record, where
+	// a new request resumes.
+	nextSeq     uint64
+	nextTS      uint64
+	hasNextSeq  bool
+	recordsRead uint64
+	bytesRead   uint64
 }
 
-// caughtUpState stores the current tail state and pending futures.
-type caughtUpState struct {
-	mu          sync.Mutex
-	tail        *StreamPosition
-	terminalErr error
-	pending     []*caughtUpResult
+// readAttempt is one request of a read session.
+type readAttempt struct {
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	body     io.ReadCloser
+	frames   *internalframing.FrameReader
+	capture  *poisonCapture
+	opts     *ReadOptions
+	declined bool
+	// expired is set when the heartbeat timer fired as a frame arrived.
+	expired bool
+	// lastFrame is the latest frame read, checked for reconnect advice.
+	lastFrame *internalframing.S2SFrame
 }
 
-func (c *caughtUpState) isCaughtUp() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.tail != nil
+func (a *readAttempt) close() {
+	a.cancel(nil)
+	_ = a.body.Close()
 }
 
-func (c *caughtUpState) setCaughtUp(tail StreamPosition) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.terminalErr != nil {
+// fetchedBatch is a received batch whose records iteration delivers.
+type fetchedBatch struct {
+	// records are the batch's records after command records are filtered.
+	records []SequencedRecord
+	tail    *StreamPosition
+	// end is the cursor after the whole batch, filtered records included.
+	end StreamPosition
+}
+
+type fetchOutcome int
+
+const (
+	fetchedRecords fetchOutcome = iota
+	// fetchedCaughtUp means a message left the session caught up while
+	// iterating until caught up (spec R8).
+	fetchedCaughtUp
+	// fetchEnded means the session settled; endErr is its failure, if any.
+	fetchEnded
+)
+
+func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (*streamReader, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := validateReadOptions(opts); err != nil {
+		return nil, err
+	}
+
+	var retryCfg *RetryConfig
+	if s.basinClient.retryConfig != nil {
+		cfgCopy := *s.basinClient.retryConfig
+		retryCfg = &cfgCopy
+	} else if DefaultRetryConfig != nil {
+		cfgCopy := *DefaultRetryConfig
+		retryCfg = &cfgCopy
+	}
+
+	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
+	ctx, releaseClient, err := op.life.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sessionCtx, cancel := context.WithCancelCause(ctx)
+
+	r := &streamReader{
+		streamClient:  s,
+		op:            op,
+		parentCtx:     ctx,
+		releaseClient: releaseClient,
+		ctx:           sessionCtx,
+		cancel:        cancel,
+		baseOpts:      cloneReadSessionOptions(opts),
+		retryConfig:   retryCfg,
+		logger:        s.basinClient.logger,
+	}
+	// A session that is closed or aborted while nobody iterates it stops
+	// watching the client right away.
+	context.AfterFunc(sessionCtx, r.release)
+	return r, nil
+}
+
+func (r *streamReader) release() {
+	r.releaseOnce.Do(func() {
+		if r.releaseClient != nil {
+			r.releaseClient()
+		}
+	})
+}
+
+// end settles the session with err, its failure, or nil for a clean end.
+func (r *streamReader) end(err error) {
+	if r.ended {
 		return
 	}
-	c.tail = &tail
-	for _, result := range c.pending {
-		result.tail = tail
-		close(result.done)
-	}
-	c.pending = nil
+	r.ended = true
+	r.endErr = err
+	r.closeAttempt()
+	r.release()
 }
 
-func (c *caughtUpState) setBehind() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.terminalErr != nil {
+// endCanceled settles a session that was closed (spec R9b) or aborted (spec
+// R9d) before it ended on its own.
+func (r *streamReader) endCanceled() {
+	if errors.Is(context.Cause(r.ctx), errReaderClosed) {
+		r.end(r.op.fail(newSessionClosedError(nil), 0))
 		return
 	}
-	c.tail = nil
+	r.end(r.op.fail(newAbortedError(abortCause(r.parentCtx)), 0))
 }
 
-// end settles pending futures. A clean end keeps an observed tail.
-func (c *caughtUpState) end(err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.terminalErr != nil {
+func (r *streamReader) closeAttempt() {
+	if r.attempt != nil {
+		r.attempt.close()
+		r.attempt = nil
+	}
+}
+
+func (r *streamReader) maxAttempts() int {
+	cfg := r.retryConfig
+	if cfg == nil {
+		cfg = DefaultRetryConfig
+	}
+	return max(cfg.MaxAttempts, 1)
+}
+
+// fetch pulls from the stream until it has records to deliver, the session
+// ends, or, when stopWhenCaughtUp is set, a message leaves it caught up.
+func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome) {
+	for {
+		if r.ended {
+			return nil, fetchEnded
+		}
+		if r.ctx.Err() != nil {
+			r.endCanceled()
+			return nil, fetchEnded
+		}
+		if r.attempt == nil {
+			if r.limitsReached() {
+				r.end(nil)
+				return nil, fetchEnded
+			}
+			if r.backoff > 0 {
+				if waitForRetryBackoff(r.ctx, r.backoff) != nil {
+					continue
+				}
+				r.backoff = 0
+			}
+			if err := r.openAttempt(); err != nil {
+				r.attemptEnded(err)
+			}
+			continue
+		}
+
+		batch, err := r.nextBatch()
+		if err != nil || batch == nil {
+			r.attemptEnded(err)
+			continue
+		}
+		r.batchesRead++
+		// Any received batch or heartbeat restores the retry budget (spec T5a).
+		r.attempts = 0
+
+		if len(batch.Records) == 0 {
+			// A heartbeat (spec R7).
+			r.stateMu.Lock()
+			r.nextSeq, r.nextTS, r.hasNextSeq = batch.Tail.SeqNum, batch.Tail.Timestamp, true
+			if r.lastTailAt.IsZero() {
+				r.lastTailAt = time.Now()
+			}
+			tail := *batch.Tail
+			r.lastTail = &tail
+			r.position = &StreamPosition{SeqNum: tail.SeqNum, Timestamp: tail.Timestamp}
+			r.caughtUp = true
+			r.stateMu.Unlock()
+			r.afterBatch()
+			if stopWhenCaughtUp {
+				return nil, fetchedCaughtUp
+			}
+			continue
+		}
+
+		// Count every record toward limits and the resume cursor, including
+		// command records filtered out of delivery.
+		var meteredBytes uint64
+		for _, record := range batch.Records {
+			meteredBytes += MeteredSequencedRecordBytes(record)
+		}
+		last := batch.Records[len(batch.Records)-1]
+		r.advanceState(uint64(len(batch.Records)), meteredBytes, last)
+		fetched := &fetchedBatch{
+			tail: batch.Tail,
+			end:  StreamPosition{SeqNum: last.SeqNum + 1, Timestamp: last.Timestamp},
+		}
+		if r.baseOpts != nil && r.baseOpts.IgnoreCommandRecords {
+			batch.filterCommandRecords()
+		}
+		fetched.records = batch.Records
+		r.afterBatch()
+
+		if len(fetched.records) == 0 {
+			r.applyBatchEnd(fetched)
+			if r.attempt == nil && r.limitsReached() {
+				r.end(nil)
+				return nil, fetchEnded
+			}
+			if stopWhenCaughtUp && r.IsCaughtUp() {
+				return nil, fetchedCaughtUp
+			}
+			continue
+		}
+		return fetched, fetchedRecords
+	}
+}
+
+// afterBatch ends the attempt once count or bytes is exhausted (spec R10c), or
+// hands over to a new request when the server advises it (spec T6a).
+func (r *streamReader) afterBatch() {
+	if r.attempt == nil {
+		return
+	}
+	advised := r.attempt.reconnectAdvised()
+	if advised {
+		r.attempt.capture.poison()
+	}
+	if r.limitsReached() || r.attempt.expired {
+		// expired: the heartbeat timer fired as this frame arrived, which
+		// canceled the request; move to a new one without counting a failure.
+		r.closeAttempt()
+		return
+	}
+	if advised {
+		if r.advisedReconnects.shouldReconnect(time.Now()) {
+			r.advisedReconnects.record(time.Now())
+			logDebug(r.logger, "s2 read session reconnecting on server advice",
+				"stream", string(r.streamClient.name),
+				"advised_reconnects", r.advisedReconnects.count)
+			r.closeAttempt()
+			return
+		}
+		r.attempt.declined = true
+	}
+}
+
+// applyBatchEnd sets the state for a batch whose records have all been
+// delivered or filtered out.
+func (r *streamReader) applyBatchEnd(b *fetchedBatch) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	if b.tail != nil {
+		tail := *b.tail
+		r.lastTail = &tail
+	}
+	end := b.end
+	r.position = &end
+	r.caughtUp = b.tail != nil && b.end.SeqNum == b.tail.SeqNum
+}
+
+// deliver sets the state for handing record i of b to the caller (spec R7):
+// the first record also takes the batch's tail.
+func (r *streamReader) deliver(b *fetchedBatch, i int) {
+	if i == len(b.records)-1 {
+		r.applyBatchEnd(b)
+		return
+	}
+	rec := b.records[i]
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	if i == 0 && b.tail != nil {
+		tail := *b.tail
+		r.lastTail = &tail
+	}
+	r.position = &StreamPosition{SeqNum: rec.SeqNum + 1, Timestamp: rec.Timestamp}
+	r.caughtUp = b.tail != nil && rec.SeqNum+1 == b.tail.SeqNum
+}
+
+// attemptEnded handles the end of an attempt: err is nil for a clean end.
+func (r *streamReader) attemptEnded(err error) {
+	opts := r.attemptOpts
+	r.closeAttempt()
+	if r.ctx.Err() != nil {
 		return
 	}
 	if err == nil {
-		err = newSessionClosedError(nil)
-	} else {
-		c.tail = nil
+		// A resumed request that sent a reduced wait, fetched a record, and
+		// still has wait left continues on a new request without backoff
+		// (spec R10d, apart from its caught-up check).
+		if r.shouldContinueAfterReducedWait(opts, r.recordsRead > r.recordsAtStart) {
+			if next := r.buildAttemptOptions(0); next != nil && next.Wait != nil && *next.Wait > 0 {
+				r.attempts = 0
+				return
+			}
+		}
+		r.end(nil)
+		return
 	}
-	c.terminalErr = err
-	for _, result := range c.pending {
-		result.err = err
-		close(result.done)
+
+	progressed := r.batchesRead > r.batchesAtStart
+	// A drain is a planned handover only if the request made progress;
+	// otherwise it counts as a retry, so a server that keeps draining
+	// exhausts the budget instead of being redialed forever (spec T6).
+	if isServerDraining(err) && progressed {
+		logDebug(r.logger, "s2 read session reconnecting while server drains", "stream", string(r.streamClient.name))
+		return
 	}
-	c.pending = nil
+	// Once count or bytes is exhausted, a lost connection ends the session
+	// cleanly instead of opening another request (spec R10c).
+	if r.recordsRead > 0 && r.limitsReached() && isRetryableReadError(r.ctx, err) {
+		r.end(nil)
+		return
+	}
+
+	r.attempts++
+	if !isRetryableReadError(r.ctx, err) || r.attempts >= r.maxAttempts() {
+		logDebug(r.logger, "s2 read session failed",
+			"stream", string(r.streamClient.name),
+			"consecutive_failures", r.attempts,
+			"max_attempts", r.maxAttempts(),
+			"error", err)
+		r.end(r.op.fail(err, r.attempts))
+		return
+	}
+	cfg := r.retryConfig
+	if cfg == nil {
+		cfg = DefaultRetryConfig
+	}
+	r.backoff = calculateRetryBackoff(cfg, r.attempts)
+	logDebug(r.logger, "s2 read session retrying",
+		"stream", string(r.streamClient.name),
+		"consecutive_failures", r.attempts,
+		"max_attempts", r.maxAttempts(),
+		"delay", r.backoff,
+		"error", err)
 }
 
-// finish ends the caught-up state once iteration ends (spec R7c): the session
-// is no longer caught up, and later futures fail with the session's failure
-// or a *SessionClosedError.
-func (c *caughtUpState) finish() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.tail = nil
-	if c.terminalErr == nil {
-		c.terminalErr = newSessionClosedError(nil)
+// openAttempt sends a request and waits for its response to begin.
+func (r *streamReader) openAttempt() error {
+	opts := r.buildAttemptOptions(0)
+	logDebug(r.logger, "s2 read session attempt", "stream", string(r.streamClient.name), "attempt", r.attempts+1)
+	r.attemptOpts = opts
+	r.batchesAtStart = r.batchesRead
+	r.recordsAtStart = r.recordsRead
+
+	path := fmt.Sprintf("/streams/%s/records", url.PathEscape(string(r.streamClient.name)))
+	if query := buildReadQueryParams(opts); query != "" {
+		path += "?" + query
 	}
-	for _, result := range c.pending {
-		result.err = c.terminalErr
-		close(result.done)
+	ctx, capture := capturePoisonHandle(withAttempt(r.ctx, r.attempts+1))
+	attemptCtx, cancel := context.WithCancelCause(ctx)
+	fail := func(err error) error {
+		cancel(nil)
+		return err
 	}
-	c.pending = nil
+
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, r.streamClient.basinClient.baseURL+path, nil)
+	if err != nil {
+		return fail(newValidationError(fmt.Sprintf("cannot create request: %v", err)))
+	}
+	req.Header.Set("Authorization", "Bearer "+r.streamClient.basinClient.accessToken)
+	req.Header.Set("Accept", "application/protobuf")
+	if encoding := r.streamClient.basinClient.compression.AcceptEncoding(); encoding != "" {
+		req.Header.Set("Accept-Encoding", encoding)
+	}
+	req.Header.Set("Content-Type", "s2s/proto")
+	if basinName := r.streamClient.basinClient.basinHeaderValue(); basinName != "" {
+		req.Header.Set("s2-basin", basinName)
+	}
+	setEncryptionKeyHeader(req.Header, r.streamClient.encryptionKey)
+	if opts != nil {
+		if err := setStreamConfigHeader(req.Header, opts.StreamConfig); err != nil {
+			return fail(err)
+		}
+	}
+
+	// Spec T7b: bound the wait until a 2xx response begins, or until a non-2xx
+	// body is read. The heartbeat timeout covers the 2xx body.
+	requestTimeout := r.streamClient.basinClient.requestTimeout
+	if requestTimeout <= 0 {
+		requestTimeout = defaultRequestTimeout
+	}
+	responseTimer := time.AfterFunc(requestTimeout, func() { cancel(errReadRequestTimeout) })
+	defer responseTimer.Stop()
+	// An error decoded in full before the timer fired is kept, and so is a
+	// non-2xx response whose body the timer cut off (spec T7).
+	timedOut := func(err error) bool {
+		var classified S2Error
+		return errors.Is(context.Cause(attemptCtx), errReadRequestTimeout) && !errors.As(err, &classified)
+	}
+	timeoutErr := &TimeoutError{Message: fmt.Sprintf("read session request timed out after %v", requestTimeout)}
+
+	resp, err := r.streamClient.getHTTPClient().Do(req)
+	if err != nil {
+		if timedOut(err) {
+			return fail(timeoutErr)
+		}
+		if r.ctx.Err() != nil {
+			return fail(r.ctx.Err())
+		}
+		logDebug(r.logger, "s2 read session connect error", "stream", string(r.streamClient.name), "error", err)
+		return fail(transportError(err, "read session"))
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		logDebug(r.logger, "s2 read session http status", "stream", string(r.streamClient.name), "status", resp.StatusCode)
+		err := parseHTTPError(resp)
+		if timedOut(err) {
+			return fail(timeoutErr)
+		}
+		if shouldRetireConnection(err) {
+			capture.poison()
+		}
+		if r.isStopCondition416(opts, err) {
+			cancel(nil)
+			r.end(nil)
+			return nil
+		}
+		return fail(err)
+	}
+	if !responseTimer.Stop() {
+		_ = resp.Body.Close()
+		return fail(timeoutErr) // fired as the response began
+	}
+	// Closing, aborting, or a heartbeat timeout cancels attemptCtx from
+	// another goroutine; closing the body unblocks a pending read even on a
+	// transport that ignores cancellation.
+	context.AfterFunc(attemptCtx, func() { _ = resp.Body.Close() })
+	r.attempt = &readAttempt{
+		ctx:     attemptCtx,
+		cancel:  cancel,
+		body:    resp.Body,
+		frames:  internalframing.NewFrameReader(resp.Body),
+		capture: capture,
+		opts:    opts,
+	}
+	return nil
 }
 
-func (c *caughtUpState) newFuture() *CaughtUpFuture {
-	result := &caughtUpResult{done: make(chan struct{})}
-	future := &CaughtUpFuture{result: result}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.tail != nil {
-		result.tail = *c.tail
-		close(result.done)
-		return future
+// nextBatch reads the next valid batch on the current attempt. It returns a
+// nil batch once the attempt ends: with a nil error for a clean end.
+func (r *streamReader) nextBatch() (*ReadBatch, error) {
+	a := r.attempt
+	// The heartbeat timeout counts only time spent waiting on the network
+	// (spec T7d). A frame that finished reading is kept even if the timer
+	// fired meanwhile, but the timer canceled the request, so the session
+	// moves on to a new one.
+	timer := time.AfterFunc(tailWatchdogTimeout, func() { a.cancel(errHeartbeatTimeout) })
+	frame, err := a.frames.ReadFrame()
+	a.expired = !timer.Stop() && err == nil
+	a.lastFrame = frame
+
+	if err != nil {
+		if r.ctx.Err() != nil {
+			return nil, r.ctx.Err()
+		}
+		if errors.Is(context.Cause(a.ctx), errHeartbeatTimeout) {
+			return nil, &TimeoutError{Message: fmt.Sprintf("no batch received for %.0f seconds", tailWatchdogTimeout.Seconds())}
+		}
+		if err == io.EOF && hasReadStopOption(a.opts) {
+			return nil, nil
+		}
+		// The server ends a response cleanly only on a stop condition, so
+		// any other end means the connection was lost, as does a response
+		// cut off mid-frame (spec T9).
+		if errors.Is(err, internalframing.ErrMalformedFrame) {
+			return nil, makeProtocolError(err, "read session frame")
+		}
+		logDebug(r.logger, "s2 read session response ended", "stream", string(r.streamClient.name), "error", err)
+		return nil, makeConnectionLostError(err, "read session")
 	}
-	if c.terminalErr != nil {
-		result.err = c.terminalErr
-		close(result.done)
-		return future
+
+	body, err := frame.DecompressedBody()
+	if err != nil {
+		return nil, makeProtocolError(err, "read session frame decompression")
 	}
-	c.pending = append(c.pending, result)
-	return future
+	if frame.Terminal {
+		if frame.StatusCode == nil || *frame.StatusCode < 300 || *frame.StatusCode > 599 {
+			return nil, makeProtocolError(
+				fmt.Errorf("terminal frame status out of range: %s", formatTerminalStatus(frame.StatusCode)),
+				"read session terminal frame",
+			)
+		}
+		logDebug(r.logger, "s2 read session terminal error", "stream", string(r.streamClient.name), "status", *frame.StatusCode)
+		err := decodeAPIError(*frame.StatusCode, body)
+		if shouldRetireConnection(err) {
+			a.capture.poison()
+		}
+		if r.isStopCondition416(a.opts, err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	batch, err := parseReadBatch(body)
+	if err != nil {
+		return nil, err
+	}
+	logDebug(r.logger, "s2 read session batch", "stream", string(r.streamClient.name), "records", len(batch.Records))
+	if err := r.checkBatch(batch); err != nil {
+		return nil, err
+	}
+	if batch.Tail != nil && len(batch.Records) > 0 {
+		r.stateMu.Lock()
+		if r.lastTailAt.IsZero() {
+			r.lastTailAt = time.Now()
+		}
+		r.stateMu.Unlock()
+	}
+	return batch, nil
 }
 
+func (a *readAttempt) reconnectAdvised() bool {
+	return a.lastFrame != nil && a.lastFrame.ReconnectAdvised && !a.declined
+}
+
+// ReadSession reads records from a stream as the caller iterates it, reading
+// from the network only inside [ReadSession.Next] and [ReadSession.UntilCaughtUp].
+// Call those from one goroutine at a time. [ReadSession.Close] and canceling
+// the opening context work from any goroutine.
 type ReadSession struct {
-	reader              *streamReader
-	pending             []SequencedRecord
-	pendingCaughtUpTail *StreamPosition
-	pendingConsumed     chan struct{}
-	pendingNext         *StreamPosition
-	current             SequencedRecord
-	// position advances as records are returned by Next, so buffered records
-	// that were never returned are read again on resume.
-	position atomic.Pointer[StreamPosition]
-	err      error
-	closed   atomic.Bool
-	// finished is set once Next has returned false on its own.
-	finished bool
-	// readerDone is set once errorCh yields; readerErr is surfaced after
-	// buffered records are drained.
-	readerDone bool
-	readerErr  error
+	reader  *streamReader
+	batch   *fetchedBatch
+	index   int
+	current SequencedRecord
+	err     error
 }
 
-// Opens a streaming read session.
+// Opens a streaming read session. It sends no request until you call Next or
+// iterate UntilCaughtUp.
 // Call Close when done consuming records.
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
 	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
@@ -139,227 +616,152 @@ func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*Rea
 	return &ReadSession{reader: reader}, nil
 }
 
-// Blocks until a record is available, the context is done, or the
-// session encounters a fatal error. When it returns true, Record() yields
-// the fetched record. When it returns false, call Err().
+type advanceResult int
+
+const (
+	advancedRecord advanceResult = iota
+	advancedCaughtUp
+	advancedEnd
+)
+
+// advance moves iteration to the next record.
+func (s *ReadSession) advance(stopWhenCaughtUp bool) advanceResult {
+	r := s.reader
+	if r.ended {
+		s.err = r.endErr
+		return advancedEnd
+	}
+	if r.ctx.Err() != nil {
+		// Closing or aborting discards records fetched but not delivered
+		// (spec R9).
+		s.batch = nil
+		r.endCanceled()
+		s.err = r.endErr
+		return advancedEnd
+	}
+	if s.batch == nil {
+		batch, outcome := r.fetch(stopWhenCaughtUp)
+		switch outcome {
+		case fetchEnded:
+			s.err = r.endErr
+			return advancedEnd
+		case fetchedCaughtUp:
+			return advancedCaughtUp
+		}
+		s.batch, s.index = batch, 0
+	}
+
+	i := s.index
+	s.current = s.batch.records[i]
+	r.deliver(s.batch, i)
+	s.batch.records[i] = SequencedRecord{} // release delivered records
+	s.index++
+	if s.index == len(s.batch.records) {
+		s.batch = nil
+		// A count or bytes stop settles on its final record (spec R10c).
+		if r.attempt == nil && r.limitsReached() {
+			r.end(nil)
+		}
+	}
+	return advancedRecord
+}
+
+// Blocks until a record is available or the session ends. When it returns
+// true, Record() yields the record. When it returns false, call Err().
 func (s *ReadSession) Next() bool {
-	if s == nil || s.reader == nil || s.err != nil {
+	if s == nil || s.reader == nil {
 		return false
 	}
-	if s.closed.Load() {
-		s.failIfClosedEarly()
-		return false
-	}
-
-	if s.yieldPending() {
-		return true
-	}
-
 	for {
-		// Once the reader reports how it ended it has stopped producing, and
-		// recordsCh closes right after. Records it already buffered were
-		// counted in NextReadPosition, so deliver them before ending.
-		errorCh := s.reader.errorCh
-		if s.readerDone {
-			errorCh = nil
+		switch s.advance(false) {
+		case advancedRecord:
+			return true
+		case advancedEnd:
+			return false
 		}
+	}
+}
 
-		select {
-		case delivery, ok := <-s.reader.recordsCh:
-			if !ok {
-				s.end()
-				return false
-			}
-			if s.closed.Load() {
-				// Fetched but undelivered records are dropped (spec R9b).
-				if len(delivery.records) > 0 {
-					s.err = s.reader.op.fail(newSessionClosedError(nil), 0)
-				} else {
-					s.failIfClosedEarly()
+// UntilCaughtUp iterates the session's records until it is caught up with the
+// stream's tail (spec R8). It ends with no records if the session is already
+// caught up. Ending, or breaking out of the loop, leaves the session open, so
+// later calls to Next continue from the next record. If the session ends with
+// an error, the loop yields it and stops, and Err returns it too. If a stop
+// condition ends the session first, the loop stops with no error and
+// IsCaughtUp stays false.
+func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
+	return func(yield func(SequencedRecord, error) bool) {
+		if s == nil || s.reader == nil {
+			return
+		}
+		for !s.IsCaughtUp() {
+			switch s.advance(true) {
+			case advancedCaughtUp:
+				return
+			case advancedEnd:
+				if s.err != nil {
+					yield(SequencedRecord{}, s.err)
 				}
-				return false
+				return
 			}
-			s.stashDelivery(delivery)
-			if s.yieldPending() {
-				return true
+			if !yield(s.current, nil) {
+				return
 			}
-
-		case err := <-errorCh:
-			s.readerDone = true
-			s.readerErr = err
 		}
 	}
 }
 
-// end finishes iteration once the reader has delivered everything it fetched.
-func (s *ReadSession) end() {
-	if !s.readerDone {
-		select {
-		case err := <-s.reader.errorCh:
-			s.readerErr = err
-		default:
-		}
-	}
-	s.err = s.readerErr
-	// The reader ended because the caller closed the session.
-	if s.err == nil && s.closed.Load() && !s.reader.stoppedCleanly.Load() {
-		s.err = s.reader.op.fail(newSessionClosedError(nil), 0)
-	}
-	s.finished = true
-	s.Close()
-}
-
-// failIfClosedEarly fails iteration after a caller close and drops undelivered
-// records (spec R9b), unless every fetched record was already delivered, in
-// which case the reader's own end has locked in (spec R9). Close stops the
-// reader, so recordsCh closes promptly; deciding only after it has keeps this
-// check and the reader's outcome consistent.
-func (s *ReadSession) failIfClosedEarly() {
-	if s.finished || s.err != nil {
-		return
-	}
-	undelivered := len(s.pending) > 0
-	for delivery := range s.reader.recordsCh {
-		undelivered = undelivered || len(delivery.records) > 0
-	}
-	if undelivered {
-		s.err = s.reader.op.fail(newSessionClosedError(nil), 0)
-		s.pending = nil
-		return
-	}
-	s.end()
-}
-
-func (s *ReadSession) stashDelivery(delivery readDelivery) {
-	s.pending = delivery.records
-	s.pendingCaughtUpTail = delivery.caughtUpTail
-	s.pendingConsumed = delivery.consumed
-	s.pendingNext = delivery.next
-	if len(s.pending) == 0 {
-		s.finishDelivery()
-	}
-}
-
-func (s *ReadSession) yieldPending() bool {
-	if len(s.pending) == 0 {
-		return false
-	}
-	s.current = s.pending[0]
-	s.pending[0] = SequencedRecord{} // release references so consumed records can be collected
-	s.pending = s.pending[1:]
-	s.position.Store(&StreamPosition{SeqNum: s.current.SeqNum + 1, Timestamp: s.current.Timestamp})
-	if len(s.pending) == 0 {
-		s.finishDelivery()
-	}
-	return true
-}
-
-func (s *ReadSession) finishDelivery() {
-	if s.pendingNext != nil {
-		s.position.Store(s.pendingNext)
-		s.pendingNext = nil
-	}
-	if s.pendingCaughtUpTail != nil {
-		s.reader.caughtUp.setCaughtUp(*s.pendingCaughtUpTail)
-		s.pendingCaughtUpTail = nil
-	}
-	if s.pendingConsumed != nil {
-		close(s.pendingConsumed)
-		s.pendingConsumed = nil
-	}
-}
-
-// Returns the most recent record fetched by Next.
+// Returns the record that Next last returned.
 func (s *ReadSession) Record() SequencedRecord {
 	return s.current
 }
 
-// Reports the terminal error (if any) that caused Next to stop.
+// Reports the error, if any, that ended the session.
 func (s *ReadSession) Err() error {
 	return s.err
 }
 
-// Stops the session. Unless iteration already ended on a stop condition or
-// error, a pending or later Next returns false and Err returns
-// a *SessionClosedError; records fetched but not yet returned are dropped.
+// Stops the session. Unless it already ended on a stop condition or error,
+// Next then returns false and Err returns a *SessionClosedError; records
+// fetched but not yet returned are dropped. Safe to call from any goroutine.
 func (s *ReadSession) Close() error {
 	if s == nil || s.reader == nil {
 		return nil
 	}
-	if s.closed.Swap(true) {
-		return nil
-	}
-	return s.reader.Close()
+	s.reader.cancel(errReaderClosed)
+	return nil
 }
 
-// IsCaughtUp reports whether the session has fetched through its latest reported tail.
-// It becomes false after a gap, a batch without a tail, a reconnect, or once
-// iteration ends.
-// Ignored command records count toward progress.
-// Use [StreamClient.CheckTail] for the current stream tail.
+// IsCaughtUp reports whether the latest message the session received showed
+// it had read up to the stream's tail (spec R7c). Ignored command records
+// count toward progress. Use [StreamClient.CheckTail] for the current tail.
 func (s *ReadSession) IsCaughtUp() bool {
 	if s == nil || s.reader == nil {
 		return false
 	}
-	return s.reader.caughtUp.isCaughtUp()
+	return s.reader.IsCaughtUp()
 }
 
-// CaughtUp returns a future for the next caught-up state.
-// It is ready immediately if the session is already caught up.
-// It remains pending across reconnects.
-// Call CaughtUp again after the session falls behind.
-func (s *ReadSession) CaughtUp() *CaughtUpFuture {
-	if s == nil || s.reader == nil {
-		return &CaughtUpFuture{}
-	}
-	future := s.reader.caughtUp.newFuture()
-	future.op = s.reader.op
-	return future
-}
-
-// CaughtUpFuture represents one caught-up state.
-type CaughtUpFuture struct {
-	result *caughtUpResult
-	op     opScope
-}
-
-// Wait returns the tail captured by the future.
-// It returns the read error or a *SessionClosedError if the session ends first.
-// Canceling ctx stops this call. The future can be waited on again.
-func (f *CaughtUpFuture) Wait(ctx context.Context) (StreamPosition, error) {
-	if f == nil || f.result == nil {
-		return StreamPosition{}, newSessionClosedError(nil)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	select {
-	case <-f.result.done:
-		return f.result.tail, f.op.fail(f.result.err, 0)
-	default:
-	}
-	select {
-	case <-f.result.done:
-		return f.result.tail, f.op.fail(f.result.err, 0)
-	case <-ctx.Done():
-		return StreamPosition{}, f.op.fail(newAbortedError(ctx.Err()), 0)
-	}
+func (r *streamReader) IsCaughtUp() bool {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	return r.caughtUp
 }
 
 // Returns the position after the last record returned by Next, if known.
 // Resuming from it reads every record Next has not yet returned. Ignored
-// command records are included in this position. Safe to call concurrently
-// with Next.
+// command records are included in this position.
 func (s *ReadSession) NextReadPosition() *StreamPosition {
-	if s == nil {
+	if s == nil || s.reader == nil {
 		return nil
 	}
-	pos := s.position.Load()
-	if pos == nil {
+	s.reader.stateMu.RLock()
+	defer s.reader.stateMu.RUnlock()
+	if s.reader.position == nil {
 		return nil
 	}
-	copy := *pos
-	return &copy
+	pos := *s.reader.position
+	return &pos
 }
 
 // Returns the last observed tail position, if known.
@@ -367,5 +769,11 @@ func (s *ReadSession) LastObservedTail() *StreamPosition {
 	if s == nil || s.reader == nil {
 		return nil
 	}
-	return s.reader.LastObservedTail()
+	s.reader.stateMu.RLock()
+	defer s.reader.stateMu.RUnlock()
+	if s.reader.lastTail == nil {
+		return nil
+	}
+	tail := *s.reader.lastTail
+	return &tail
 }

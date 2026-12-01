@@ -115,6 +115,20 @@ Read session
 		fmt.Printf("next time, start from seq %d\n", pos.SeqNum)
 	}
 
+A session reads from the network only while Next or UntilCaughtUp runs, and
+doesn't fetch records ahead of you. Call them from one goroutine at a time.
+
+To read the records already in a stream and then stop, use UntilCaughtUp on a
+new session. It stops once the session reaches the stream's tail and leaves the
+session open, so you can keep reading new records with Next afterwards:
+
+	for rec, err := range session.UntilCaughtUp() {
+		if err != nil {
+			log.Fatal(err)
+		}
+		// process rec
+	}
+
 Unary Read
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{

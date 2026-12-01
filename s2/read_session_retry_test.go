@@ -195,19 +195,13 @@ func TestReadSessionMaxAttempts(t *testing.T) {
 		basinClient: basinClient,
 	}
 
-	reader, err := streamClient.newStreamReader(context.Background(), &ReadOptions{Count: Uint64(1)})
+	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Count: Uint64(1)})
 	if err != nil {
-		t.Fatalf("failed to create reader: %v", err)
+		t.Fatalf("failed to open read session: %v", err)
 	}
-	defer reader.Close()
-
-	select {
-	case err := <-reader.errorCh:
-		if err == nil {
-			t.Fatalf("expected error after max attempts")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for read session error")
+	defer session.Close()
+	if session.Next() || session.Err() == nil {
+		t.Fatalf("expected an error after max attempts, got %v", session.Err())
 	}
 
 	if rt.calls != 2 {
