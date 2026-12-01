@@ -2663,17 +2663,16 @@ func TestRead_MultipleStartParams(t *testing.T) {
 
 	stream := basin.Stream(streamName)
 
-	// Try to read with both seq_num and timestamp - should be an error
+	// The SDK rejects more than one start before sending (spec R1).
 	_, err = stream.Read(ctx, &s2.ReadOptions{
 		SeqNum:    s2.Ptr[uint64](0),
 		Timestamp: s2.Ptr[uint64](0),
 	})
 
-	var s2Err *s2.ServerError
-	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
-		t.Errorf("Expected 422 error for mutually exclusive start params, got: %v", err)
+	var validationErr *s2.ValidationError
+	if !errors.As(err, &validationErr) {
+		t.Errorf("Expected ValidationError for mutually exclusive start params, got: %v", err)
 	}
-	t.Logf("Got expected error: %v", err)
 }
 
 func TestFence_SetToken(t *testing.T) {
