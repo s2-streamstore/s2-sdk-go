@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1177,5 +1178,93 @@ func TestReadSessionAbortAfterCloseKeepsClose(t *testing.T) {
 		if err := session.Err(); !isSessionClosed(err) {
 			t.Fatalf("expected SessionClosedError, got %v", err)
 		}
+	}
+}
+
+// countingFrameBody hands out one frame per Read and counts the reads.
+type countingFrameBody struct {
+	frames [][]byte
+	reads  atomic.Int32
+}
+
+func (b *countingFrameBody) Read(p []byte) (int, error) {
+	i := int(b.reads.Add(1)) - 1
+	if i >= len(b.frames) {
+		return 0, io.EOF
+	}
+	return copy(p, b.frames[i]), nil
+}
+
+func (b *countingFrameBody) Close() error { return nil }
+
+// A session sends no request until iteration pulls, and reads only the frames
+// iteration needs.
+//
+// spec: r1 R5, R6b
+func TestReadSessionReadsOnlyWhenIterated(t *testing.T) {
+	body := &countingFrameBody{}
+	for i := range 5 {
+		body.frames = append(body.frames, buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: uint64(i)}}))
+	}
+	var requests atomic.Int32
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
+	})
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+
+	time.Sleep(20 * time.Millisecond)
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("expected no request before iteration, got %d", n)
+	}
+	if !session.Next() || session.Record().SeqNum != 0 {
+		t.Fatalf("expected record 0, err=%v", session.Err())
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := body.reads.Load(); n != 1 {
+		t.Fatalf("expected only the first frame read, got %d reads", n)
+	}
+}
+
+// spec: r1 R8, R8a, R8b
+func TestReadSessionUntilCaughtUpStopsAtTailAndStaysOpen(t *testing.T) {
+	var body bytes.Buffer
+	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 0}, {SeqNum: 1}}, &pb.StreamPosition{SeqNum: 3}))
+	body.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 3, Timestamp: 30}))
+	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 3, Timestamp: 30}}, nil))
+	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+
+	collect := func() []uint64 {
+		var got []uint64
+		for record, err := range session.UntilCaughtUp() {
+			if err != nil {
+				t.Fatalf("until caught up: %v", err)
+			}
+			got = append(got, record.SeqNum)
+		}
+		return got
+	}
+	// Records 0 and 1 leave the session one behind the tail, so it keeps
+	// pulling until the heartbeat catches it up, and stops before record 3.
+	if got := collect(); !slices.Equal(got, []uint64{0, 1}) {
+		t.Fatalf("expected records [0 1], got %v", got)
+	}
+	if !session.IsCaughtUp() {
+		t.Fatal("expected the session to be caught up")
+	}
+	if got := collect(); len(got) != 0 {
+		t.Fatalf("expected no records once caught up, got %v", got)
+	}
+	if !session.Next() || session.Record().SeqNum != 3 {
+		t.Fatalf("expected Next to continue with record 3, err=%v", session.Err())
 	}
 }
