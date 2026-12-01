@@ -149,84 +149,6 @@ func (b *failingReadBody) Close() error {
 	return nil
 }
 
-type retryReadRoundTripper struct {
-	firstBody     io.ReadCloser
-	secondBody    []byte
-	secondStarted chan struct{}
-	releaseSecond <-chan struct{}
-	calls         int
-}
-
-func (r *retryReadRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	r.calls++
-	call := r.calls
-
-	if call == 1 {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       r.firstBody,
-			Header:     make(http.Header),
-			Request:    req,
-		}, nil
-	}
-	if call != 2 {
-		return nil, errors.New("unexpected extra read attempt")
-	}
-
-	close(r.secondStarted)
-	select {
-	case <-r.releaseSecond:
-	case <-req.Context().Done():
-		return nil, req.Context().Err()
-	}
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(bytes.NewReader(r.secondBody)),
-		Header:     make(http.Header),
-		Request:    req,
-	}, nil
-}
-
-type retryRead struct {
-	session       *ReadSession
-	failFirst     chan struct{}
-	secondStarted chan struct{}
-	releaseSecond chan struct{}
-}
-
-func newRetryRead(t *testing.T, first, second []byte) *retryRead {
-	t.Helper()
-
-	r := &retryRead{
-		failFirst:     make(chan struct{}),
-		secondStarted: make(chan struct{}),
-		releaseSecond: make(chan struct{}),
-	}
-	rt := &retryReadRoundTripper{
-		firstBody:     newFailingReadBody(first, r.failFirst),
-		secondBody:    second,
-		secondStarted: r.secondStarted,
-		releaseSecond: r.releaseSecond,
-	}
-	var err error
-	r.session, err = newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
-	if err != nil {
-		t.Fatalf("open read session: %v", err)
-	}
-	t.Cleanup(func() { _ = r.session.Close() })
-	return r
-}
-
-func (r *retryRead) startRetry(t *testing.T, ctx context.Context) {
-	t.Helper()
-	close(r.failFirst)
-	select {
-	case <-r.secondStarted:
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for retry")
-	}
-}
-
 // Close from another goroutine interrupts a Next blocked on the network.
 //
 // spec: r1 R9b
@@ -260,47 +182,6 @@ func TestReadSessionCloseInterruptsBlockedNext(t *testing.T) {
 	// Only a stop condition ends iteration cleanly (spec R9b).
 	if err := session.Err(); !isSessionClosed(err) || err.Error() != "read_session (stream=test): session closed" {
 		t.Fatalf("expected the read session's SessionClosedError after close, got %v", err)
-	}
-}
-
-func TestReadBatchCaughtUp(t *testing.T) {
-	tests := []struct {
-		name  string
-		batch ReadBatch
-		want  bool
-	}{
-		{
-			name:  "heartbeat",
-			batch: ReadBatch{Tail: &StreamPosition{SeqNum: 5}},
-			want:  true,
-		},
-		{
-			name: "last record reaches tail",
-			batch: ReadBatch{
-				Records: []SequencedRecord{{SeqNum: 3}, {SeqNum: 4}},
-				Tail:    &StreamPosition{SeqNum: 5},
-			},
-			want: true,
-		},
-		{
-			name: "gap remains",
-			batch: ReadBatch{
-				Records: []SequencedRecord{{SeqNum: 1}},
-				Tail:    &StreamPosition{SeqNum: 5},
-			},
-		},
-		{
-			name:  "tail omitted",
-			batch: ReadBatch{Records: []SequencedRecord{{SeqNum: 4}}},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := readBatchCaughtUp(&tt.batch); got != tt.want {
-				t.Fatalf("expected %t, got %t", tt.want, got)
-			}
-		})
 	}
 }
 

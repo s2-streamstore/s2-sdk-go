@@ -364,14 +364,6 @@ func (r *streamReader) isStopCondition416(opts *ReadOptions, err error) bool {
 	return true
 }
 
-func readBatchCaughtUp(batch *ReadBatch) bool {
-	if batch.Tail == nil {
-		return false
-	}
-	n := len(batch.Records)
-	return n == 0 || batch.Records[n-1].SeqNum+1 == batch.Tail.SeqNum
-}
-
 func hasReadStopOption(opts *ReadOptions) bool {
 	return opts != nil && (opts.Count != nil || opts.Bytes != nil || opts.Until != nil || opts.Wait != nil)
 }
