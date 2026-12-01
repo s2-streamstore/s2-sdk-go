@@ -720,7 +720,11 @@ func TestReadSessionMaxAttemptsOneDoesNotRetryAfterProgress(t *testing.T) {
 	}
 }
 
-func TestReadSessionStopCondition416ClosesCleanly(t *testing.T) {
+// A 416 fails the session, even on a resumed request, and its tail doesn't
+// change session state.
+//
+// spec: r1 E2b, R7, T9
+func TestReadSessionResumed416Fails(t *testing.T) {
 	firstBody := buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{
 		{SeqNum: 0, Body: []byte("a")},
 	}, &pb.StreamPosition{SeqNum: 5, Timestamp: 10})
@@ -755,12 +759,12 @@ func TestReadSessionStopCondition416ClosesCleanly(t *testing.T) {
 	}
 	close(failFirst)
 	if session.Next() {
-		t.Fatal("expected clean stop on resumed 416")
+		t.Fatal("expected the resumed 416 to end the session")
 	}
-	if err := session.Err(); err != nil {
-		t.Fatalf("expected nil error on stop-condition 416, got %v", err)
+	var unwritten *ReadUnwrittenError
+	if !errors.As(session.Err(), &unwritten) {
+		t.Fatalf("expected ReadUnwrittenError, got %v", session.Err())
 	}
-	// A 416 never changes session state, even with a tail (spec R7).
 	if pos := session.NextReadPosition(); pos == nil || pos.SeqNum != 1 {
 		t.Fatalf("expected NextReadPosition 1, got %+v", pos)
 	}

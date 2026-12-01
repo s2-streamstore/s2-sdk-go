@@ -73,7 +73,6 @@ type streamReader struct {
 	nextSeq     uint64
 	nextTS      uint64
 	hasNextSeq  bool
-	hasNextTS   bool
 	recordsRead uint64
 	bytesRead   uint64
 }
@@ -153,8 +152,9 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 		retryConfig:   retryCfg,
 		logger:        s.basinClient.logger,
 	}
-	// An unclamped seq_num start is known before any message (spec R7a).
-	// Other starts stay unknown until the server reports a position.
+	// An unclamped seq_num start is known before any message (spec R7a);
+	// its timestamp stays 0, which checks nothing. Other starts stay unknown
+	// until the server reports a position.
 	if opts != nil && opts.SeqNum != nil && (opts.Clamp == nil || !*opts.Clamp) {
 		r.nextSeq, r.hasNextSeq = *opts.SeqNum, true
 		r.position = &StreamPosition{SeqNum: *opts.SeqNum}
@@ -249,7 +249,7 @@ func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome
 		if len(batch.Records) == 0 {
 			// A heartbeat (spec R7).
 			r.stateMu.Lock()
-			r.nextSeq, r.nextTS, r.hasNextSeq, r.hasNextTS = batch.Tail.SeqNum, batch.Tail.Timestamp, true, true
+			r.nextSeq, r.nextTS, r.hasNextSeq = batch.Tail.SeqNum, batch.Tail.Timestamp, true
 			if r.lastTailAt.IsZero() {
 				r.lastTailAt = time.Now()
 			}
@@ -493,11 +493,6 @@ func (r *streamReader) openAttempt() error {
 		if shouldRetireConnection(err) {
 			capture.poison()
 		}
-		if r.isStopCondition416(opts, err) {
-			cancel(nil)
-			r.end(nil)
-			return nil
-		}
 		return fail(err)
 	}
 	if !responseTimer.Stop() {
@@ -567,9 +562,6 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 		err := decodeAPIError(*frame.StatusCode, body)
 		if shouldRetireConnection(err) {
 			a.capture.poison()
-		}
-		if r.isStopCondition416(a.opts, err) {
-			return nil, nil
 		}
 		return nil, err
 	}
