@@ -102,11 +102,12 @@ func validateReadOptions(opts *ReadOptions) error {
 }
 
 func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch, error) {
+	op := streamOp("read", BasinName(s.basinClient.name), s.name, true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := validateReadOptions(opts); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	queryParams := buildReadQueryParams(opts)
@@ -130,7 +131,7 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 		client = &extended
 	}
 
-	batch, err := withRetries(ctx, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*ReadBatch, error) {
+	batch, err := withRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*ReadBatch, error) {
 		httpClient := &httpClient{
 			client:      client,
 			baseURL:     s.basinClient.baseURL,
@@ -157,7 +158,7 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 	})
 
 	if err != nil {
-		return nil, fmt.Errorf("unary read failed: %w", err)
+		return nil, err
 	}
 
 	if ignoreCommandRecords {
@@ -184,6 +185,8 @@ type readDelivery struct {
 
 type streamReader struct {
 	streamClient *StreamClient
+	// op names the session in its errors (spec E7).
+	op opScope
 	// parentCtx is the context the session was opened with; canceling it
 	// aborts the session (spec R9d).
 	parentCtx context.Context
@@ -239,6 +242,7 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 
 	session := &streamReader{
 		streamClient: s,
+		op:           streamOp("read_session", BasinName(s.basinClient.name), s.name, true),
 		parentCtx:    ctx,
 		recordsCh:    make(chan readDelivery, readSessionBatchesBuffer),
 		errorCh:      make(chan error, 1),
@@ -262,7 +266,7 @@ func (r *streamReader) run() {
 		// final record, so a later abort has no effect (spec R10c).
 		if canceled && terminalErr == nil && !r.limitsReached() {
 			if err := r.parentCtx.Err(); err != nil {
-				terminalErr = newAbortedError(err)
+				terminalErr = r.op.fail(newAbortedError(err), 0)
 			}
 		}
 		r.stoppedCleanly.Store(terminalErr == nil && !canceled)
@@ -373,8 +377,8 @@ func (r *streamReader) run() {
 
 		if !isRetryableReadError(r.ctx, err) || consecutiveFailures >= maxAttempts {
 			if r.ctx.Err() == nil {
-				terminalErr = err
-				r.caughtUp.end(err)
+				terminalErr = r.op.fail(err, consecutiveFailures)
+				r.caughtUp.end(terminalErr)
 				if consecutiveFailures >= maxAttempts {
 					logError(r.logger, "s2 read session max attempts exhausted",
 						"stream", string(r.streamClient.name),

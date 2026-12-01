@@ -89,13 +89,14 @@ func (s *StreamClient) getHTTPClient() *http.Client {
 // Check the tail of the stream.
 // Returns the next sequence number and timestamp to be assigned (tail).
 func (s *StreamClient) CheckTail(ctx context.Context) (*TailResponse, error) {
+	op := streamOp("check_tail", BasinName(s.basinClient.name), s.name, true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	path := fmt.Sprintf("/streams/%s/records/tail", url.PathEscape(string(s.name)))
 
-	return withRetries(ctx, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*TailResponse, error) {
+	return withRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*TailResponse, error) {
 		httpClient := &httpClient{
 			client:      s.basinClient.httpClient,
 			baseURL:     s.basinClient.baseURL,

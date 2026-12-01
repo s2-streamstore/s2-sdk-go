@@ -25,6 +25,7 @@ type SubmitFuture struct {
 	withdrawnOnce sync.Once
 	withdrawn     chan struct{}
 	withdrawErr   error
+	op            opScope
 }
 
 func (f *SubmitFuture) withdrawnCh() chan struct{} {
@@ -60,7 +61,7 @@ func (f *SubmitFuture) Wait(ctx context.Context) (*BatchSubmitTicket, error) {
 	}
 	// Spec A4c: a canceled submit accepts nothing.
 	if f.state.CompareAndSwap(submitPending, submitWithdrawn) {
-		f.withdrawErr = newAbortedSubmitError(ctx.Err())
+		f.withdrawErr = f.op.fail(newAbortedSubmitError(ctx.Err()), 0)
 		close(withdrawn)
 		if f.cancelWait != nil {
 			f.cancelWait()
@@ -81,6 +82,7 @@ func (f *SubmitFuture) Wait(ctx context.Context) (*BatchSubmitTicket, error) {
 type BatchSubmitTicket struct {
 	ackCh   <-chan *inflightResult
 	outcome ticketOutcome[inflightResult]
+	op      opScope
 }
 
 // Resolves [BatchSubmitTicket] with the [AppendAck] once the batch is durable.
@@ -91,7 +93,7 @@ func (t *BatchSubmitTicket) Ack(ctx context.Context) (*AppendAck, error) {
 	}
 	outcome, err := t.outcome.await(ctx, t.ackCh)
 	if err != nil {
-		return nil, err
+		return nil, t.op.fail(err, 0)
 	}
 	if outcome == nil {
 		return nil, fmt.Errorf("batch submit ticket resolved without a payload")

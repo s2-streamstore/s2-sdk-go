@@ -37,13 +37,14 @@ func (p AppendRetryPolicy) isNoSideEffects() bool {
 // All records in a single append call must use the same format (either all string or all bytes).
 // For high-throughput sequential appends, use [AppendSession] instead.
 func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendAck, error) {
+	op := streamOp("append", BasinName(s.basinClient.name), s.name, false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	prepared, _, err := prepareAppendInput(input)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	path := fmt.Sprintf("/streams/%s/records", url.PathEscape(string(s.name)))
@@ -58,7 +59,7 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 		compression: s.basinClient.compression,
 	}
 
-	ack, err := withAppendRetries(ctx, s.basinClient.retryConfig, s.logger, prepared, func(ctx context.Context) (*AppendAck, error) {
+	ack, err := withAppendRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*AppendAck, error) {
 		var pbAck pb.AppendAck
 		if err := httpClient.requestProto(
 			ctx,

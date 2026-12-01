@@ -10,11 +10,12 @@ type LocationsClient struct {
 
 // List locations available to the account.
 func (l *LocationsClient) List(ctx context.Context) ([]LocationInfo, error) {
+	op := accountOp("list_locations", true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	return withRetries(ctx, l.client.retryConfig, l.client.logger, func(ctx context.Context) ([]LocationInfo, error) {
+	return withRetries(ctx, op, l.client.retryConfig, l.client.logger, func(ctx context.Context) ([]LocationInfo, error) {
 		httpClient := &httpClient{
 			client:      l.client.httpClient,
 			baseURL:     l.client.baseURL,
@@ -33,11 +34,12 @@ func (l *LocationsClient) List(ctx context.Context) ([]LocationInfo, error) {
 
 // GetDefault returns the account's default location.
 func (l *LocationsClient) GetDefault(ctx context.Context) (*LocationInfo, error) {
+	op := accountOp("get_default_location", true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	return withRetries(ctx, l.client.retryConfig, l.client.logger, func(ctx context.Context) (*LocationInfo, error) {
+	return withRetries(ctx, op, l.client.retryConfig, l.client.logger, func(ctx context.Context) (*LocationInfo, error) {
 		httpClient := &httpClient{
 			client:      l.client.httpClient,
 			baseURL:     l.client.baseURL,
@@ -56,14 +58,15 @@ func (l *LocationsClient) GetDefault(ctx context.Context) (*LocationInfo, error)
 
 // SetDefault sets the account's default location.
 func (l *LocationsClient) SetDefault(ctx context.Context, location LocationName) (*LocationInfo, error) {
+	op := accountOp("set_default_location", false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if location == "" {
-		return nil, newValidationError("location name cannot be empty")
+		return nil, op.fail(newValidationError("location name cannot be empty"), 0)
 	}
 
-	return withRetries(ctx, l.client.retryConfig, l.client.logger, func(ctx context.Context) (*LocationInfo, error) {
+	return withRetries(ctx, op, l.client.retryConfig, l.client.logger, func(ctx context.Context) (*LocationInfo, error) {
 		httpClient := &httpClient{
 			client:      l.client.httpClient,
 			baseURL:     l.client.baseURL,

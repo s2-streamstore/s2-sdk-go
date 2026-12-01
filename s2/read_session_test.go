@@ -297,14 +297,14 @@ func TestCaughtUpFutureReturnsSessionClosedOnClose(t *testing.T) {
 		t.Fatal("closed session accepted a late update")
 	}
 	if _, err := future.Wait(context.Background()); !isSessionClosed(err) {
-		t.Fatalf("expected newSessionClosedError(nil), got %v", err)
+		t.Fatalf("expected SessionClosedError, got %v", err)
 	}
 	if session.Next() {
 		t.Fatal("closed session returned a record")
 	}
 	// Only a stop condition ends iteration cleanly (spec R9b).
-	if err := session.Err(); !isSessionClosed(err) {
-		t.Fatalf("expected newSessionClosedError(nil) after close, got %v", err)
+	if err := session.Err(); !isSessionClosed(err) || err.Error() != "read_session (stream=test): session closed" {
+		t.Fatalf("expected the read session's SessionClosedError after close, got %v", err)
 	}
 	select {
 	case _, ok := <-session.reader.recordsCh:
@@ -459,7 +459,7 @@ func TestReadSessionCleanEndClosesCaughtUpFutureWithoutNext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if _, err := session.CaughtUp().Wait(ctx); !isSessionClosed(err) {
-		t.Fatalf("expected newSessionClosedError(nil), got %v", err)
+		t.Fatalf("expected SessionClosedError, got %v", err)
 	}
 }
 
@@ -542,7 +542,7 @@ func TestReadSessionHeartbeatMarksCaughtUpWithoutRecords(t *testing.T) {
 		t.Error("expected session not to be caught up once iteration ended")
 	}
 	if _, err := session.CaughtUp().Wait(context.Background()); !isSessionClosed(err) {
-		t.Errorf("expected a new CaughtUp after the end to fail with newSessionClosedError(nil), got %v", err)
+		t.Errorf("expected a new CaughtUp after the end to fail with SessionClosedError, got %v", err)
 	}
 	last := session.LastObservedTail()
 	if last == nil || last.SeqNum != 5 || last.Timestamp != 99 {
@@ -1445,7 +1445,11 @@ func TestReadSessionAbortedByOpeningContext(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("read session did not end after abort")
 	}
-	if err := session.Err(); !isAborted(err, context.Canceled) {
+	err = session.Err()
+	if !isAborted(err, context.Canceled) {
 		t.Fatalf("expected AbortedError wrapping context.Canceled, got %v", err)
+	}
+	if want := "read_session (stream=test): aborted: context canceled"; err.Error() != want {
+		t.Fatalf("message: got %q, want %q", err.Error(), want)
 	}
 }

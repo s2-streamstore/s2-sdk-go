@@ -28,6 +28,7 @@ func (n *NetworkPoliciesClient) http() *httpClient {
 
 // List network policies.
 func (n *NetworkPoliciesClient) List(ctx context.Context, args *ListNetworkPoliciesArgs) (*ListNetworkPoliciesResponse, error) {
+	op := accountOp("list_network_policies", true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -37,7 +38,7 @@ func (n *NetworkPoliciesClient) List(ctx context.Context, args *ListNetworkPolic
 
 	path := "/network-policies" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
-	return withRetries(ctx, n.client.retryConfig, n.client.logger, func(ctx context.Context) (*ListNetworkPoliciesResponse, error) {
+	return withRetries(ctx, op, n.client.retryConfig, n.client.logger, func(ctx context.Context) (*ListNetworkPoliciesResponse, error) {
 		var result ListNetworkPoliciesResponse
 		if err := n.http().request(ctx, "GET", path, nil, &result); err != nil {
 			return nil, err
@@ -96,15 +97,16 @@ func (it *NetworkPolicyIterator) Err() error {
 // Create a network policy.
 // Policies are immutable; create a new one to change the restriction.
 func (n *NetworkPoliciesClient) Create(ctx context.Context, args CreateNetworkPolicyArgs) (*NetworkPolicyInfo, error) {
+	op := accountOp("create_network_policy", false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	reqBody, err := snapshotBody(args)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
-	return withDefiniteRetries(ctx, n.client.retryConfig, n.client.logger, func(ctx context.Context) (*NetworkPolicyInfo, error) {
+	return withDefiniteRetries(ctx, op, n.client.retryConfig, n.client.logger, func(ctx context.Context) (*NetworkPolicyInfo, error) {
 		var result NetworkPolicyInfo
 		if err := n.http().request(ctx, "POST", "/network-policies", reqBody, &result); err != nil {
 			return nil, err
@@ -115,13 +117,14 @@ func (n *NetworkPoliciesClient) Create(ctx context.Context, args CreateNetworkPo
 
 // Get a network policy by its slug or full `<slug>.<nonce>` reference.
 func (n *NetworkPoliciesClient) Get(ctx context.Context, id string) (*NetworkPolicyInfo, error) {
+	op := accountOp("get_network_policy", true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	path := fmt.Sprintf("/network-policies/%s", url.PathEscape(id))
 
-	return withRetries(ctx, n.client.retryConfig, n.client.logger, func(ctx context.Context) (*NetworkPolicyInfo, error) {
+	return withRetries(ctx, op, n.client.retryConfig, n.client.logger, func(ctx context.Context) (*NetworkPolicyInfo, error) {
 		var result NetworkPolicyInfo
 		if err := n.http().request(ctx, "GET", path, nil, &result); err != nil {
 			return nil, err
@@ -132,13 +135,14 @@ func (n *NetworkPoliciesClient) Get(ctx context.Context, id string) (*NetworkPol
 
 // Delete a network policy by its slug or full `<slug>.<nonce>` reference.
 func (n *NetworkPoliciesClient) Delete(ctx context.Context, id string) error {
+	op := accountOp("delete_network_policy", false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	path := fmt.Sprintf("/network-policies/%s", url.PathEscape(id))
 
-	_, err := withRetries(ctx, n.client.retryConfig, n.client.logger, func(ctx context.Context) (*struct{}, error) {
+	_, err := withRetries(ctx, op, n.client.retryConfig, n.client.logger, func(ctx context.Context) (*struct{}, error) {
 		if err := n.http().request(ctx, "DELETE", path, nil, nil); err != nil {
 			return nil, err
 		}

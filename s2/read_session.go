@@ -128,12 +128,13 @@ type ReadSession struct {
 // Opens a streaming read session.
 // Call Close when done consuming records.
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
+	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true)
 	if err := s.basinClient.invalidNameErr; err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	reader, err := s.newStreamReader(ctx, opts)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	return &ReadSession{reader: reader}, nil
 }
@@ -172,7 +173,7 @@ func (s *ReadSession) Next() bool {
 			if s.closed.Load() {
 				// Fetched but undelivered records are dropped (spec R9b).
 				if len(delivery.records) > 0 {
-					s.err = newSessionClosedError(nil)
+					s.err = s.reader.op.fail(newSessionClosedError(nil), 0)
 				} else {
 					s.failIfClosedEarly()
 				}
@@ -202,7 +203,7 @@ func (s *ReadSession) end() {
 	s.err = s.readerErr
 	// The reader ended because the caller closed the session.
 	if s.err == nil && s.closed.Load() && !s.reader.stoppedCleanly.Load() {
-		s.err = newSessionClosedError(nil)
+		s.err = s.reader.op.fail(newSessionClosedError(nil), 0)
 	}
 	s.finished = true
 	s.Close()
@@ -222,7 +223,7 @@ func (s *ReadSession) failIfClosedEarly() {
 		undelivered = undelivered || len(delivery.records) > 0
 	}
 	if undelivered {
-		s.err = newSessionClosedError(nil)
+		s.err = s.reader.op.fail(newSessionClosedError(nil), 0)
 		s.pending = nil
 		return
 	}

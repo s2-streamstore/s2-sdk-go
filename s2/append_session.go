@@ -30,6 +30,8 @@ type AppendSession struct {
 	// a retry or a terminal error; the pump does not reconnect meanwhile.
 	failuresPending atomic.Int32
 
+	// op names the session in its errors (spec E7).
+	op opScope
 	// parentCtx is the context the session was opened with; canceling it
 	// aborts the session (spec A8c).
 	parentCtx  context.Context
@@ -69,13 +71,14 @@ func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOpt
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	op := streamOp("append_session", BasinName(s.basinClient.name), s.name, false)
 	if err := s.basinClient.invalidNameErr; err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	opts, err := applyAppendSessionDefaults(opts, s.basinClient.retryConfig)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	pumpCtx, pumpCancel := context.WithCancel(ctx)
 
@@ -84,6 +87,7 @@ func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOpt
 		options:      opts,
 		capacity:     newCapacityTracker(int64(opts.MaxInflightBytes), int(opts.MaxInflightBatches)),
 		sessionRefs:  make(map[*transportAppendSession]int),
+		op:           op,
 		parentCtx:    ctx,
 		pumpCtx:      pumpCtx,
 		pumpCancel:   pumpCancel,
@@ -109,7 +113,7 @@ func (r *AppendSession) Submit(input *AppendInput) (*SubmitFuture, error) {
 
 	prepared, size, err := prepareAppendInput(input)
 	if err != nil {
-		return nil, err
+		return nil, r.op.fail(err, 0)
 	}
 
 	return r.createSubmitFuture(prepared, size), nil
@@ -133,10 +137,10 @@ func (r *AppendSession) submitOwned(input *AppendInput) (*SubmitFuture, error) {
 
 // sessionClosedError reports a call the closed session won't handle, with
 // the session's failure so far (spec E6).
-func (r *AppendSession) sessionClosedError() *SessionClosedError {
+func (r *AppendSession) sessionClosedError() error {
 	r.closedMu.RLock()
 	defer r.closedMu.RUnlock()
-	return newSessionClosedError(r.failure)
+	return r.op.fail(newSessionClosedError(r.failure), 0)
 }
 
 func (r *AppendSession) producerMaxInflightBytes() int64 {
@@ -147,7 +151,7 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *Subm
 	ticketCh := make(chan *BatchSubmitTicket, 1)
 	errCh := make(chan error, 1)
 	waitCtx, cancelWait := context.WithCancel(r.pumpCtx)
-	future := &SubmitFuture{ticketCh: ticketCh, errCh: errCh, cancelWait: cancelWait}
+	future := &SubmitFuture{ticketCh: ticketCh, errCh: errCh, cancelWait: cancelWait, op: r.op}
 
 	// Capacity is granted, and batches are queued, in Submit order: each
 	// submission waits for its predecessor to be queued or to fail.
@@ -175,7 +179,7 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *Subm
 			err = r.sessionClosedError()
 		}
 		if err != nil {
-			errCh <- err
+			errCh <- r.op.fail(err, 0)
 			return
 		}
 
@@ -185,7 +189,7 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *Subm
 			errCh <- err
 			return
 		}
-		ticketCh <- &BatchSubmitTicket{ackCh: entry.resultCh}
+		ticketCh <- &BatchSubmitTicket{ackCh: entry.resultCh, op: r.op}
 	}()
 
 	return future
@@ -1021,6 +1025,10 @@ func (r *AppendSession) resetInflightAttemptStarts() {
 }
 
 func (r *AppendSession) failAllInflight(err error) {
+	r.stateMu.RLock()
+	attempts := r.currentAttempt + 1
+	r.stateMu.RUnlock()
+	err = r.op.fail(err, attempts)
 	r.inflightMu.Lock()
 	queueLen := len(r.inflightQueue)
 	r.inflightMu.Unlock()

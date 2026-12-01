@@ -450,7 +450,7 @@ func TestBatcher_CloseWaitsForConsumerWithoutBlockingOthers(t *testing.T) {
 			select {
 			case err := <-added:
 				if !isSessionClosed(err) {
-					t.Fatalf("expected newSessionClosedError(nil) from Add during Close, got %v", err)
+					t.Fatalf("expected SessionClosedError from Add during Close, got %v", err)
 				}
 			case <-time.After(time.Second):
 				cancel()

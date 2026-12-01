@@ -61,15 +61,30 @@ func withRetryDefaults(cfg *RetryConfig) *RetryConfig {
 	return &out
 }
 
-func withRetries[T any](ctx context.Context, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
-	return retryOperation(ctx, config, logger, nil, operation)
+func withRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
+	return labeled(op, operation, func(operation func(context.Context) (T, error)) (T, error) {
+		return retryOperation(ctx, config, logger, nil, operation)
+	})
 }
 
 // withDefiniteRetries is for non-idempotent calls without a request token,
 // such as issuing an access token: an attempt that may have taken effect is
 // never repeated, or a lost success would come back as a conflict (spec T2d).
-func withDefiniteRetries[T any](ctx context.Context, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
-	return retryOperation(ctx, config, logger, hasNoSideEffects, operation)
+func withDefiniteRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
+	return labeled(op, operation, func(operation func(context.Context) (T, error)) (T, error) {
+		return retryOperation(ctx, config, logger, hasNoSideEffects, operation)
+	})
+}
+
+// labeled runs operation through retry, counting its attempts, and labels
+// the final error with op (spec E7).
+func labeled[T any](op opScope, operation func(context.Context) (T, error), retry func(func(context.Context) (T, error)) (T, error)) (T, error) {
+	attempts := 0
+	result, err := retry(func(ctx context.Context) (T, error) {
+		attempts++
+		return operation(ctx)
+	})
+	return result, op.fail(err, attempts)
 }
 
 // retryOperation retries operation per config; a non-nil safeToRepeat must
@@ -221,7 +236,13 @@ func calculateRetryBackoff(config *RetryConfig, attempt int) time.Duration {
 	return baseDelay + jitter
 }
 
-func withAppendRetries(ctx context.Context, config *RetryConfig, logger *slog.Logger, _ *AppendInput, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
+func withAppendRetries(ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
+	return labeled(op, operation, func(operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
+		return appendRetryLoop(ctx, config, logger, operation)
+	})
+}
+
+func appendRetryLoop(ctx context.Context, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
 	if config == nil {
 		config = DefaultRetryConfig
 	}

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -28,7 +29,11 @@ type S2Error interface {
 	// RootCause returns the error inside any wrapper errors, or the error
 	// itself (spec E5c).
 	RootCause() S2Error
-	s2Error()
+	// callContext and withContext read and set the call the error came from
+	// (spec E7). Being unexported, they keep other types from implementing
+	// S2Error.
+	callContext() errorContext
+	withContext(c errorContext) S2Error
 }
 
 // ServerError is a non-2xx response, or a session's terminal error (spec E2).
@@ -39,6 +44,8 @@ type ServerError struct {
 	Message string
 	Code    string
 	Status  int
+
+	call errorContext
 
 	// retryAfter is the server's retry-after-ms hint, or zero if absent.
 	retryAfter time.Duration
@@ -102,6 +109,7 @@ func isRetryableStatus(status int) bool {
 // was sent (spec E3).
 type ValidationError struct {
 	Message string
+	call    errorContext
 }
 
 func newValidationError(message string) *ValidationError {
@@ -109,7 +117,7 @@ func newValidationError(message string) *ValidationError {
 }
 
 func (e *ValidationError) Error() string {
-	return e.Message
+	return e.call.format(e.Message)
 }
 
 // IsRetryable is always false: the same input fails again.
@@ -126,10 +134,11 @@ func (e *ValidationError) HasNoSideEffects() bool {
 // session's next message took longer than its timeout (spec T7b, T7c, T7d).
 type TimeoutError struct {
 	Message string
+	call    errorContext
 }
 
 func (e *TimeoutError) Error() string {
-	return e.Message
+	return e.call.format(e.Message)
 }
 
 // IsRetryable is always true: a later attempt may be faster.
@@ -139,7 +148,7 @@ func (e *TimeoutError) IsRetryable() bool {
 
 // HasNoSideEffects is always false: the server may have acted on the request.
 func (e *TimeoutError) HasNoSideEffects() bool {
-	return false
+	return e.call.op.readOnly || false
 }
 
 // asRequestTimeout reports whether a unary request failed because the HTTP
@@ -163,10 +172,11 @@ func asRequestTimeout(ctx context.Context, err error) (*TimeoutError, bool) {
 // decoded, was malformed, or failed an SDK check (spec E3).
 type ProtocolError struct {
 	Message string
+	call    errorContext
 }
 
 func (e *ProtocolError) Error() string {
-	return e.Message
+	return e.call.format(e.Message)
 }
 
 // IsRetryable is always false: the server sent something the SDK cannot use.
@@ -176,14 +186,14 @@ func (e *ProtocolError) IsRetryable() bool {
 
 // HasNoSideEffects is always false: the request may have taken effect.
 func (e *ProtocolError) HasNoSideEffects() bool {
-	return false
+	return e.call.op.readOnly || false
 }
 
 func (e *ServerError) Error() string {
 	if e.Code != "" {
-		return fmt.Sprintf("S2 API error %s: %s (HTTP %d)", e.Code, e.Message, e.Status)
+		return e.call.format(fmt.Sprintf("S2 API error %s: %s (HTTP %d)", e.Code, e.Message, e.Status))
 	}
-	return fmt.Sprintf("S2 API error: %s (HTTP %d)", e.Message, e.Status)
+	return e.call.format(fmt.Sprintf("S2 API error: %s (HTTP %d)", e.Message, e.Status))
 }
 
 func (e *ServerError) IsRetryable() bool {
@@ -206,6 +216,9 @@ func (e *ServerError) IsRetryable() bool {
 func (e *ServerError) HasNoSideEffects() bool {
 	if e == nil {
 		return false
+	}
+	if e.call.op.readOnly {
+		return true
 	}
 
 	// Every 412 (append precondition failed) and 416 (read unwritten) response
@@ -232,6 +245,7 @@ func (e *ServerError) serverCode() (errorCodeInfo, bool) {
 // definite error behind an append that may have happened.
 type IndefiniteAppendError struct {
 	finalAttemptError S2Error
+	call              errorContext
 }
 
 // FinalAttemptError returns the error the final attempt failed with.
@@ -240,7 +254,7 @@ func (e *IndefiniteAppendError) FinalAttemptError() S2Error {
 }
 
 func (e *IndefiniteAppendError) Error() string {
-	return fmt.Sprintf("append may have taken effect in an earlier attempt; final attempt failed: %v", e.finalAttemptError)
+	return e.call.format(fmt.Sprintf("append may have taken effect in an earlier attempt; final attempt failed: %v", e.finalAttemptError))
 }
 
 // IsRetryable is the final attempt error's.
@@ -263,6 +277,7 @@ func (e *IndefiniteAppendError) RootCause() S2Error {
 // batch, and a read session won't deliver another record (spec E6).
 type SessionClosedError struct {
 	failure S2Error
+	call    errorContext
 }
 
 // newSessionClosedError reports a closed session whose failure, if any, is
@@ -287,9 +302,9 @@ func (e *SessionClosedError) Failure() S2Error {
 
 func (e *SessionClosedError) Error() string {
 	if e.failure != nil {
-		return "session closed: " + e.failure.Error()
+		return e.call.format("session closed: " + e.failure.Error())
 	}
-	return "session closed"
+	return e.call.format("session closed")
 }
 
 // IsRetryable is always false: the session won't handle the call.
@@ -507,6 +522,7 @@ type AbortedError struct {
 	Message       string
 	cause         error
 	noSideEffects bool
+	call          errorContext
 }
 
 func newAbortedError(cause error) *AbortedError {
@@ -514,7 +530,7 @@ func newAbortedError(cause error) *AbortedError {
 }
 
 func (e *AbortedError) Error() string {
-	return e.Message
+	return e.call.format(e.Message)
 }
 
 // Unwrap returns the context's error.
@@ -530,7 +546,7 @@ func (e *AbortedError) IsRetryable() bool {
 // HasNoSideEffects reports whether the aborted call certainly had no side
 // effects, as for a canceled submit, which accepts nothing (spec A4c).
 func (e *AbortedError) HasNoSideEffects() bool {
-	return e.noSideEffects
+	return e.call.op.readOnly || e.noSideEffects
 }
 
 // newAbortedSubmitError reports a canceled submit, which accepts nothing
@@ -559,10 +575,11 @@ func abortedOnCancel(err error) error {
 type ConnectError struct {
 	Message string
 	cause   error
+	call    errorContext
 }
 
 func (e *ConnectError) Error() string {
-	return e.Message
+	return e.call.format(e.Message)
 }
 
 // Unwrap returns the dial, proxy, or TLS error.
@@ -585,10 +602,11 @@ func (e *ConnectError) HasNoSideEffects() bool {
 type ConnectionLostError struct {
 	Message string
 	cause   error
+	call    errorContext
 }
 
 func (e *ConnectionLostError) Error() string {
-	return e.Message
+	return e.call.format(e.Message)
 }
 
 // Unwrap returns the transport error, if any.
@@ -603,7 +621,7 @@ func (e *ConnectionLostError) IsRetryable() bool {
 
 // HasNoSideEffects is false: the server may have processed the request.
 func (e *ConnectionLostError) HasNoSideEffects() bool {
-	return false
+	return e.call.op.readOnly || false
 }
 
 // makeConnectionLostError reports a request, connection, or response that
@@ -650,12 +668,151 @@ func (e *ConnectError) RootCause() S2Error              { return e }
 func (e *ConnectionLostError) RootCause() S2Error       { return e }
 func (e *AbortedError) RootCause() S2Error              { return e }
 
-func (*ServerError) s2Error()           {}
-func (*ValidationError) s2Error()       {}
-func (*ProtocolError) s2Error()         {}
-func (*TimeoutError) s2Error()          {}
-func (*ConnectError) s2Error()          {}
-func (*ConnectionLostError) s2Error()   {}
-func (*AbortedError) s2Error()          {}
-func (*IndefiniteAppendError) s2Error() {}
-func (*SessionClosedError) s2Error()    {}
+func (e *ServerError) callContext() errorContext           { return e.call }
+func (e *ValidationError) callContext() errorContext       { return e.call }
+func (e *ProtocolError) callContext() errorContext         { return e.call }
+func (e *TimeoutError) callContext() errorContext          { return e.call }
+func (e *ConnectError) callContext() errorContext          { return e.call }
+func (e *ConnectionLostError) callContext() errorContext   { return e.call }
+func (e *AbortedError) callContext() errorContext          { return e.call }
+func (e *IndefiniteAppendError) callContext() errorContext { return e.call }
+func (e *SessionClosedError) callContext() errorContext    { return e.call }
+
+func (e *ServerError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *SeqNumMismatchError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.ServerError = e.ServerError.withContext(c).(*ServerError)
+	return &cp
+}
+
+func (e *FencingTokenMismatchError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.ServerError = e.ServerError.withContext(c).(*ServerError)
+	return &cp
+}
+
+func (e *ReadUnwrittenError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.ServerError = e.ServerError.withContext(c).(*ServerError)
+	return &cp
+}
+
+func (e *ValidationError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *ProtocolError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *TimeoutError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *ConnectError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *ConnectionLostError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *AbortedError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *IndefiniteAppendError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+func (e *SessionClosedError) withContext(c errorContext) S2Error {
+	cp := *e
+	cp.call = c
+	return &cp
+}
+
+// opScope is a call: its operation, the basin and stream it acts on, and
+// whether it is read-only.
+type opScope struct {
+	operation string
+	basin     string
+	stream    string
+	readOnly  bool
+}
+
+func accountOp(operation string, readOnly bool) opScope {
+	return opScope{operation: operation, readOnly: readOnly}
+}
+
+func basinOp(operation string, basin BasinName, readOnly bool) opScope {
+	return opScope{operation: operation, basin: string(basin), readOnly: readOnly}
+}
+
+func streamOp(operation string, basin BasinName, stream StreamName, readOnly bool) opScope {
+	return opScope{operation: operation, basin: string(basin), stream: string(stream), readOnly: readOnly}
+}
+
+// errorContext is the call an error came from. Every error from a read-only
+// call has no side effects (spec Terms).
+type errorContext struct {
+	op opScope
+	// attempts is how many attempts the call made in its retry budget.
+	attempts int
+}
+
+// format prefixes detail with the operation, the basin and stream, and the
+// attempts if more than one (spec E7).
+func (c errorContext) format(detail string) string {
+	if c.op.operation == "" {
+		return detail
+	}
+	var b strings.Builder
+	b.WriteString(c.op.operation)
+	switch {
+	case c.op.basin != "" && c.op.stream != "":
+		fmt.Fprintf(&b, " (basin=%s, stream=%s)", c.op.basin, c.op.stream)
+	case c.op.basin != "":
+		fmt.Fprintf(&b, " (basin=%s)", c.op.basin)
+	case c.op.stream != "":
+		fmt.Fprintf(&b, " (stream=%s)", c.op.stream)
+	}
+	if c.attempts > 1 {
+		fmt.Fprintf(&b, " after %d attempts", c.attempts)
+	}
+	b.WriteString(": ")
+	b.WriteString(detail)
+	return b.String()
+}
+
+// fail returns the S2Error in err as a copy that names this call, made the
+// given number of attempts. An error that already names a call keeps it, and
+// the original is never changed, since other calls may share it.
+func (op opScope) fail(err error, attempts int) error {
+	var s2Err S2Error
+	if op.operation == "" || !errors.As(err, &s2Err) {
+		return err
+	}
+	if s2Err.callContext().op.operation != "" {
+		return s2Err
+	}
+	return s2Err.withContext(errorContext{op: op, attempts: attempts})
+}

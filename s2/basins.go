@@ -25,6 +25,7 @@ type BasinsIterator struct {
 
 // List basins.
 func (b *BasinsClient) List(ctx context.Context, args *ListBasinsArgs) (*ListBasinsResponse, error) {
+	op := accountOp("list_basins", true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -34,7 +35,7 @@ func (b *BasinsClient) List(ctx context.Context, args *ListBasinsArgs) (*ListBas
 
 	path := "/basins" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
-	return withRetries(ctx, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*ListBasinsResponse, error) {
+	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*ListBasinsResponse, error) {
 		httpClient := &httpClient{
 			client:      b.client.httpClient,
 			baseURL:     b.client.baseURL,
@@ -113,20 +114,21 @@ func (it *BasinsIterator) Err() error {
 
 // Create a basin.
 func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*BasinInfo, error) {
+	op := basinOp("create_basin", args.Basin, false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := validateBasinName(args.Basin); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	requestToken := newRequestToken()
 
 	reqBody, err := snapshotBody(args)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
-	return withRetries(ctx, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*BasinInfo, error) {
+	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*BasinInfo, error) {
 		httpClient := &httpClient{
 			client:      b.client.httpClient,
 			baseURL:     b.client.baseURL,
@@ -155,11 +157,12 @@ func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*Basin
 // It returns [ProvisionResultCreated] with the basin info if the basin was newly created,
 // [ProvisionResultUpdated] if its config changed, or [ProvisionResultNoop] if no write was needed.
 func (b *BasinsClient) Ensure(ctx context.Context, args EnsureBasinArgs) (*EnsureBasinResponse, error) {
+	op := basinOp("ensure_basin", args.Basin, false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := validateBasinName(args.Basin); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	path := fmt.Sprintf("/basins/%s", url.PathEscape(string(args.Basin)))
@@ -173,9 +176,9 @@ func (b *BasinsClient) Ensure(ctx context.Context, args EnsureBasinArgs) (*Ensur
 
 	reqBody, err := snapshotBody(body)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
-	return withRetries(ctx, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*EnsureBasinResponse, error) {
+	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*EnsureBasinResponse, error) {
 		httpClient := &httpClient{
 			client:      b.client.httpClient,
 			baseURL:     b.client.baseURL,
@@ -199,16 +202,17 @@ func (b *BasinsClient) Ensure(ctx context.Context, args EnsureBasinArgs) (*Ensur
 
 // Delete a basin.
 func (b *BasinsClient) Delete(ctx context.Context, basinName BasinName) error {
+	op := basinOp("delete_basin", basinName, false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := validateBasinName(basinName); err != nil {
-		return err
+		return op.fail(err, 0)
 	}
 
 	path := fmt.Sprintf("/basins/%s", url.PathEscape(string(basinName)))
 
-	_, err := withRetries(ctx, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*struct{}, error) {
+	_, err := withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*struct{}, error) {
 		httpClient := &httpClient{
 			client:      b.client.httpClient,
 			baseURL:     b.client.baseURL,
@@ -228,16 +232,17 @@ func (b *BasinsClient) Delete(ctx context.Context, basinName BasinName) error {
 
 // Get basin configuration.
 func (b *BasinsClient) GetConfig(ctx context.Context, basinName BasinName) (*BasinConfig, error) {
+	op := basinOp("get_basin_config", basinName, true)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := validateBasinName(basinName); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	path := fmt.Sprintf("/basins/%s", url.PathEscape(string(basinName)))
 
-	return withRetries(ctx, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*BasinConfig, error) {
+	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*BasinConfig, error) {
 		httpClient := &httpClient{
 			client:      b.client.httpClient,
 			baseURL:     b.client.baseURL,
@@ -258,20 +263,21 @@ func (b *BasinsClient) GetConfig(ctx context.Context, basinName BasinName) (*Bas
 
 // Reconfigure a basin.
 func (b *BasinsClient) Reconfigure(ctx context.Context, args ReconfigureBasinArgs) (*BasinConfig, error) {
+	op := basinOp("reconfigure_basin", args.Basin, false)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := validateBasinName(args.Basin); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	path := fmt.Sprintf("/basins/%s", url.PathEscape(string(args.Basin)))
 
 	reqBody, err := snapshotBody(args.Config)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
-	return withRetries(ctx, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*BasinConfig, error) {
+	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*BasinConfig, error) {
 		httpClient := &httpClient{
 			client:      b.client.httpClient,
 			baseURL:     b.client.baseURL,

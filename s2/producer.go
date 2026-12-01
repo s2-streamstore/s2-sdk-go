@@ -14,6 +14,8 @@ import (
 //   - ticket.Ack() returns an IndexedAppendAck that resolves once the record is durable.
 //   - Flush() establishes a reusable durability boundary without closing the producer.
 type Producer struct {
+	// op names the Producer in its errors (spec E7).
+	op           opScope
 	batcher      *Batcher
 	session      appendSessionAPI
 	capacity     *capacityTracker
@@ -113,7 +115,13 @@ func newProducerWithSession(ctx context.Context, batcher *Batcher, session appen
 		maxInflightBytes = provider.producerMaxInflightBytes()
 	}
 
+	var op opScope
+	if s, ok := session.(*AppendSession); ok {
+		op = s.op
+		op.operation = "producer"
+	}
 	p := &Producer{
+		op:           op,
 		batcher:      batcher,
 		session:      session,
 		capacity:     newCapacityTracker(maxInflightBytes, 0),
@@ -147,6 +155,11 @@ func newProducerWithSession(ctx context.Context, batcher *Batcher, session appen
 // Returns a [RecordSubmitFuture] that resolves to a RecordSubmitTicket once the record has been
 // accepted. Blocks if the underlying [AppendSession] is at capacity.
 func (p *Producer) Submit(record AppendRecord) (*RecordSubmitFuture, error) {
+	future, err := p.submit(record)
+	return future, p.op.fail(err, 0)
+}
+
+func (p *Producer) submit(record AppendRecord) (*RecordSubmitFuture, error) {
 	if err := p.terminalError(); err != nil {
 		return nil, err
 	}
@@ -206,7 +219,7 @@ func (p *Producer) Submit(record AppendRecord) (*RecordSubmitFuture, error) {
 		}
 		return nil, err
 	}
-	ticketCh <- &RecordSubmitTicket{ackCh: resultCh}
+	ticketCh <- &RecordSubmitTicket{ackCh: resultCh, op: p.op}
 
 	return &RecordSubmitFuture{ticketCh: ticketCh}, nil
 }
@@ -242,6 +255,10 @@ func (p *Producer) mapSubmitError(err error) error {
 // whose covered records were all durably acknowledged.
 // Unlike [Batcher.Flush], this method waits for durable acknowledgments.
 func (p *Producer) Flush(ctx context.Context) error {
+	return p.op.fail(p.flush(ctx), 0)
+}
+
+func (p *Producer) flush(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -497,7 +514,7 @@ func (p *Producer) Close() error {
 		close(p.closeDone)
 	})
 	<-p.closeDone
-	return p.closeErr
+	return p.op.fail(p.closeErr, 0)
 }
 
 // Represents a pending single-record submission to a [Producer].
@@ -523,6 +540,7 @@ func (f *RecordSubmitFuture) Wait(ctx context.Context) (*RecordSubmitTicket, err
 type RecordSubmitTicket struct {
 	ackCh   <-chan *producerOutcome
 	outcome ticketOutcome[producerOutcome]
+	op      opScope
 }
 
 // Blocks until the record is durable and returns the [IndexedAppendAck].
@@ -533,13 +551,13 @@ func (t *RecordSubmitTicket) Ack(ctx context.Context) (*IndexedAppendAck, error)
 	}
 	outcome, err := t.outcome.await(ctx, t.ackCh)
 	if err != nil {
-		return nil, err
+		return nil, t.op.fail(err, 0)
 	}
 	if outcome == nil {
 		return nil, fmt.Errorf("record submit ticket resolved without a payload")
 	}
 	if outcome.err != nil {
-		return nil, outcome.err
+		return nil, t.op.fail(outcome.err, 0)
 	}
 	return outcome.indexedAck, nil
 }
