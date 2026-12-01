@@ -6,8 +6,8 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"sync"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
