@@ -86,6 +86,8 @@ type readAttempt struct {
 	capture  *poisonCapture
 	opts     *ReadOptions
 	declined bool
+	// expired is set when the heartbeat timer fired as a frame arrived.
+	expired bool
 	// lastFrame is the latest frame read, checked for reconnect advice.
 	lastFrame *internalframing.S2SFrame
 }
@@ -234,6 +236,8 @@ func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome
 			continue
 		}
 		r.batchesRead++
+		// Any received batch or heartbeat restores the retry budget (spec T5a).
+		r.attempts = 0
 
 		if len(batch.Records) == 0 {
 			// A heartbeat (spec R7).
@@ -290,12 +294,20 @@ func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome
 // afterBatch ends the attempt once count or bytes is exhausted (spec R10c), or
 // hands over to a new request when the server advises it (spec T6a).
 func (r *streamReader) afterBatch() {
-	if r.limitsReached() {
+	if r.attempt == nil {
+		return
+	}
+	advised := r.attempt.reconnectAdvised()
+	if advised {
+		r.attempt.capture.poison()
+	}
+	if r.limitsReached() || r.attempt.expired {
+		// expired: the heartbeat timer fired as this frame arrived, which
+		// canceled the request; move to a new one without counting a failure.
 		r.closeAttempt()
 		return
 	}
-	if r.attempt != nil && r.attempt.reconnectAdvised() {
-		r.attempt.capture.poison()
+	if advised {
 		if r.advisedReconnects.shouldReconnect(time.Now()) {
 			r.advisedReconnects.record(time.Now())
 			logDebug(r.logger, "s2 read session reconnecting on server advice",
@@ -350,7 +362,7 @@ func (r *streamReader) attemptEnded(err error) {
 	if err == nil {
 		// A resumed request that sent a reduced wait, fetched a record, and
 		// still has wait left continues on a new request without backoff
-		// (spec R10d).
+		// (spec R10d, apart from its caught-up check).
 		if r.shouldContinueAfterReducedWait(opts, r.recordsRead > r.recordsAtStart) {
 			if next := r.buildAttemptOptions(0); next != nil && next.Wait != nil && *next.Wait > 0 {
 				r.attempts = 0
@@ -361,11 +373,7 @@ func (r *streamReader) attemptEnded(err error) {
 		return
 	}
 
-	// Any received batch or heartbeat resets the retry budget (spec T5a).
 	progressed := r.batchesRead > r.batchesAtStart
-	if progressed {
-		r.attempts = 0
-	}
 	// A drain is a planned handover only if the request made progress;
 	// otherwise it counts as a retry, so a server that keeps draining
 	// exhausts the budget instead of being redialed forever (spec T6).
@@ -382,7 +390,11 @@ func (r *streamReader) attemptEnded(err error) {
 
 	r.attempts++
 	if !isRetryableReadError(r.ctx, err) || r.attempts >= r.maxAttempts() {
-		logDebug(r.logger, "s2 read session failed", "stream", string(r.streamClient.name), "attempts", r.attempts, "error", err)
+		logDebug(r.logger, "s2 read session failed",
+			"stream", string(r.streamClient.name),
+			"consecutive_failures", r.attempts,
+			"max_attempts", r.maxAttempts(),
+			"error", err)
 		r.end(r.op.fail(err, r.attempts))
 		return
 	}
@@ -393,7 +405,8 @@ func (r *streamReader) attemptEnded(err error) {
 	r.backoff = calculateRetryBackoff(cfg, r.attempts)
 	logDebug(r.logger, "s2 read session retrying",
 		"stream", string(r.streamClient.name),
-		"attempts", r.attempts,
+		"consecutive_failures", r.attempts,
+		"max_attempts", r.maxAttempts(),
 		"delay", r.backoff,
 		"error", err)
 }
@@ -401,6 +414,7 @@ func (r *streamReader) attemptEnded(err error) {
 // openAttempt sends a request and waits for its response to begin.
 func (r *streamReader) openAttempt() error {
 	opts := r.buildAttemptOptions(0)
+	logDebug(r.logger, "s2 read session attempt", "stream", string(r.streamClient.name), "attempt", r.attempts+1)
 	r.attemptOpts = opts
 	r.batchesAtStart = r.batchesRead
 	r.recordsAtStart = r.recordsRead
@@ -464,6 +478,7 @@ func (r *streamReader) openAttempt() error {
 		return fail(transportError(err, "read session"))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		logDebug(r.logger, "s2 read session http status", "stream", string(r.streamClient.name), "status", resp.StatusCode)
 		err := parseHTTPError(resp)
 		if timedOut(err) {
 			return fail(timeoutErr)
@@ -503,10 +518,11 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 	a := r.attempt
 	// The heartbeat timeout counts only time spent waiting on the network
 	// (spec T7d). A frame that finished reading is kept even if the timer
-	// fired meanwhile.
+	// fired meanwhile, but the timer canceled the request, so the session
+	// moves on to a new one.
 	timer := time.AfterFunc(tailWatchdogTimeout, func() { a.cancel(errHeartbeatTimeout) })
 	frame, err := a.frames.ReadFrame()
-	timer.Stop()
+	a.expired = !timer.Stop() && err == nil
 	a.lastFrame = frame
 
 	if err != nil {
@@ -540,6 +556,7 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 				"read session terminal frame",
 			)
 		}
+		logDebug(r.logger, "s2 read session terminal error", "stream", string(r.streamClient.name), "status", *frame.StatusCode)
 		err := decodeAPIError(*frame.StatusCode, body)
 		if shouldRetireConnection(err) {
 			a.capture.poison()
@@ -554,6 +571,7 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 	if err != nil {
 		return nil, err
 	}
+	logDebug(r.logger, "s2 read session batch", "stream", string(r.streamClient.name), "records", len(batch.Records))
 	if err := r.checkBatch(batch); err != nil {
 		return nil, err
 	}
@@ -571,10 +589,10 @@ func (a *readAttempt) reconnectAdvised() bool {
 	return a.lastFrame != nil && a.lastFrame.ReconnectAdvised && !a.declined
 }
 
-// ReadSession reads records from a stream as the caller iterates it. It
-// reads from the network only inside [ReadSession.Next] and
-// [ReadSession.UntilCaughtUp], one goroutine at a time; [ReadSession.Close]
-// and canceling the opening context may be called from any goroutine.
+// ReadSession reads records from a stream as the caller iterates it, reading
+// from the network only inside [ReadSession.Next] and [ReadSession.UntilCaughtUp].
+// Call those from one goroutine at a time. [ReadSession.Close] and canceling
+// the opening context work from any goroutine.
 type ReadSession struct {
 	reader  *streamReader
 	batch   *fetchedBatch
@@ -583,8 +601,8 @@ type ReadSession struct {
 	err     error
 }
 
-// Opens a streaming read session. It sends no request until the first call
-// to Next or UntilCaughtUp.
+// Opens a streaming read session. It sends no request until you call Next or
+// iterate UntilCaughtUp.
 // Call Close when done consuming records.
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
 	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
@@ -667,8 +685,10 @@ func (s *ReadSession) Next() bool {
 // UntilCaughtUp iterates the session's records until it is caught up with the
 // stream's tail (spec R8). It ends with no records if the session is already
 // caught up. Ending, or breaking out of the loop, leaves the session open, so
-// later calls to Next continue from the next record. An error that ends the
-// session is yielded once, and Err returns it too.
+// later calls to Next continue from the next record. If the session ends with
+// an error, the loop yields it and stops, and Err returns it too. If a stop
+// condition ends the session first, the loop stops with no error and
+// IsCaughtUp stays false.
 func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 	return func(yield func(SequencedRecord, error) bool) {
 		if s == nil || s.reader == nil {

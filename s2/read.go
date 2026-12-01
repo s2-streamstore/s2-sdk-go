@@ -15,7 +15,8 @@ import (
 
 // tailWatchdogTimeout bounds how long a read session waits for the next
 // message on a response (spec T7d).
-const tailWatchdogTimeout = 20 * time.Second
+// It's a variable so tests can shorten it.
+var tailWatchdogTimeout = 20 * time.Second
 
 type ReadOptions struct {
 	// Start from a sequence number.
