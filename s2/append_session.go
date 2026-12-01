@@ -478,7 +478,7 @@ func (r *AppendSession) handleSessionStartError(err error) {
 	r.currentAttempt++
 	r.stateMu.Unlock()
 
-	r.scheduleRetry(err)
+	r.scheduleRetry()
 }
 
 func (r *AppendSession) getSession() error {
@@ -1028,7 +1028,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	}
 	r.resetInflightAttemptStarts()
 
-	r.scheduleRetry(err)
+	r.scheduleRetry()
 }
 
 // markInflightUncertainty remembers, per entry, that an attempt which may have
@@ -1134,12 +1134,14 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	return sessionsToClose
 }
 
-func (r *AppendSession) scheduleRetry(err error) {
+// scheduleRetry backs off without retry-after-ms: S2 throttles a session by
+// pausing admission instead of rejecting it with one.
+func (r *AppendSession) scheduleRetry() {
 	r.stateMu.RLock()
 	attempt := r.currentAttempt
 	r.stateMu.RUnlock()
 
-	delay := retryDelay(r.options.RetryConfig, attempt, err)
+	delay := calculateRetryBackoff(r.options.RetryConfig, attempt)
 
 	logDebug(r.streamClient.logger, "append session scheduling retry",
 		"stream", string(r.streamClient.name),

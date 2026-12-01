@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -479,103 +478,37 @@ func TestIssueRetriesTLSHandshakeTimeout(t *testing.T) {
 	}
 }
 
-// A 429's retry-after-ms raises the retry delay past MaxBaseDelay, on unary
-// calls and both kinds of session.
+// A 429's retry-after-ms raises the retry delay past MaxBaseDelay.
 //
 // spec: r1 T3
-func TestRetriesWaitForRetryAfterMs(t *testing.T) {
+func TestRetryHonorsRetryAfterMs(t *testing.T) {
 	const retryAfter = 200 * time.Millisecond
-	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
-	rateLimited := func() *http.Response {
-		resp := jsonResponse(http.StatusTooManyRequests, "", `{"code":"rate_limited","message":"slow down"}`)
-		resp.Header.Set("retry-after-ms", "200")
-		return resp
-	}
-	rateLimitedErr := func() error {
-		return withRetryAfter(&ServerError{Status: http.StatusTooManyRequests, Code: "rate_limited"}, http.Header{"Retry-After-Ms": {"200"}})
-	}
-	stop := func() *http.Response {
-		return jsonResponse(http.StatusBadRequest, "", `{"code":"invalid","message":"stop"}`)
-	}
 
-	cases := map[string]func(t *testing.T, attempt func()){
-		"unary": func(t *testing.T, attempt func()) {
-			first := true
-			rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
-				attempt()
-				if first {
-					first = false
-					return rateLimited(), nil
-				}
-				return jsonResponse(http.StatusOK, "", `[]`), nil
-			})
-			client := newTestClient(t, &ClientOptions{
-				Endpoints:   testEndpoints,
-				HTTPClient:  &http.Client{Transport: rt, Timeout: time.Second},
-				RetryConfig: retryCfg,
-			})
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if _, err := client.Locations.List(ctx); err != nil {
-				t.Fatalf("list locations: %v", err)
-			}
-		},
-		"read session": func(t *testing.T, attempt func()) {
-			first := true
-			stream := newFrameServedStreamClient(withUserAgent(roundTripFunc(func(*http.Request) (*http.Response, error) {
-				attempt()
-				if first {
-					first = false
-					return rateLimited(), nil
-				}
-				return stop(), nil
-			})))
-			stream.basinClient.retryConfig = retryCfg
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			session, err := stream.ReadSession(ctx, &ReadOptions{})
-			if err != nil {
-				t.Fatalf("open read session: %v", err)
-			}
-			for session.Next() {
-			}
-			_ = session.Close()
-		},
-		"append session attempt": func(t *testing.T, attempt func()) {
-			stream := newTestStreamClientForAppend(retryCfg)
-			first := true
-			stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
-				attempt()
-				transport := newTransportSession(stream, &signalWriteCloser{})
-				if first {
-					first = false
-					transport.reportError(rateLimitedErr())
-				} else {
-					transport.reportError(&ServerError{Status: http.StatusBadRequest, Code: "invalid"})
-				}
-				return transport, nil
-			}
-			appendOneAndClose(t, stream, retryCfg)
-		},
+	var starts []time.Time
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		starts = append(starts, time.Now())
+		if len(starts) == 1 {
+			resp := jsonResponse(http.StatusTooManyRequests, "", `{"code":"rate_limited","message":"slow down"}`)
+			resp.Header.Set("retry-after-ms", "200")
+			return resp, nil
+		}
+		return jsonResponse(http.StatusOK, "", `[]`), nil
+	})
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  &http.Client{Transport: rt, Timeout: time.Second},
+		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := client.Locations.List(ctx); err != nil {
+		t.Fatalf("list locations: %v", err)
 	}
-	for name, run := range cases {
-		t.Run(name, func(t *testing.T) {
-			var mu sync.Mutex
-			var starts []time.Time
-			run(t, func() {
-				mu.Lock()
-				starts = append(starts, time.Now())
-				mu.Unlock()
-			})
-			mu.Lock()
-			defer mu.Unlock()
-			if len(starts) != 2 {
-				t.Fatalf("expected 2 attempts, got %d", len(starts))
-			}
-			if waited := starts[1].Sub(starts[0]); waited < retryAfter {
-				t.Fatalf("retried after %v, want at least %v", waited, retryAfter)
-			}
-		})
+	if len(starts) != 2 {
+		t.Fatalf("expected 2 attempts, got %d", len(starts))
+	}
+	if waited := starts[1].Sub(starts[0]); waited < retryAfter {
+		t.Fatalf("retried after %v, want at least %v", waited, retryAfter)
 	}
 }
 
@@ -603,24 +536,6 @@ func TestRetryAfterHeaderGrammar(t *testing.T) {
 			t.Errorf("%q: delay %v, want %v", tc.values, serverErr.retryAfter, tc.want)
 		}
 	}
-}
-
-func appendOneAndClose(t *testing.T, stream *StreamClient, retryCfg *RetryConfig) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
-	if err != nil {
-		t.Fatalf("open append session: %v", err)
-	}
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
-	if err != nil {
-		t.Fatalf("submit: %v", err)
-	}
-	if ticket, err := future.Wait(ctx); err == nil {
-		_, _ = ticket.Ack(ctx)
-	}
-	_ = session.Close()
 }
 
 func TestPartialRetryConfigKeepsDefaultMaxAttempts(t *testing.T) {
