@@ -2,7 +2,6 @@ package s2
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -175,8 +174,9 @@ func TestClientCloseClosesConnectionsAndCancelsConnects(t *testing.T) {
 	for read.Next() {
 	}
 	_ = read.Close()
-	if got := open.Load(); got != 2 {
-		t.Fatalf("expected a unary and a streaming connection before close, got %d", got)
+	// Unary calls and sessions share the pool (spec C13).
+	if got := open.Load(); got != 1 {
+		t.Fatalf("expected the unary call and the session to share one connection, got %d", got)
 	}
 
 	// A server that accepts but never answers leaves the TLS handshake of a
@@ -242,60 +242,6 @@ func TestClientCloseClosesConnectionsAndCancelsConnects(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stalled connect wasn't canceled")
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for open.Load() != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d connections still open after close", open.Load())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// A replaced http.DefaultTransport's TLS dialer is tracked too, and still
-// negotiates HTTP/2.
-//
-// spec: r1 C12
-func TestClientCloseClosesConnectionsFromACustomTLSDialer(t *testing.T) {
-	var open atomic.Int32
-	var proto atomic.Int32
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		proto.Store(int32(req.ProtoMajor))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[]`))
-	}))
-	srv.EnableHTTP2 = true
-	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		switch state {
-		case http.StateNew:
-			open.Add(1)
-		case http.StateClosed, http.StateHijacked:
-			open.Add(-1)
-		}
-	}
-	srv.StartTLS()
-	defer srv.Close()
-
-	tlsConfig := srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-	tlsConfig.NextProtos = []string{"h2", "http/1.1"}
-	previous := http.DefaultTransport
-	http.DefaultTransport = &http.Transport{
-		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return (&tls.Dialer{Config: tlsConfig}).DialContext(ctx, network, addr)
-		},
-	}
-	defer func() { http.DefaultTransport = previous }()
-
-	client := newTestClient(t, &ClientOptions{Endpoints: &Endpoints{Account: srv.URL, Basin: srv.URL}})
-	if _, err := client.Locations.List(context.Background()); err != nil {
-		t.Fatalf("list locations: %v", err)
-	}
-	if got := proto.Load(); got != 2 {
-		t.Fatalf("request used HTTP/%d, want HTTP/2", got)
-	}
-	if open.Load() != 1 {
-		t.Fatalf("expected one open connection before close, got %d", open.Load())
-	}
-	_ = client.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for open.Load() != 0 {
 		if time.Now().After(deadline) {

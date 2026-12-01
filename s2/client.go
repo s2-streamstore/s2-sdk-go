@@ -16,10 +16,9 @@ import (
 )
 
 const (
-	defaultRequestTimeout      = 5 * time.Second
-	defaultConnectionTimeout   = 3 * time.Second
-	defaultTCPKeepAlive        = 30 * time.Second
-	defaultMaxIdleConnsPerHost = 32
+	defaultRequestTimeout    = 5 * time.Second
+	defaultConnectionTimeout = 3 * time.Second
+	defaultTCPKeepAlive      = 30 * time.Second
 
 	// HTTP/2 transport settings
 	http2MaxReadFrameSize  = 1<<24 - 1 // HTTP/2's maximum; net/http ignores larger values
@@ -141,39 +140,42 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 
 	life := newClientLifecycle()
 
-	// Work on a copy so the caller's client is never modified (spec C10).
+	// Without a caller's HTTP client, unary calls share the session pool, so
+	// both follow its connection rules (spec C13). The pool reaches HTTPS
+	// endpoints through the proxy the environment names, as net/http does.
+	streamingProxy := proxyConfig{proxy: http.ProxyFromEnvironment}
+	var streamingTLSConfig *tls.Config
 	var httpClient *http.Client
 	if opts.HTTPClient != nil {
+		// Work on a copy so the caller's client is never modified (spec C10).
 		clientCopy := *opts.HTTPClient
 		httpClient = &clientCopy
-	} else {
-		httpClient = &http.Client{
-			Timeout:   requestTimeout,
-			Transport: newUnaryHTTPTransport(http.DefaultTransport, connectionTimeout, life),
+		baseTransport := httpClient.Transport
+		if baseTransport == nil {
+			baseTransport = http.DefaultTransport
+		}
+		// Sessions carry over the TLS and proxy settings of the caller's
+		// transport so they reach the same endpoints.
+		streamingProxy = proxyConfig{}
+		if t, ok := baseTransport.(*http.Transport); ok {
+			streamingTLSConfig = t.TLSClientConfig
+			streamingProxy = proxyConfigFromTransport(t)
+		}
+		httpClient.Transport = userAgentRoundTripper{
+			base:      baseTransport,
+			userAgent: defaultUserAgent(),
 		}
 	}
-	baseTransport := httpClient.Transport
-	if baseTransport == nil {
-		baseTransport = http.DefaultTransport
-	}
-	// Streaming uses its own HTTP/2 transport; carry over the TLS and proxy
-	// settings of a user-provided transport so it reaches the same endpoints.
-	var streamingTLSConfig *tls.Config
-	var streamingProxy proxyConfig
-	if t, ok := baseTransport.(*http.Transport); ok && opts.HTTPClient != nil {
-		streamingTLSConfig = t.TLSClientConfig
-		streamingProxy = proxyConfigFromTransport(t)
-	}
-	httpClient.Transport = userAgentRoundTripper{
-		base:      baseTransport,
-		userAgent: defaultUserAgent(),
+	streamingClient := createStreamingClient(connectionTimeout, streamingTLSConfig, streamingProxy, life)
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: requestTimeout, Transport: streamingClient.Transport}
 	}
 
 	c := &Client{
 		accessToken:        accessToken,
 		baseURL:            resolved.account.baseURL(""),
 		httpClient:         httpClient,
-		streamingClient:    createStreamingClient(connectionTimeout, streamingTLSConfig, streamingProxy, life),
+		streamingClient:    streamingClient,
 		makeBasinBaseURL:   resolved.basin.baseURL,
 		retryConfig:        retryConfig,
 		logger:             opts.Logger,
@@ -191,44 +193,6 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	c.NetworkPolicies = &NetworkPoliciesClient{client: c}
 
 	return c, nil
-}
-
-func newUnaryHTTPTransport(base http.RoundTripper, connectionTimeout time.Duration, life *clientLifecycle) *http.Transport {
-	transport, ok := base.(*http.Transport)
-	if ok && transport != nil {
-		// Preserve the base transport's proxy, TLS, connection-pooling, and timeout settings.
-		transport = transport.Clone()
-	} else {
-		// http.DefaultTransport is replaceable, so its concrete type is not guaranteed.
-		transport = &http.Transport{}
-	}
-
-	transport.DialContext = life.trackDial((&net.Dialer{
-		Timeout:   connectionTimeout,
-		KeepAlive: defaultTCPKeepAlive,
-	}).DialContext)
-	// A replaced http.DefaultTransport may bring its own TLS dialer.
-	// DialTLSContext takes priority over the deprecated DialTLS.
-	dialTLS := transport.DialTLS //nolint:staticcheck // a replaced DefaultTransport may still set it
-	if transport.DialTLSContext == nil && dialTLS != nil {
-		transport.DialTLSContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-			return dialTLS(network, addr)
-		}
-	}
-	if transport.DialTLSContext != nil {
-		transport.DialTLSContext = life.trackTLSDial(transport.DialTLSContext)
-	}
-	transport.TLSHandshakeTimeout = connectionTimeout
-	transport.ForceAttemptHTTP2 = true
-	transport.MaxIdleConnsPerHost = defaultMaxIdleConnsPerHost
-	h2 := http.HTTP2Config{}
-	if transport.HTTP2 != nil {
-		h2 = *transport.HTTP2
-	}
-	h2.SendPingTimeout = http2ReadIdleTimeout
-	h2.PingTimeout = http2PingTimeout
-	transport.HTTP2 = &h2
-	return transport
 }
 
 type schemeAwareTransport struct {
@@ -268,7 +232,7 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 	}
 	dialer := &streamingDialer{
 		proxyConfig: proxy,
-		dialer:      &net.Dialer{Timeout: connectionTimeout},
+		dialer:      &net.Dialer{Timeout: connectionTimeout, KeepAlive: defaultTCPKeepAlive},
 		tlsConfig:   tlsConfig,
 	}
 

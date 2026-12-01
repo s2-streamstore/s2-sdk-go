@@ -2,12 +2,10 @@ package s2
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
-	"weak"
 )
 
 // errClientClosed is the cancellation cause of contexts bound to a closed
@@ -23,10 +21,6 @@ type clientLifecycle struct {
 	nextID   uint64
 	contexts map[uint64]context.CancelCauseFunc
 	conns    map[*trackedConn]struct{}
-	// tlsConns are connections from a caller's TLS dialer, which can't be
-	// wrapped: net/http needs the *tls.Conn to negotiate HTTP/2. Weak
-	// pointers let closed ones be collected.
-	tlsConns []weak.Pointer[tls.Conn]
 }
 
 func newClientLifecycle() *clientLifecycle {
@@ -47,20 +41,14 @@ func (l *clientLifecycle) close() {
 		return
 	}
 	l.closed.Store(true)
-	contexts, conns, tlsConns := l.contexts, l.conns, l.tlsConns
-	l.contexts, l.conns, l.tlsConns = nil, nil, nil
+	contexts, conns := l.contexts, l.conns
+	l.contexts, l.conns = nil, nil
 	l.mu.Unlock()
 	for _, cancel := range contexts {
 		cancel(errClientClosed)
 	}
 	for conn := range conns {
 		_ = conn.Conn.Close()
-	}
-	for _, ref := range tlsConns {
-		if conn := ref.Value(); conn != nil {
-			// Closing the socket, not the TLS conn, sends nothing.
-			_ = conn.NetConn().Close()
-		}
 	}
 }
 
@@ -110,17 +98,6 @@ type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 // trackDial wraps dial so that closing the client cancels the dial and closes
 // the connection it made.
 func (l *clientLifecycle) trackDial(dial dialFunc) dialFunc {
-	return l.trackDialing(dial, false)
-}
-
-// trackTLSDial is trackDial for a caller's TLS dialer. A *tls.Conn it returns
-// is tracked without being wrapped, since net/http needs the *tls.Conn to
-// negotiate HTTP/2.
-func (l *clientLifecycle) trackTLSDial(dial dialFunc) dialFunc {
-	return l.trackDialing(dial, true)
-}
-
-func (l *clientLifecycle) trackDialing(dial dialFunc, keepTLS bool) dialFunc {
 	if l == nil {
 		return dial
 	}
@@ -139,16 +116,6 @@ func (l *clientLifecycle) trackDialing(dial dialFunc, keepTLS bool) dialFunc {
 		if l.closed.Load() {
 			_ = conn.Close()
 			return nil, &ClientClosedError{Message: "client closed"}
-		}
-		if tlsConn, ok := conn.(*tls.Conn); ok && keepTLS {
-			live := l.tlsConns[:0]
-			for _, ref := range l.tlsConns {
-				if ref.Value() != nil {
-					live = append(live, ref)
-				}
-			}
-			l.tlsConns = append(live, weak.Make(tlsConn))
-			return tlsConn, nil
 		}
 		tracked := &trackedConn{Conn: conn, life: l}
 		l.conns[tracked] = struct{}{}
