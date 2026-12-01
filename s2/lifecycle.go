@@ -47,7 +47,7 @@ func (l *clientLifecycle) close() {
 // bind returns ctx, also canceled when the client closes. release stops
 // watching the client; call it once the call or session ends. A nil
 // lifecycle binds nothing.
-func (l *clientLifecycle) bind(ctx context.Context) (bound context.Context, release func(), err error) {
+func (l *clientLifecycle) bind(ctx context.Context) (context.Context, func(), error) {
 	if l == nil {
 		return ctx, func() {}, nil
 	}
