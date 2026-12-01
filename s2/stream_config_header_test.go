@@ -162,7 +162,8 @@ func TestReadSessionStreamConfigAcrossAttempts(t *testing.T) {
 }
 
 func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
-	for _, operation := range []string{"append", "read", "read session", "append session"} {
+	const opAppend, opRead = "append", "read"
+	for _, operation := range []string{opAppend, opRead, "read session", "append session"} {
 		t.Run(operation, func(t *testing.T) {
 			config := &StreamConfig{
 				DeleteOnEmpty:   &DeleteOnEmptyConfig{MinAgeSecs: Int64(300)},
@@ -202,7 +203,7 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 				status := http.StatusOK
 				respBody := io.NopCloser(bytes.NewReader(oneRecordAckBody(t)))
 				switch operation {
-				case "read":
+				case opRead:
 					respBody = io.NopCloser(bytes.NewReader(nil))
 				case "append session":
 					status = http.StatusInternalServerError
@@ -227,14 +228,14 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 			defer cancel()
 
 			switch operation {
-			case "append":
+			case opAppend:
 				if _, err := stream.Append(ctx, &AppendInput{
 					Records:      []AppendRecord{{Body: []byte("hello")}},
 					StreamConfig: config,
 				}); err != nil {
 					t.Fatalf("append failed: %v", err)
 				}
-			case "read":
+			case opRead:
 				if _, err := stream.Read(ctx, &ReadOptions{StreamConfig: config}); err != nil {
 					t.Fatalf("read failed: %v", err)
 				}
