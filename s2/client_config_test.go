@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -380,7 +380,7 @@ func TestRequestsSendSDKUserAgent(t *testing.T) {
 	if _, err := client.Locations.List(context.Background()); err != nil {
 		t.Fatalf("list locations: %v", err)
 	}
-	if !regexp.MustCompile(`^s2-sdk-go/[^\s/()]+$`).MatchString(got) {
-		t.Fatalf("User-Agent %q, want s2-sdk-go/<version>", got)
+	if want := "s2-sdk-go/dev (" + runtime.Version() + ")"; got != want {
+		t.Fatalf("User-Agent %q, want %q", got, want)
 	}
 }
