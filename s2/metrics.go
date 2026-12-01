@@ -63,7 +63,7 @@ func (m *MetricsClient) Account(ctx context.Context, args *AccountMetricsArgs) (
 		ctx = context.Background()
 	}
 	if args == nil {
-		return nil, fmt.Errorf("account metrics args cannot be nil")
+		return nil, newValidationError("account metrics args cannot be nil")
 	}
 	if err := validateMetricsInterval(args.Interval); err != nil {
 		return nil, err
@@ -76,7 +76,7 @@ func (m *MetricsClient) Basin(ctx context.Context, args *BasinMetricsArgs) (*Met
 		ctx = context.Background()
 	}
 	if args == nil {
-		return nil, fmt.Errorf("basin metrics args cannot be nil")
+		return nil, newValidationError("basin metrics args cannot be nil")
 	}
 	if err := validateBasinName(BasinName(args.Basin)); err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func (m *MetricsClient) Basin(ctx context.Context, args *BasinMetricsArgs) (*Met
 		return nil, err
 	}
 	if args.Set == BasinMetricSetStorage && args.Interval != nil && *args.Interval != "" && *args.Interval != TimeseriesIntervalHour {
-		return nil, fmt.Errorf("basin storage metrics only support hour interval")
+		return nil, newValidationError("basin storage metrics only support hour interval")
 	}
 	endpoint := fmt.Sprintf("%s/metrics/%s", m.client.baseURL, url.PathEscape(args.Basin))
 	return m.fetchMetrics(ctx, endpoint, string(args.Set), args.Start, args.End, args.Interval)
@@ -96,7 +96,7 @@ func (m *MetricsClient) Stream(ctx context.Context, args *StreamMetricsArgs) (*M
 		ctx = context.Background()
 	}
 	if args == nil {
-		return nil, fmt.Errorf("stream metrics args cannot be nil")
+		return nil, newValidationError("stream metrics args cannot be nil")
 	}
 	if err := validateBasinName(BasinName(args.Basin)); err != nil {
 		return nil, err
@@ -108,7 +108,7 @@ func (m *MetricsClient) Stream(ctx context.Context, args *StreamMetricsArgs) (*M
 		return nil, err
 	}
 	if args.Set == StreamMetricSetStorage && args.Interval != nil && *args.Interval != "" && *args.Interval != TimeseriesIntervalMinute {
-		return nil, fmt.Errorf("stream storage metrics only support minute interval")
+		return nil, newValidationError("stream storage metrics only support minute interval")
 	}
 	endpoint := fmt.Sprintf("%s/metrics/%s/%s",
 		m.client.baseURL,

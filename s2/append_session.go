@@ -897,9 +897,9 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 		r.wakeupPump()
 	}()
 
-	var s2Err *S2Error
-	isS2Err := errors.As(err, &s2Err)
-	if (!isS2Err || s2Err.IsRetryable()) && r.endedIdle(failedSession) {
+	var classified classifiedError
+	isClassified := errors.As(err, &classified)
+	if (!isClassified || classified.IsRetryable()) && r.endedIdle(failedSession) {
 		// Nothing sent on this request is unacked, so nothing failed; queued
 		// batches go out on a new request.
 		logDebug(r.streamClient.logger, "append session idle request ended",
@@ -942,11 +942,10 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 		}
 	}
 
-	if isS2Err && !s2Err.IsRetryable() {
+	if isClassified && !classified.IsRetryable() {
 		logError(r.streamClient.logger, "append session error not retryable",
 			"stream", string(r.streamClient.name),
-			"status", s2Err.Status,
-			"code", s2Err.Code)
+			"error", err)
 		r.failAllInflight(err)
 		return
 	}
@@ -1218,12 +1217,8 @@ type inflightResult struct {
 }
 
 func isNoSideEffectsError(err error) bool {
-	var s2Err *S2Error
-	if !errors.As(err, &s2Err) {
-		return false
-	}
-
-	return s2Err.HasNoSideEffects()
+	var classified classifiedError
+	return errors.As(err, &classified) && classified.HasNoSideEffects()
 }
 
 func (r *AppendSession) canRetryUnderNoSideEffects(failedSession *transportAppendSession, err error) bool {

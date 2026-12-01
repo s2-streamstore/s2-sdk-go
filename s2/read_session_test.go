@@ -804,6 +804,11 @@ func TestReadSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 		status int
 		header http.Header
 		body   []byte
+		// redirect sends the response through userAgentRoundTripper, which
+		// fails a 3xx inside RoundTrip, so the error arrives in a *url.Error.
+		redirect bool
+		// afterTimeout answers only once the request timer has fired.
+		afterTimeout bool
 	}{
 		{
 			name:   "oversized s2s frame header",
@@ -831,13 +836,30 @@ func TestReadSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 			header: http.Header{"Content-Encoding": {"gzip"}},
 			body:   oversizedGzip,
 		},
+		{
+			name:     "oversized compressed redirect response",
+			status:   http.StatusTemporaryRedirect,
+			header:   http.Header{"Content-Encoding": {"gzip"}},
+			body:     oversizedGzip,
+			redirect: true,
+		},
+		{
+			name:         "oversized compressed 500 error response after request timeout",
+			status:       http.StatusInternalServerError,
+			header:       http.Header{"Content-Encoding": {"gzip"}},
+			body:         oversizedGzip,
+			afterTimeout: true,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
-			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var rt http.RoundTripper = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
+				if tt.afterTimeout {
+					<-req.Context().Done()
+				}
 				hdr := make(http.Header)
 				if tt.header != nil {
 					hdr = tt.header.Clone()
@@ -849,8 +871,14 @@ func TestReadSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 					Request:    req,
 				}, nil
 			})
+			if tt.redirect {
+				rt = userAgentRoundTripper{base: rt}
+			}
 			stream := newFrameServedStreamClient(rt)
 			stream.basinClient.retryConfig.MaxAttempts = 3
+			if tt.afterTimeout {
+				stream.basinClient.requestTimeout = 10 * time.Millisecond
+			}
 
 			session, err := stream.ReadSession(context.Background(), nil)
 			if err != nil {
@@ -861,9 +889,9 @@ func TestReadSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 			if session.Next() {
 				t.Fatal("unexpected record")
 			}
-			var s2Err *S2Error
-			if !errors.As(session.Err(), &s2Err) || s2Err.Code != protocolErrorCode || s2Err.IsRetryable() {
-				t.Fatalf("expected non-retryable PROTOCOL S2Error, got %v", session.Err())
+			var protoErr *ProtocolError
+			if !errors.As(session.Err(), &protoErr) {
+				t.Fatalf("expected ProtocolError, got %v", session.Err())
 			}
 			if calls != 1 {
 				t.Fatalf("expected protocol error not to retry, got %d requests", calls)
@@ -1373,9 +1401,9 @@ func TestReadSessionRejectsInvalidBatches(t *testing.T) {
 			if !slices.Equal(delivered, tc.delivered) {
 				t.Fatalf("expected only the valid records %v delivered, got %v", tc.delivered, delivered)
 			}
-			var s2Err *S2Error
-			if !errors.As(session.Err(), &s2Err) || s2Err.Code != protocolErrorCode {
-				t.Fatalf("expected a PROTOCOL error, got %v", session.Err())
+			var protoErr *ProtocolError
+			if !errors.As(session.Err(), &protoErr) {
+				t.Fatalf("expected ProtocolError, got %v", session.Err())
 			}
 			if tail := session.LastObservedTail(); tail == nil || *tail != (StreamPosition{SeqNum: 5, Timestamp: 50}) {
 				t.Errorf("expected last observed tail 5/50, got %v", tail)

@@ -60,9 +60,9 @@ func TestNewEncryptionKeyValidation(t *testing.T) {
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := NewEncryptionKey(tc.key)
-			var s2Err *S2Error
-			if !errors.As(err, &s2Err) || s2Err.Origin != "sdk" {
-				t.Fatalf("expected sdk validation error for %q, got %v", tc.key, err)
+			var validationErr *ValidationError
+			if !errors.As(err, &validationErr) {
+				t.Fatalf("expected ValidationError for %q, got %v", tc.key, err)
 			}
 		})
 	}
@@ -85,15 +85,12 @@ func TestNewEncryptionKeyFromBytesReportsRawLength(t *testing.T) {
 		t.Fatal("expected length validation error")
 	}
 
-	var s2Err *S2Error
-	if !errors.As(err, &s2Err) {
-		t.Fatalf("expected S2Error, got %T", err)
+	var validationErr *ValidationError
+	if !errors.As(err, &validationErr) {
+		t.Fatalf("expected ValidationError, got %T", err)
 	}
-	if s2Err.Origin != "sdk" {
-		t.Fatalf("expected sdk-origin error, got %q", s2Err.Origin)
-	}
-	if !strings.Contains(s2Err.Message, "34") {
-		t.Fatalf("expected raw byte length in error message, got %q", s2Err.Message)
+	if !strings.Contains(validationErr.Message, "34") {
+		t.Fatalf("expected raw byte length in error message, got %q", validationErr.Message)
 	}
 }
 

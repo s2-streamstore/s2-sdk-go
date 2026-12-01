@@ -116,8 +116,8 @@ func TestEndpointTemplate_RejectsInvalidEndpoints(t *testing.T) {
 		"ftp://example.com",
 	} {
 		_, err := newEndpointTemplate(endpoint)
-		var s2Err *S2Error
-		if !errors.As(err, &s2Err) || s2Err.Code != "VALIDATION" {
+		var validationErr *ValidationError
+		if !errors.As(err, &validationErr) {
 			t.Errorf("%q: expected validation error, got %v", endpoint, err)
 		}
 	}
