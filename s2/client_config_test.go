@@ -182,6 +182,13 @@ func TestInvalidSettingsFailConstruction(t *testing.T) {
 		})
 	}
 
+	t.Setenv(envAccessToken, "token")
+	t.Setenv(envAccountEndpoint, "http://localhost:8080")
+	t.Setenv(envBasinEndpoint, "http://localhost:8080")
+	if client, err := FromEnv(&ClientOptions{Endpoints: testEndpoints}); client != nil || !errors.As(err, new(*ValidationError)) {
+		t.Fatalf("FromEnv with endpoints in both places: expected ValidationError, got %v, %v", client, err)
+	}
+
 	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
 	_, err := client.Basin("my-basin").Stream("s").AppendSession(context.Background(), &AppendSessionOptions{
 		RetryConfig: &RetryConfig{MinBaseDelay: Ptr(2 * time.Second)},
