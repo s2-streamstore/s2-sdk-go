@@ -115,9 +115,12 @@ Read session
 		fmt.Printf("next time, start from seq %d\n", pos.SeqNum)
 	}
 
-The session reads from the network only while Next runs, so call Next from one
-goroutine at a time. To read everything already in the stream and then stop,
-leaving the session open, use UntilCaughtUp:
+A session reads from the network only while Next or UntilCaughtUp runs, and
+doesn't fetch records ahead of you. Call them from one goroutine at a time.
+
+To read the records already in a stream and then stop, use UntilCaughtUp on a
+new session. It stops once the session reaches the stream's tail and leaves the
+session open, so you can keep reading new records with Next afterwards:
 
 	for rec, err := range session.UntilCaughtUp() {
 		if err != nil {

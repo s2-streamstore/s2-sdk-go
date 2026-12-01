@@ -114,8 +114,13 @@ for rec, err := range session.UntilCaughtUp() {
     }
     // process rec
 }
-tail := session.LastObservedTail()
+if session.IsCaughtUp() {
+    tail := session.LastObservedTail()
+    // use tail
+}
 ```
+
+If a stop condition such as `Count` ends the session first, the loop ends with no error and `IsCaughtUp()` is false.
 
 ## Client Initialization
 
