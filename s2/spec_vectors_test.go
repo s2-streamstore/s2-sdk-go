@@ -27,6 +27,7 @@ const vectorsDir = "../s2-specs/sdk/vectors"
 const (
 	outcomeValid      = "valid"
 	outcomeValidation = "ValidationError"
+	outcomeClean      = "clean"
 	unsetLabel        = "unset"
 )
 

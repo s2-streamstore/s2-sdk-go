@@ -65,7 +65,7 @@ func TestSpecVectorsBatcher(t *testing.T) {
 			t.Fatalf("NewBatcher: %v", err)
 		}
 
-		end := "clean"
+		end := outcomeClean
 		for _, record := range records {
 			if err := batcher.Add(record, nil); err != nil {
 				end = openOutcome(err)
