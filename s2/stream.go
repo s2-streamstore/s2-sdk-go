@@ -508,17 +508,13 @@ func isGoAwayError(err error) bool {
 }
 
 func shouldRetryError(err error, config *RetryConfig) bool {
-	var s2Err *S2Error
-	if !errors.As(err, &s2Err) {
-		return false
-	}
-
-	if !s2Err.IsRetryable() {
+	var classified classifiedError
+	if !errors.As(err, &classified) || !classified.IsRetryable() {
 		return false
 	}
 
 	if config.AppendRetryPolicy.isNoSideEffects() {
-		return s2Err.HasNoSideEffects()
+		return classified.HasNoSideEffects()
 	}
 
 	return true

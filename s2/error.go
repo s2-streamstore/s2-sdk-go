@@ -2,9 +2,11 @@ package s2
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -17,9 +19,6 @@ var (
 	// ErrSessionClosed is returned when an operation is attempted on a closed session.
 	ErrSessionClosed = errors.New("session closed")
 
-	// ErrTimeout is returned when an operation times out.
-	ErrTimeout = errors.New("operation timed out")
-
 	// ErrMaxAttemptsExhausted is returned when all retry attempts have been exhausted.
 	ErrMaxAttemptsExhausted = errors.New("max attempts exhausted")
 )
@@ -28,7 +27,7 @@ type S2Error struct {
 	Message string
 	Code    string
 	Status  int
-	Origin  string // "server", "sdk", "network"
+	Origin  string // "server" or "network"
 
 	// retryAfter is the server's retry-after-ms hint, or zero if absent.
 	retryAfter time.Duration
@@ -88,11 +87,6 @@ func isRetryableStatus(status int) bool {
 	return false
 }
 
-const (
-	requestTimeoutCode = "REQUEST_TIMEOUT"
-	errorOriginSDK     = "sdk"
-)
-
 // classifiedError is an error that reports whether retrying may succeed and
 // whether the failed attempt certainly had no side effects (spec E4).
 type classifiedError interface {
@@ -123,6 +117,43 @@ func (e *ValidationError) IsRetryable() bool {
 // HasNoSideEffects is always true: nothing was sent.
 func (e *ValidationError) HasNoSideEffects() bool {
 	return true
+}
+
+// TimeoutError reports that a request, an append session's ack, or a read
+// session's next message took longer than its timeout (spec T7b, T7c, T7d).
+type TimeoutError struct {
+	Message string
+}
+
+func (e *TimeoutError) Error() string {
+	return e.Message
+}
+
+// IsRetryable is always true: a later attempt may be faster.
+func (e *TimeoutError) IsRetryable() bool {
+	return true
+}
+
+// HasNoSideEffects is always false: the server may have acted on the request.
+func (e *TimeoutError) HasNoSideEffects() bool {
+	return false
+}
+
+// asRequestTimeout reports whether a unary request failed because the HTTP
+// client's Timeout expired (spec T7b). net/http reports that, while waiting
+// for the response or reading its body, as an error matching
+// context.DeadlineExceeded. So does the caller's own deadline, which is
+// excluded, and a dial timeout, which is a connect failure (T7a).
+func asRequestTimeout(ctx context.Context, err error) (*TimeoutError, bool) {
+	if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || isConnectError(err) {
+		return nil, false
+	}
+	// A proxy dial wraps the dial error in an OpError of its own.
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "proxyconnect" {
+		return nil, false
+	}
+	return &TimeoutError{Message: fmt.Sprintf("request timed out: %v", err)}, true
 }
 
 // ProtocolError reports a response or session message that could not be

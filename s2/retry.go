@@ -129,8 +129,8 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 			return zero, err
 		}
 
-		var s2Err *S2Error
-		if !errors.As(err, &s2Err) {
+		var classified classifiedError
+		if !errors.As(err, &classified) {
 			return zero, err
 		}
 
@@ -138,7 +138,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 			break
 		}
 
-		if !s2Err.IsRetryable() {
+		if !classified.IsRetryable() {
 			return zero, err
 		}
 
@@ -147,9 +147,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 			"attempt", attemptNo,
 			"max_attempts", maxAttempts,
 			"delay", delay,
-			"status", s2Err.Status,
-			"code", s2Err.Code,
-			"error", s2Err.Message)
+			"error", err)
 		if err := waitForRetryBackoff(ctx, delay); err != nil {
 			return zero, err
 		}

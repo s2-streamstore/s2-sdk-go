@@ -158,6 +158,9 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, endpoint string, set s
 
 		resp, err := m.client.httpClient.Do(req)
 		if err != nil {
+			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+				return nil, timeoutErr
+			}
 			return nil, fmt.Errorf("making request: %w", err)
 		}
 		defer resp.Body.Close()
@@ -168,6 +171,9 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, endpoint string, set s
 
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
+			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+				return nil, timeoutErr
+			}
 			return nil, makeConnectionLostError(err, "response body read")
 		}
 		body, err = decompressResponseBody(resp, body)

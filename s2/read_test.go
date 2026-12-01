@@ -3,7 +3,9 @@ package s2
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -91,3 +93,92 @@ func TestUnaryCallRetriesTruncatedResponseBody(t *testing.T) {
 type bodyErrReader struct{ err error }
 
 func (r bodyErrReader) Read([]byte) (int, error) { return 0, r.err }
+
+// stalledBody blocks until its request is canceled.
+type stalledBody struct{ ctx context.Context }
+
+func (b stalledBody) Read([]byte) (int, error) {
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+// spec: r1 T7b
+func TestUnaryRequestTimeoutRetriesThenFailsWithTimeoutError(t *testing.T) {
+	ctx := context.Background()
+	calls := []struct {
+		name string
+		call func(*Client) error
+	}{
+		{"read", func(c *Client) error {
+			_, err := c.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Count: Uint64(1)})
+			return err
+		}},
+		{"check tail", func(c *Client) error {
+			_, err := c.Basin("my-basin").Stream("s").CheckTail(ctx)
+			return err
+		}},
+		{"append", func(c *Client) error {
+			_, err := c.Basin("my-basin").Stream("s").Append(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+			return err
+		}},
+		{"metrics", func(c *Client) error {
+			_, err := c.Metrics.Account(ctx, &AccountMetricsArgs{Set: AccountMetricSetActiveBasins})
+			return err
+		}},
+	}
+	for _, stall := range []string{"response", "body"} {
+		for _, tc := range calls {
+			t.Run(stall+"/"+tc.name, func(t *testing.T) {
+				attempts := 0
+				rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					attempts++
+					if stall == "body" {
+						return okResponse(req, stalledBody{req.Context()}), nil
+					}
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				})
+				client := New("token", &ClientOptions{
+					BaseURL:          "http://account.test",
+					MakeBasinBaseURL: testBasinBaseURL,
+					HTTPClient:       &http.Client{Transport: rt, Timeout: 20 * time.Millisecond},
+					RetryConfig:      &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+				})
+
+				err := tc.call(client)
+				var timeoutErr *TimeoutError
+				if !errors.As(err, &timeoutErr) {
+					t.Fatalf("expected TimeoutError, got %T: %v", err, err)
+				}
+				if attempts != 2 {
+					t.Fatalf("expected 2 attempts, got %d", attempts)
+				}
+			})
+		}
+	}
+}
+
+func TestUnaryConnectTimeoutIsNotARequestTimeout(t *testing.T) {
+	dialTimeout := &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
+	for name, dialErr := range map[string]error{
+		"dial":       dialTimeout,
+		"proxy dial": &net.OpError{Op: "proxyconnect", Net: "tcp", Err: dialTimeout},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, dialErr
+			})
+			client := New("token", &ClientOptions{
+				BaseURL:          "http://account.test",
+				MakeBasinBaseURL: testBasinBaseURL,
+				HTTPClient:       &http.Client{Transport: rt},
+				RetryConfig:      &RetryConfig{MaxAttempts: 1},
+			})
+			_, err := client.Basin("my-basin").Stream("s").CheckTail(context.Background())
+			var timeoutErr *TimeoutError
+			if err == nil || errors.As(err, &timeoutErr) {
+				t.Fatalf("expected a connect failure, got %T: %v", err, err)
+			}
+		})
+	}
+}

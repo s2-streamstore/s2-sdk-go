@@ -1185,11 +1185,8 @@ func (r *AppendSession) checkTimeouts() {
 		"elapsed", elapsed,
 		"attempt", attempt)
 
-	r.handleClaimedSessionError(session, &S2Error{
+	r.handleClaimedSessionError(session, &TimeoutError{
 		Message: fmt.Sprintf("append request timed out after %v (attempt %d)", elapsed, attempt),
-		Code:    requestTimeoutCode,
-		Status:  408,
-		Origin:  "sdk",
 	})
 }
 
