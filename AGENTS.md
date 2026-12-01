@@ -22,6 +22,12 @@
   - Have a fresh reviewer that hasn't seen your reasoning review the diff, with read access to the repo and the spec. Ask it to check each hunk, including test code, against the test rules and the review steps above that don't need running code. Fix or answer every finding.
 - After opening a PR, wait for CI and the Greptile review, and fix valid findings before calling the PR ready. Release PRs follow the release skill instead.
 - Keep each PR to one behavior change. If the summary needs "and also", split it.
+- Write plain English in everything you write for people: titles, descriptions, comments, docs, MIGRATION.md, error messages, and replies.
+  - Write for someone who hasn't seen the code. Use common words, and explain a term the reader may not know.
+  - Make each sentence clear on its own. Name the thing instead of starting with "one", "this", or "it" when the reader would have to look back.
+  - Say what a change means for the reader, such as "requests fail", not only the mechanism or error type behind it.
+  - Prefer short sentences with a clear subject and verb. Cut filler, hedging, and repetition.
+  - Reread before posting, and rewrite any sentence you'd have to read twice.
 - Titles use `type(scope): what changes for the caller`:
   - Describe the new behavior, not where the code came from or why you wrote it.
   - Leave out references to other SDKs, reviews, or audits. Those go in the description if they matter.
