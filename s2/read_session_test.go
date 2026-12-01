@@ -1263,9 +1263,9 @@ func TestReadSessionRequestTimeoutEndsStalledAttempt(t *testing.T) {
 				t.Fatal("read session hung on a stalled response")
 			}
 
-			var s2Err *S2Error
-			if err := session.Err(); !errors.As(err, &s2Err) || s2Err.Status != 408 || s2Err.Code != requestTimeoutCode || s2Err.Origin != errorOriginSDK {
-				t.Fatalf("expected an SDK 408 REQUEST_TIMEOUT error, got %v", err)
+			var timeoutErr *TimeoutError
+			if err := session.Err(); !errors.As(err, &timeoutErr) {
+				t.Fatalf("expected TimeoutError, got %v", err)
 			}
 		})
 	}

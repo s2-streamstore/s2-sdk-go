@@ -256,8 +256,8 @@ A network policy restricts where a token may be used from:
 # Error Handling
 
 Errors from the server are [*S2Error], which includes the status code and
-other info. Invalid input fails with [*ValidationError], and a response the
-SDK can't use fails with [*ProtocolError].
+other info. Invalid input fails with [*ValidationError], a response the SDK
+can't use fails with [*ProtocolError], and a timeout fails with [*TimeoutError].
 
 	ack, err := stream.Append(ctx, input)
 	if err != nil {

@@ -564,11 +564,8 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 		var classified classifiedError
 		return !errors.As(err, &classified)
 	}
-	timeoutErr := &S2Error{
+	timeoutErr := &TimeoutError{
 		Message: fmt.Sprintf("read session request timed out after %v", requestTimeout),
-		Code:    requestTimeoutCode,
-		Status:  408,
-		Origin:  errorOriginSDK,
 	}
 
 	resp, err := r.streamClient.getHTTPClient().Do(req)
@@ -647,10 +644,8 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tailTimer.C:
-			return &S2Error{
+			return &TimeoutError{
 				Message: fmt.Sprintf("no batch received for %.0f seconds", tailWatchdogTimeout.Seconds()),
-				Status:  408,
-				Code:    "TIMEOUT",
 			}
 		case fr = <-frameCh:
 			// Network wait satisfied: stop the watchdog so consumer-delivery

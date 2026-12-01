@@ -24,6 +24,31 @@ if errors.As(err, &validationErr) {
 }
 ```
 
+### Timeouts
+
+An SDK timeout now fails with `*s2.TimeoutError`. That covers a unary request that runs past `RequestTimeout`, an append session waiting for an ack, and a read session waiting for its response or its next message. Before:
+- The session timeouts were `*s2.S2Error` values with status 408 and the code `REQUEST_TIMEOUT` or `TIMEOUT`.
+- A unary request that timed out waiting for its response failed with the raw `net/http` error, and one that timed out reading its body failed with a `CONNECTION_LOST` `*s2.S2Error`.
+
+Timeouts are still retried. The unused `ErrTimeout` sentinel is gone. A 408 sent by the server is still an `*s2.S2Error`.
+
+#### Before
+```go
+var s2Err *s2.S2Error
+if errors.As(err, &s2Err) && s2Err.Status == 408 {
+    // ...
+}
+```
+
+#### After
+```go
+var timeoutErr *s2.TimeoutError
+var s2Err *s2.S2Error
+if errors.As(err, &timeoutErr) || (errors.As(err, &s2Err) && s2Err.Status == 408) {
+    // ...
+}
+```
+
 ## Client Initialization
 
 ### Before

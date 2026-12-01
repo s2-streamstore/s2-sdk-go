@@ -112,6 +112,9 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	resp, err := h.client.Do(req)
 	if err != nil {
 		logError(h.logger, "s2 http perform error", "error", err, "method", method, "path", path)
+		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+			return nil, timeoutErr
+		}
 		return nil, fmt.Errorf("perform request: %w", err)
 	}
 	defer resp.Body.Close()
@@ -128,6 +131,9 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
 			logError(h.logger, "s2 http read response error", "error", err, "method", method, "path", path)
+			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+				return nil, timeoutErr
+			}
 			return nil, makeConnectionLostError(err, "response body read")
 		}
 		data, err = decompressResponseBody(resp, data)
@@ -225,6 +231,9 @@ func (h *httpClient) requestProto(
 	resp, err := h.client.Do(req)
 	if err != nil {
 		logError(h.logger, "s2 http proto perform error", "error", err, "method", method, "path", path)
+		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+			return timeoutErr
+		}
 		return fmt.Errorf("perform request: %w", err)
 	}
 	defer resp.Body.Close()
@@ -240,6 +249,9 @@ func (h *httpClient) requestProto(
 	if result != nil && resp.StatusCode != http.StatusNoContent {
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
+			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+				return timeoutErr
+			}
 			return makeConnectionLostError(err, "response body read")
 		}
 
