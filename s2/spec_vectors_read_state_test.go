@@ -112,7 +112,7 @@ func (c readStateVector) expectedRequests() int {
 		case "next_request":
 			n++
 			serves = true
-		case "receive_batch", "receive_heartbeat", "receive_clean_end", "receive_error", "disconnect":
+		case "receive_batch", "receive_heartbeat", "receive_clean_end", "receive_error", opDisconnect:
 			serves = true
 		}
 	}
@@ -222,7 +222,7 @@ func (h *readStateHarness) run(label string, step readStateStep, abort context.C
 		h.server.send(h.attempt, serverEvent{frame: frame})
 	case "receive_clean_end":
 		h.server.send(h.attempt, serverEvent{end: true})
-	case "disconnect":
+	case opDisconnect:
 		h.server.send(h.attempt, serverEvent{disconnect: true})
 	case "receive_error":
 		h.server.send(h.attempt, serverEvent{status: step.Status, body: step.errorBody(t)})
