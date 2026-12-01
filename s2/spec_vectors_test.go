@@ -29,6 +29,7 @@ const (
 	outcomeValid      = "valid"
 	outcomeValidation = "ValidationError"
 	outcomeClean      = "clean"
+	opDisconnect      = "disconnect"
 	unsetLabel        = "unset"
 )
 
@@ -90,8 +91,12 @@ func errorKind(err error) string {
 		return "FencingTokenMismatchError"
 	case errors.As(err, &unwritten):
 		return "ReadUnwrittenError"
+	case isValidationError(err):
+		return "ValidationError"
 	case isProtocolError(err):
 		return "ProtocolError"
+	case isConnectError(err):
+		return "ConnectError"
 	case errors.As(err, &s2Err) && (s2Err.Code == "CONNECTION_LOST" || s2Err.Code == "STREAM_RESET"):
 		return "ConnectionLostError"
 	case errors.As(err, &s2Err) && s2Err.Origin == originServer:
