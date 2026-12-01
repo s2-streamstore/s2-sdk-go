@@ -3,6 +3,7 @@
 package s2
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,17 +19,23 @@ type retryAfterVector struct {
 // spec: r1 T3
 func TestSpecVectorsRetryAfter(t *testing.T) {
 	runVectors(t, "retry_after.json", func(t *testing.T, c retryAfterVector) {
+		// An ignored header and a zero delay both leave the backoff as is.
+		var want time.Duration
+		if c.Expect != nil {
+			want = time.Duration(*c.Expect) * time.Millisecond
+		}
 		check := func(source string, header http.Header) {
 			t.Helper()
-			delay, ok := parseRetryAfter(header)
-			switch {
-			case c.Expect == nil && ok:
-				t.Errorf("%s: applied %v, want the header ignored", source, delay)
-			case c.Expect != nil && (!ok || delay != time.Duration(*c.Expect)*time.Millisecond):
-				t.Errorf("%s: got %v (applied %v), want %dms", source, delay, ok, *c.Expect)
+			resp := &http.Response{StatusCode: http.StatusTooManyRequests, Header: header, Body: http.NoBody}
+			var serverErr *ServerError
+			if !errors.As(parseHTTPError(resp), &serverErr) {
+				t.Fatalf("%s: expected a ServerError", source)
+			}
+			if serverErr.retryAfter != want {
+				t.Errorf("%s: delay %v, want %v", source, serverErr.retryAfter, want)
 			}
 		}
-		check("parser", http.Header{http.CanonicalHeaderKey(retryAfterMsHeader): c.Values})
+		check("header", http.Header{http.CanonicalHeaderKey(retryAfterMsHeader): c.Values})
 
 		// Many header APIs return only the first value, so repeated headers
 		// also go through a real response.
@@ -40,7 +47,7 @@ func TestSpecVectorsRetryAfter(t *testing.T) {
 				w.WriteHeader(http.StatusTooManyRequests)
 			}))
 			defer srv.Close()
-			resp, err := http.Get(srv.URL)
+			resp, err := srv.Client().Get(srv.URL)
 			if err != nil {
 				t.Fatalf("get: %v", err)
 			}

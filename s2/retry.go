@@ -21,7 +21,8 @@ type RetryConfig struct {
 	// Maximum base delay for exponential backoff. Defaults to 1s, and must
 	// not be less than MinBaseDelay.
 	// Note: actual delay with jitter can be up to 2x this value.
-	// A unary call waits longer when the server sends a larger retry-after-ms.
+	// A call or session waits longer when the server sends a larger
+	// retry-after-ms, up to 60s.
 	MaxBaseDelay *time.Duration
 	// Policy for retrying append operations. Defaults to AppendRetryPolicyAll.
 	AppendRetryPolicy AppendRetryPolicy
@@ -240,8 +241,8 @@ func waitForRetryBackoff(ctx context.Context, delay time.Duration) error {
 }
 
 // retryDelay is the backoff before the next attempt, raised to the server's
-// retry-after-ms delay when err carries one; that delay is capped at 60 s, not
-// by MaxBaseDelay (spec T3).
+// retry-after-ms delay when err carries one. parseRetryAfter caps that delay at
+// 60 s; MaxBaseDelay doesn't (spec T3).
 func retryDelay(config *RetryConfig, attempt int, err error) time.Duration {
 	delay := calculateRetryBackoff(config, attempt)
 	var s2Err *ServerError

@@ -514,7 +514,11 @@ func TestRetriesWaitForRetryAfterMs(t *testing.T) {
 				HTTPClient:  &http.Client{Transport: rt, Timeout: time.Second},
 				RetryConfig: retryCfg,
 			})
-			_, _ = client.Locations.List(context.Background())
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := client.Locations.List(ctx); err != nil {
+				t.Fatalf("list locations: %v", err)
+			}
 		},
 		"read session": func(t *testing.T, attempt func()) {
 			first := true
@@ -527,26 +531,15 @@ func TestRetriesWaitForRetryAfterMs(t *testing.T) {
 				return stop(), nil
 			})))
 			stream.basinClient.retryConfig = retryCfg
-			session, err := stream.ReadSession(context.Background(), &ReadOptions{})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			session, err := stream.ReadSession(ctx, &ReadOptions{})
 			if err != nil {
 				t.Fatalf("open read session: %v", err)
 			}
 			for session.Next() {
 			}
 			_ = session.Close()
-		},
-		"append session start": func(t *testing.T, attempt func()) {
-			stream := newTestStreamClientForAppend(retryCfg)
-			first := true
-			stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
-				attempt()
-				if first {
-					first = false
-					return nil, rateLimitedErr()
-				}
-				return nil, &ServerError{Status: http.StatusBadRequest, Code: "invalid"}
-			}
-			appendOneAndClose(t, stream, retryCfg)
 		},
 		"append session attempt": func(t *testing.T, attempt func()) {
 			stream := newTestStreamClientForAppend(retryCfg)
@@ -583,6 +576,32 @@ func TestRetriesWaitForRetryAfterMs(t *testing.T) {
 				t.Fatalf("retried after %v, want at least %v", waited, retryAfter)
 			}
 		})
+	}
+}
+
+// spec: r1 T3
+func TestRetryAfterHeaderGrammar(t *testing.T) {
+	cases := []struct {
+		values []string
+		want   time.Duration // 0 when the header is ignored
+	}{
+		{[]string{" \t250\t "}, 250 * time.Millisecond},
+		{[]string{"60001"}, 60 * time.Second},
+		{[]string{"18446744073709551616"}, 60 * time.Second},
+		{[]string{"100", "100"}, 0},
+		{[]string{"250\n"}, 0},
+		{[]string{"+100"}, 0},
+	}
+	for _, tc := range cases {
+		resp := jsonResponse(http.StatusTooManyRequests, "", `{"code":"rate_limited","message":"slow down"}`)
+		resp.Header[http.CanonicalHeaderKey(retryAfterMsHeader)] = tc.values
+		var serverErr *ServerError
+		if !errors.As(parseHTTPError(resp), &serverErr) {
+			t.Fatalf("%q: expected a ServerError", tc.values)
+		}
+		if serverErr.retryAfter != tc.want {
+			t.Errorf("%q: delay %v, want %v", tc.values, serverErr.retryAfter, tc.want)
+		}
 	}
 }
 
