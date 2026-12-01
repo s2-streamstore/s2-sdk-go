@@ -335,12 +335,12 @@ func (f *CaughtUpFuture) Wait(ctx context.Context) (StreamPosition, error) {
 	}
 	select {
 	case <-f.result.done:
-		return f.result.tail, f.result.err
+		return f.result.tail, f.op.fail(f.result.err, 0)
 	default:
 	}
 	select {
 	case <-f.result.done:
-		return f.result.tail, f.result.err
+		return f.result.tail, f.op.fail(f.result.err, 0)
 	case <-ctx.Done():
 		return StreamPosition{}, f.op.fail(newAbortedError(ctx.Err()), 0)
 	}

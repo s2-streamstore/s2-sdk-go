@@ -296,7 +296,7 @@ func TestCaughtUpFutureReturnsSessionClosedOnClose(t *testing.T) {
 	if session.IsCaughtUp() {
 		t.Fatal("closed session accepted a late update")
 	}
-	if _, err := future.Wait(context.Background()); !isSessionClosed(err) {
+	if _, err := future.Wait(context.Background()); !isSessionClosed(err) || err.Error() != "read_session (stream=test): session closed" {
 		t.Fatalf("expected SessionClosedError, got %v", err)
 	}
 	if session.Next() {
