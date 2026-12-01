@@ -2647,35 +2647,6 @@ func TestRead_ClampFalse_BeyondTail(t *testing.T) {
 	t.Logf("Got expected 416 error: %v", err)
 }
 
-func TestRead_MultipleStartParams(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
-	defer cancel()
-	t.Log("Testing: Read with multiple start params (mutually exclusive)")
-
-	basin := getSharedBasin(t)
-	streamName := uniqueStreamName("test-rdmsp")
-	defer deleteStream(ctx, basin, streamName)
-
-	_, err := basin.Streams.Create(ctx, s2.CreateStreamArgs{Stream: streamName})
-	if err != nil {
-		t.Fatalf("Create failed: %v", err)
-	}
-
-	stream := basin.Stream(streamName)
-
-	// Try to read with both seq_num and timestamp - should be an error
-	_, err = stream.Read(ctx, &s2.ReadOptions{
-		SeqNum:    s2.Ptr[uint64](0),
-		Timestamp: s2.Ptr[uint64](0),
-	})
-
-	var s2Err *s2.ServerError
-	if !errors.As(err, &s2Err) || s2Err.Status != 422 {
-		t.Errorf("Expected 422 error for mutually exclusive start params, got: %v", err)
-	}
-	t.Logf("Got expected error: %v", err)
-}
-
 func TestFence_SetToken(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()

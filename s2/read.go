@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"net/url"
 	"strconv"
 	"time"
@@ -86,6 +85,15 @@ func buildReadQueryParams(opts *ReadOptions) string {
 func validateReadOptions(opts *ReadOptions) error {
 	if opts == nil {
 		return nil
+	}
+	starts := 0
+	for _, set := range []bool{opts.SeqNum != nil, opts.Timestamp != nil, opts.TailOffset != nil} {
+		if set {
+			starts++
+		}
+	}
+	if starts > 1 {
+		return newValidationError("set at most one of seq_num, timestamp, and tail_offset")
 	}
 	if opts.TailOffset != nil && *opts.TailOffset < 0 {
 		return newValidationError("tail_offset must be non-negative")
@@ -250,7 +258,8 @@ func (r *streamReader) checkBatch(batch *ReadBatch) error {
 }
 
 // readCursor is the position the next record must be at or past: the last
-// record's seq_num + 1 and its timestamp, or the latest heartbeat's tail.
+// record's seq_num + 1 and its timestamp, the latest heartbeat's tail, or an
+// unclamped seq_num start with timestamp 0.
 type readCursor struct {
 	seqNum    uint64
 	timestamp uint64
@@ -331,38 +340,6 @@ func formatTerminalStatus(status *int) string {
 		return "<missing>"
 	}
 	return strconv.Itoa(*status)
-}
-
-func hasNoWaitRemaining(opts *ReadOptions) bool {
-	if opts == nil {
-		return false
-	}
-	if opts.Wait != nil {
-		return *opts.Wait == 0
-	}
-	return opts.Count != nil || opts.Bytes != nil || opts.Until != nil
-}
-
-// isStopCondition416 reports whether a 416 on a resumed request with no wait
-// remaining means the session reached its stop condition, so it closes
-// cleanly: unless the 416 carries a tail behind the requested seq_num. A 416
-// never changes session state (spec R7).
-func (r *streamReader) isStopCondition416(opts *ReadOptions, err error) bool {
-	var s2Err *ServerError
-	if !errors.As(err, &s2Err) || s2Err.Status != http.StatusRequestedRangeNotSatisfiable {
-		return false
-	}
-	r.stateMu.RLock()
-	resolved := r.hasNextSeq
-	r.stateMu.RUnlock()
-	if !resolved || !hasNoWaitRemaining(opts) {
-		return false
-	}
-	var rangeErr *ReadUnwrittenError
-	if errors.As(err, &rangeErr) && opts != nil && opts.SeqNum != nil && rangeErr.Tail.SeqNum < *opts.SeqNum {
-		return false
-	}
-	return true
 }
 
 func hasReadStopOption(opts *ReadOptions) bool {

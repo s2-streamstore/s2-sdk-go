@@ -64,12 +64,13 @@ type streamReader struct {
 	// lastTail and caughtUp are the R7 state that accessors read.
 	lastTail *StreamPosition
 	caughtUp bool
-	// position is the read position after the last delivered record.
+	// position is the read position after the last delivered record, or an
+	// unclamped seq_num start before any.
 	position *StreamPosition
 	// lastTailAt starts the wait clock (spec R10d).
 	lastTailAt time.Time
-	// nextSeq and nextTS are the cursor after the last fetched record, where
-	// a new request resumes.
+	// nextSeq and nextTS are the cursor after the last fetched record or
+	// heartbeat, or an unclamped seq_num start, where a new request resumes.
 	nextSeq     uint64
 	nextTS      uint64
 	hasNextSeq  bool
@@ -151,6 +152,14 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 		baseOpts:      cloneReadSessionOptions(opts),
 		retryConfig:   retryCfg,
 		logger:        s.basinClient.logger,
+	}
+	// An unclamped seq_num start is known before any message (spec R7a).
+	// Its timestamp stays 0, so validation checks no timestamp until a
+	// record or heartbeat arrives. Other starts stay unknown until the
+	// server reports a position.
+	if opts != nil && opts.SeqNum != nil && (opts.Clamp == nil || !*opts.Clamp) {
+		r.nextSeq, r.hasNextSeq = *opts.SeqNum, true
+		r.position = &StreamPosition{SeqNum: *opts.SeqNum}
 	}
 	// A session that is closed or aborted while nobody iterates it stops
 	// watching the client right away.
@@ -361,9 +370,9 @@ func (r *streamReader) attemptEnded(err error) {
 	}
 	if err == nil {
 		// A resumed request that sent a reduced wait, fetched a record, and
-		// still has wait left continues on a new request without backoff
-		// (spec R10d, apart from its caught-up check).
-		if r.shouldContinueAfterReducedWait(opts, r.recordsRead > r.recordsAtStart) {
+		// ended while caught up with wait left continues on a new request
+		// without backoff (spec R10d).
+		if r.IsCaughtUp() && r.shouldContinueAfterReducedWait(opts, r.recordsRead > r.recordsAtStart) {
 			if next := r.buildAttemptOptions(0); next != nil && next.Wait != nil && *next.Wait > 0 {
 				r.attempts = 0
 				return
@@ -486,11 +495,6 @@ func (r *streamReader) openAttempt() error {
 		if shouldRetireConnection(err) {
 			capture.poison()
 		}
-		if r.isStopCondition416(opts, err) {
-			cancel(nil)
-			r.end(nil)
-			return nil
-		}
 		return fail(err)
 	}
 	if !responseTimer.Stop() {
@@ -560,9 +564,6 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 		err := decodeAPIError(*frame.StatusCode, body)
 		if shouldRetireConnection(err) {
 			a.capture.poison()
-		}
-		if r.isStopCondition416(a.opts, err) {
-			return nil, nil
 		}
 		return nil, err
 	}
@@ -750,7 +751,9 @@ func (r *streamReader) IsCaughtUp() bool {
 
 // Returns the position after the last record returned by Next, if known.
 // Resuming from it reads every record Next has not yet returned. Ignored
-// command records are included in this position.
+// command records are included in this position. If the session started at
+// a sequence number without Clamp, it returns that number before any record
+// arrives, with Timestamp 0, so resume from SeqNum, not Timestamp.
 func (s *ReadSession) NextReadPosition() *StreamPosition {
 	if s == nil || s.reader == nil {
 		return nil
