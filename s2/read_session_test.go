@@ -320,12 +320,12 @@ func TestCaughtUpFutureReturnsSessionClosedOnClose(t *testing.T) {
 }
 
 func TestCaughtUpFutureSurvivesCanceledWait(t *testing.T) {
-	session := &ReadSession{reader: &streamReader{}}
+	session := &ReadSession{reader: &streamReader{op: streamOp("read_session", "b", "s", true)}}
 	future := session.CaughtUp()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := future.Wait(ctx); !isAborted(err, context.Canceled) {
-		t.Fatalf("expected context cancellation, got %v", err)
+	if _, err := future.Wait(ctx); !isAborted(err, context.Canceled) || !hasNoSideEffects(err) {
+		t.Fatalf("expected a side-effect-free AbortedError, got %v", err)
 	}
 
 	want := StreamPosition{SeqNum: 10, Timestamp: 20}
@@ -1451,5 +1451,22 @@ func TestReadSessionAbortedByOpeningContext(t *testing.T) {
 	}
 	if want := "read_session (stream=test): aborted: context canceled"; err.Error() != want {
 		t.Fatalf("message: got %q, want %q", err.Error(), want)
+	}
+}
+
+// Once a session is closed, a later abort has no effect (spec R9).
+func TestReadSessionAbortAfterCloseKeepsClose(t *testing.T) {
+	for range 20 {
+		ctx, abort := context.WithCancel(context.Background())
+		session, err := newFrameServedStreamClient(stallRoundTripper{}).ReadSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.Close()
+		abort()
+		session.Next()
+		if err := session.Err(); !isSessionClosed(err) {
+			t.Fatalf("expected SessionClosedError, got %v", err)
+		}
 	}
 }

@@ -269,7 +269,7 @@ func TestAppendSession_SubmitOrderSurvivesBackpressure(t *testing.T) {
 }
 
 // spec: r1 A8c
-func TestAppendSession_AbortFailsSubmitWaitingForCapacity(t *testing.T) {
+func TestAppendSession_AbortClosesOnSubmitWaitingForCapacity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -299,8 +299,12 @@ func TestAppendSession_AbortFailsSubmitWaitingForCapacity(t *testing.T) {
 	// b waits for capacity behind a when the session is aborted.
 	b := submit("b")
 	abort()
-	if _, err := b.Wait(ctx); !isAborted(err, context.Canceled) || !hasNoSideEffects(err) {
-		t.Fatalf("expected a side-effect-free AbortedError, got %v", err)
+	// b was never accepted, so the session closed on it, with the abort as
+	// the session's failure (spec A4c, A8c).
+	_, err = b.Wait(ctx)
+	var closed *SessionClosedError
+	if !errors.As(err, &closed) || !isAborted(closed.Failure(), context.Canceled) {
+		t.Fatalf("expected a SessionClosedError whose failure is the abort, got %v", err)
 	}
 }
 

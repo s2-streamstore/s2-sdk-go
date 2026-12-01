@@ -98,7 +98,13 @@ type transportAppendSession struct {
 	reconnectAdvised  atomic.Bool
 	reconnectDeclined atomic.Bool
 	ackReceived       atomic.Bool
-	poisonCapture     *poisonCapture
+	// claimed is set once the session claims this request's failure; nothing
+	// more is sent on it.
+	claimed atomic.Bool
+	// settled is set once that failure was handled: a batch sent only on
+	// settled requests was either marked uncertain or not appended.
+	settled       atomic.Bool
+	poisonCapture *poisonCapture
 	// halfClosed defers closing the request to the in-progress write, if
 	// any, so a frame is never cut short.
 	halfClosed bool
@@ -111,6 +117,11 @@ type transportAppendSession struct {
 // errAppendHalfClosed reports that an input was not sent because the request
 // was half-closed for a reconnect.
 var errAppendHalfClosed = errors.New("append request half-closed")
+
+// errAppendRequestClosed reports a write to a request that already ended. It
+// is internal: the session decides from how the request ended whether to
+// retry, so it must not read as the caller-facing SessionClosedError.
+var errAppendRequestClosed = errors.New("append request closed")
 
 func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *StreamConfig) (*transportAppendSession, error) {
 	if s.appendSessionFactory != nil {
@@ -275,7 +286,7 @@ func (p *transportAppendSession) beginWrite() (io.WriteCloser, error) {
 		if p.terminalErr != nil {
 			return nil, p.terminalErr
 		}
-		return nil, newSessionClosedError(nil)
+		return nil, errAppendRequestClosed
 	}
 	p.writing = true
 	return p.requestWriter, nil
@@ -290,7 +301,7 @@ func (p *transportAppendSession) writeFrame(writer io.WriteCloser, frame []byte)
 			return terminalErr
 		}
 		if p.isClosed() {
-			return newSessionClosedError(nil)
+			return errAppendRequestClosed
 		}
 		return makeConnectionLostError(err, "append session write")
 	}

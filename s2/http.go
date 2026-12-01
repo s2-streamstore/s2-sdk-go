@@ -58,7 +58,7 @@ func (h *httpClient) requestWithHeaders(ctx context.Context, method, path string
 }
 
 func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path string, body interface{}, result interface{}, extraHeaders map[string]string) (*responseMeta, error) {
-	logInfo(h.logger, "s2 http request",
+	logDebug(h.logger, "s2 http request",
 		"method", method,
 		"path", path,
 		"url", h.baseURL+path,
@@ -119,7 +119,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	}
 	defer resp.Body.Close()
 
-	logInfo(h.logger, "s2 http response", "method", method, "path", path, "status", resp.StatusCode)
+	logDebug(h.logger, "s2 http response", "method", method, "path", path, "status", resp.StatusCode)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := parseHTTPError(resp)
@@ -172,7 +172,7 @@ func (h *httpClient) requestProto(
 	streamConfig *StreamConfig,
 ) error {
 	const protoContentType = "application/protobuf"
-	logInfo(h.logger, "s2 http proto request",
+	logDebug(h.logger, "s2 http proto request",
 		"method", method,
 		"path", path,
 		"url", h.baseURL+path,
@@ -238,7 +238,7 @@ func (h *httpClient) requestProto(
 	}
 	defer resp.Body.Close()
 
-	logInfo(h.logger, "s2 http proto response", "method", method, "path", path, "status", resp.StatusCode)
+	logDebug(h.logger, "s2 http proto response", "method", method, "path", path, "status", resp.StatusCode)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := parseHTTPError(resp)

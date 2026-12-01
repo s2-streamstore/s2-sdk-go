@@ -312,12 +312,15 @@ func (s *ReadSession) CaughtUp() *CaughtUpFuture {
 	if s == nil || s.reader == nil {
 		return &CaughtUpFuture{}
 	}
-	return s.reader.caughtUp.newFuture()
+	future := s.reader.caughtUp.newFuture()
+	future.op = s.reader.op
+	return future
 }
 
 // CaughtUpFuture represents one caught-up state.
 type CaughtUpFuture struct {
 	result *caughtUpResult
+	op     opScope
 }
 
 // Wait returns the tail captured by the future.
@@ -339,7 +342,7 @@ func (f *CaughtUpFuture) Wait(ctx context.Context) (StreamPosition, error) {
 	case <-f.result.done:
 		return f.result.tail, f.result.err
 	case <-ctx.Done():
-		return StreamPosition{}, newAbortedError(ctx.Err())
+		return StreamPosition{}, f.op.fail(newAbortedError(ctx.Err()), 0)
 	}
 }
 

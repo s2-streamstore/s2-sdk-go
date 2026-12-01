@@ -44,8 +44,8 @@ const (
 // a [BatchSubmitTicket] that can be used to wait for the append acknowledgment.
 //
 // If ctx ends first, the batch is withdrawn and never appended, and every
-// Wait returns ctx's error. If the session already settled the batch, Wait
-// returns that result instead.
+// Wait returns an [AbortedError] wrapping ctx's error. If the session already
+// settled the batch, Wait returns that result instead.
 func (f *SubmitFuture) Wait(ctx context.Context) (*BatchSubmitTicket, error) {
 	if ctx == nil {
 		ctx = context.Background()

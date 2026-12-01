@@ -527,6 +527,13 @@ func (f *RecordSubmitFuture) Wait(ctx context.Context) (*RecordSubmitTicket, err
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// An accepted record's ticket is ready at once; return it even if ctx
+	// is already done.
+	select {
+	case ticket := <-f.ticketCh:
+		return ticket, nil
+	default:
+	}
 	select {
 	case ticket := <-f.ticketCh:
 		return ticket, nil

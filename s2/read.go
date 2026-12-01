@@ -172,6 +172,9 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 var (
 	errReconnectAdvised   = errors.New("reconnect advised")
 	errReadRequestTimeout = errors.New("read session request timed out")
+	// errReaderClosed is why Close cancels the session's context, which
+	// tells it apart from an abort through the opening context.
+	errReaderClosed = errors.New("read session closed")
 )
 
 type readDelivery struct {
@@ -238,7 +241,7 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 		retryCfg = &cfgCopy
 	}
 
-	sessionCtx, sessionCancel := context.WithCancel(ctx)
+	sessionCtx, sessionCancel := context.WithCancelCause(ctx)
 
 	session := &streamReader{
 		streamClient: s,
@@ -247,7 +250,7 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 		recordsCh:    make(chan readDelivery, readSessionBatchesBuffer),
 		errorCh:      make(chan error, 1),
 		ctx:          sessionCtx,
-		cancel:       sessionCancel,
+		cancel:       func() { sessionCancel(errReaderClosed) },
 		baseOpts:     cloneReadSessionOptions(opts),
 		retryConfig:  retryCfg,
 		logger:       s.basinClient.logger,
@@ -264,7 +267,9 @@ func (r *streamReader) run() {
 	defer func() {
 		// A session whose count or bytes limit was reached closed on its
 		// final record, so a later abort has no effect (spec R10c).
-		if canceled && terminalErr == nil && !r.limitsReached() {
+		// Once closed, a later abort has no effect (spec R9).
+		closed := errors.Is(context.Cause(r.ctx), errReaderClosed)
+		if canceled && terminalErr == nil && !closed && !r.limitsReached() {
 			if err := r.parentCtx.Err(); err != nil {
 				terminalErr = r.op.fail(newAbortedError(err), 0)
 			}
@@ -279,7 +284,7 @@ func (r *streamReader) run() {
 		close(r.errorCh)
 	}()
 
-	logInfo(r.logger, "s2 read session start", "stream", string(r.streamClient.name))
+	logDebug(r.logger, "s2 read session start", "stream", string(r.streamClient.name))
 
 	cfg := DefaultRetryConfig
 	if r.retryConfig != nil {
@@ -296,11 +301,11 @@ func (r *streamReader) run() {
 
 	for {
 		if r.limitsReached() {
-			logInfo(r.logger, "s2 read session limits reached")
+			logDebug(r.logger, "s2 read session limits reached")
 			return
 		}
 
-		logInfo(r.logger, "s2 read session attempt", "stream", string(r.streamClient.name), "attempt", consecutiveFailures+1)
+		logDebug(r.logger, "s2 read session attempt", "stream", string(r.streamClient.name), "attempt", consecutiveFailures+1)
 
 		batchesBefore := r.batchesRead
 		recordsBefore := r.recordsRead
@@ -336,7 +341,7 @@ func (r *streamReader) run() {
 
 		if errors.Is(err, errReconnectAdvised) {
 			if r.limitsReached() {
-				logInfo(r.logger, "s2 read session limits reached on server advice")
+				logDebug(r.logger, "s2 read session limits reached on server advice")
 				return
 			}
 			// The advised connection's pooled entry was already poisoned when
@@ -344,7 +349,7 @@ func (r *streamReader) run() {
 			r.caughtUp.setBehind()
 
 			r.advisedReconnects.record(time.Now())
-			logInfo(r.logger, "s2 read session reconnecting on server advice",
+			logDebug(r.logger, "s2 read session reconnecting on server advice",
 				"stream", string(r.streamClient.name),
 				"advised_reconnects", r.advisedReconnects.count)
 
@@ -361,7 +366,7 @@ func (r *streamReader) run() {
 				return
 			}
 			r.caughtUp.setBehind()
-			logInfo(r.logger, "s2 read session reconnecting while server drains",
+			logDebug(r.logger, "s2 read session reconnecting while server drains",
 				"stream", string(r.streamClient.name))
 			opts = r.buildAttemptOptions(0)
 			continue
@@ -518,7 +523,7 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 
 func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 	if opts != nil {
-		logInfo(r.logger, "s2 read session run once args",
+		logDebug(r.logger, "s2 read session run once args",
 			"stream", string(r.streamClient.name),
 			"seq_num", opts.SeqNum,
 			"count", opts.Count,
@@ -715,14 +720,14 @@ func (r *streamReader) runOnce(ctx context.Context, opts *ReadOptions) error {
 			logDebug(r.logger, "s2 read session batch parse error", "stream", string(r.streamClient.name), "error", err)
 			return err
 		}
-		logInfo(r.logger, "s2 read session batch", "stream", string(r.streamClient.name), "records", len(batch.Records))
+		logDebug(r.logger, "s2 read session batch", "stream", string(r.streamClient.name), "records", len(batch.Records))
 
 		if err := r.checkBatch(batch); err != nil {
 			return err
 		}
 
 		if batch.Tail != nil {
-			logInfo(r.logger, "s2 read session batch tail", "stream", string(r.streamClient.name), "seq_num", batch.Tail.SeqNum)
+			logDebug(r.logger, "s2 read session batch tail", "stream", string(r.streamClient.name), "seq_num", batch.Tail.SeqNum)
 			r.stateMu.Lock()
 			if r.lastTailAt.IsZero() {
 				r.lastTailAt = time.Now()

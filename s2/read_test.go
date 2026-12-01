@@ -3,10 +3,12 @@ package s2
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"syscall"
 	"testing"
@@ -272,5 +274,76 @@ func TestReadOnlyCallErrorsHaveNoSideEffects(t *testing.T) {
 				t.Fatalf("HasNoSideEffects: read %v (want true), append %v (want false)", hasNoSideEffects(readErr), hasNoSideEffects(appendErr))
 			}
 		})
+	}
+}
+
+// spec: r1 T7a
+func TestUnaryTLSFailureIsAConnectError(t *testing.T) {
+	// The client doesn't trust the test server's certificate.
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("request reached the server")
+	}))
+	defer server.Close()
+	client := New("token", &ClientOptions{
+		BaseURL:          server.URL,
+		MakeBasinBaseURL: func(string) string { return server.URL },
+		RetryConfig:      &RetryConfig{MaxAttempts: 1},
+	})
+	_, err := client.Basin("my-basin").Stream("s").Append(context.Background(), &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	var connectErr *ConnectError
+	if !errors.As(err, &connectErr) || !hasNoSideEffects(err) {
+		t.Fatalf("expected a side-effect-free ConnectError, got %T: %v", err, err)
+	}
+}
+
+// The final attempt error inside an IndefiniteAppendError names the call too
+// (spec E7).
+func TestIndefiniteAppendFinalErrorNamesTheCall(t *testing.T) {
+	attempts := 0
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+		}
+		return jsonResponse(http.StatusForbidden, "", `{"code":"permission_denied","message":"no"}`), nil
+	})
+	client := New("token", &ClientOptions{
+		BaseURL:          "http://account.test",
+		MakeBasinBaseURL: testBasinBaseURL,
+		HTTPClient:       &http.Client{Transport: rt},
+		RetryConfig:      &RetryConfig{MaxAttempts: 2, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond},
+	})
+	_, err := client.Basin("my-basin").Stream("s").Append(context.Background(), &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	var indefinite *IndefiniteAppendError
+	if !errors.As(err, &indefinite) {
+		t.Fatalf("expected IndefiniteAppendError, got %T: %v", err, err)
+	}
+	want := "append (basin=my-basin, stream=s) after 2 attempts: S2 API error permission_denied: no (HTTP 403)"
+	if got := indefinite.RootCause().Error(); got != want {
+		t.Fatalf("root cause: got %q, want %q", got, want)
+	}
+}
+
+// A TLS record error after the request was sent (e.g. reading the response)
+// is not a connect failure.
+func TestUnaryTLSErrorAfterSendIsNotAConnectError(t *testing.T) {
+	attempts := 0
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		if req.Body != nil {
+			_, _ = io.Copy(io.Discard, req.Body) // request fully sent
+		}
+		return nil, tls.RecordHeaderError{Msg: "oversized record received with length 20000"}
+	})
+	client := New("token", &ClientOptions{
+		BaseURL:          "http://account.test",
+		MakeBasinBaseURL: testBasinBaseURL,
+		HTTPClient:       &http.Client{Transport: rt},
+		RetryConfig:      &RetryConfig{MaxAttempts: 3, MinBaseDelay: time.Millisecond, MaxBaseDelay: time.Millisecond, AppendRetryPolicy: AppendRetryPolicyNoSideEffects},
+	})
+	_, err := client.Basin("my-basin").Stream("s").Append(context.Background(), &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	var lost *ConnectionLostError
+	if !errors.As(err, &lost) || attempts != 1 {
+		t.Fatalf("expected one attempt failing with ConnectionLostError, got %d attempts and %T: %v", attempts, err, err)
 	}
 }

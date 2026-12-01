@@ -2,6 +2,7 @@ package s2
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"math/rand"
@@ -303,9 +304,20 @@ func isConnectError(err error) bool {
 	if errors.As(err, &connErr) {
 		return true
 	}
+	// A lost connection may have sent the request, whatever its cause.
+	var lostErr *ConnectionLostError
+	if errors.As(err, &lostErr) {
+		return false
+	}
 	var opErr *net.OpError
 	// net/http reports a failed dial to an HTTP proxy as "proxyconnect".
 	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
+		return true
+	}
+	// net/http verifies the server's certificate during its own handshake,
+	// before the request.
+	var certErr *tls.CertificateVerificationError
+	if errors.As(err, &certErr) {
 		return true
 	}
 	// net/http reports an expired TLSHandshakeTimeout as an unexported

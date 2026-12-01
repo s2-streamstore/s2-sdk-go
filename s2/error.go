@@ -29,8 +29,7 @@ type S2Error interface {
 	// itself (spec E5c).
 	RootCause() S2Error
 	// callContext and withContext read and set the call the error came from
-	// (spec E7). Being unexported, they keep other types from implementing
-	// S2Error.
+	// (spec E7).
 	callContext() errorContext
 	withContext(c errorContext) S2Error
 }
@@ -145,7 +144,8 @@ func (e *TimeoutError) IsRetryable() bool {
 	return true
 }
 
-// HasNoSideEffects is always false: the server may have acted on the request.
+// HasNoSideEffects is false unless the call was read-only: the server may
+// have acted on the request.
 func (e *TimeoutError) HasNoSideEffects() bool {
 	return e.call.op.readOnly || false
 }
@@ -178,7 +178,8 @@ func (e *ProtocolError) IsRetryable() bool {
 	return false
 }
 
-// HasNoSideEffects is always false: the request may have taken effect.
+// HasNoSideEffects is false unless the call was read-only: the request may
+// have taken effect.
 func (e *ProtocolError) HasNoSideEffects() bool {
 	return e.call.op.readOnly || false
 }
@@ -325,8 +326,7 @@ func isSessionClosed(err error) bool {
 	return errors.As(err, &closed)
 }
 
-// hasNoSideEffects reports whether err guarantees that no append took effect
-// across every attempt of the operation, not just the final one.
+// hasNoSideEffects reports whether the S2Error in err has no side effects.
 func hasNoSideEffects(err error) bool {
 	var s2Err S2Error
 	return errors.As(err, &s2Err) && s2Err.HasNoSideEffects()
@@ -613,7 +613,8 @@ func (e *ConnectionLostError) IsRetryable() bool {
 	return true
 }
 
-// HasNoSideEffects is false: the server may have processed the request.
+// HasNoSideEffects is false unless the call was read-only: the server may
+// have processed the request.
 func (e *ConnectionLostError) HasNoSideEffects() bool {
 	return e.call.op.readOnly || false
 }
@@ -732,9 +733,14 @@ func (e *AbortedError) withContext(c errorContext) S2Error {
 	return &cp
 }
 
+// withContext names the call on the final attempt error too, so it names
+// the call when read through FinalAttemptError or RootCause (spec E7).
 func (e *IndefiniteAppendError) withContext(c errorContext) S2Error {
 	cp := *e
 	cp.call = c
+	if e.finalAttemptError.callContext().op.operation == "" {
+		cp.finalAttemptError = e.finalAttemptError.withContext(c)
+	}
 	return &cp
 }
 
@@ -795,6 +801,15 @@ func (c errorContext) format(detail string) string {
 	b.WriteString(": ")
 	b.WriteString(detail)
 	return b.String()
+}
+
+// attemptsOf returns how many attempts the call that err came from made.
+func attemptsOf(err error) int {
+	var s2Err S2Error
+	if errors.As(err, &s2Err) {
+		return s2Err.callContext().attempts
+	}
+	return 0
 }
 
 // fail returns the S2Error in err as a copy that names this call, made the

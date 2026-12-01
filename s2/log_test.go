@@ -27,8 +27,8 @@ func (h *recordingHandler) Handle(_ context.Context, r slog.Record) error {
 func (h *recordingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *recordingHandler) WithGroup(string) slog.Handler      { return h }
 
-// spec: r1 E8
-func TestSDKErrorsAreLoggedAtDebugOnly(t *testing.T) {
+// spec: r1 E8, L2
+func TestSDKLogsAtDebugOnly(t *testing.T) {
 	handler := &recordingHandler{}
 	logger := slog.New(handler)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -84,17 +84,14 @@ func TestSDKErrorsAreLoggedAtDebugOnly(t *testing.T) {
 	defer handler.mu.Unlock()
 	loggedErrors := 0
 	for _, r := range handler.records {
-		hasError := false
 		r.Attrs(func(a slog.Attr) bool {
-			hasError = hasError || a.Key == "error"
+			if a.Key == "error" {
+				loggedErrors++
+			}
 			return true
 		})
-		if !hasError {
-			continue
-		}
-		loggedErrors++
 		if r.Level > slog.LevelDebug {
-			t.Errorf("error logged at %s: %s", r.Level, r.Message)
+			t.Errorf("logged at %s: %s", r.Level, r.Message)
 		}
 	}
 	if loggedErrors == 0 {
