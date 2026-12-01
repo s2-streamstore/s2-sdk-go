@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -315,5 +316,36 @@ func TestRequestsSendSDKUserAgent(t *testing.T) {
 	}
 	if want := "s2-sdk-go/dev (" + runtime.Version() + ")"; got != want {
 		t.Fatalf("User-Agent %q, want %q", got, want)
+	}
+}
+
+// A client without its own HTTPClient sends unary calls through the shared
+// pool, which still applies RequestTimeout.
+//
+// spec: r1 T7b
+func TestDefaultClientTimesOutUnaryCalls(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
+	}))
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	srv.Config.Protocols = protocols
+	srv.Start()
+	defer srv.Close()
+
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:      &Endpoints{Account: srv.URL, Basin: srv.URL},
+		RequestTimeout: 100 * time.Millisecond,
+		RetryConfig:    &RetryConfig{MaxAttempts: 1},
+	})
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := client.Locations.List(ctx)
+	var timeoutErr *TimeoutError
+	if !errors.As(err, &timeoutErr) {
+		t.Fatalf("expected TimeoutError, got %T: %v", err, err)
 	}
 }

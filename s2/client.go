@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -37,7 +38,9 @@ type ClientOptions struct {
 	// Account and basin endpoints. Defaults to S2 Cloud: "a.s2.dev" and
 	// "{basin}.b.s2.dev".
 	Endpoints *Endpoints
-	// HTTP client used for unary requests.
+	// HTTP client used for unary requests. Sessions reuse its transport's
+	// TLS and proxy settings. If nil, unary calls share the SDK's HTTP/2
+	// connection pool with sessions, and http.DefaultTransport is not used.
 	HTTPClient *http.Client
 	// Retry configuration.
 	RetryConfig *RetryConfig
@@ -46,8 +49,8 @@ type ClientOptions struct {
 	// Overall timeout for HTTP requests. Must not be negative.
 	// Defaults to 5 seconds.
 	RequestTimeout time.Duration
-	// Timeout for establishing TCP connections. Must not be negative.
-	// For streaming HTTPS requests, this also includes the TLS handshake.
+	// Timeout for establishing a connection, including any proxy CONNECT
+	// and, for HTTPS, the TLS handshake. Must not be negative.
 	// Defaults to 3 seconds.
 	ConnectionTimeout time.Duration
 	// Compression algorithm for request bodies.
@@ -142,8 +145,10 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 
 	// Without a caller's HTTP client, unary calls share the session pool, so
 	// both follow its connection rules (spec C13). The pool reaches HTTPS
-	// endpoints through the proxy the environment names, as net/http does.
-	streamingProxy := proxyConfig{proxy: http.ProxyFromEnvironment}
+	// endpoints through the proxy HTTPS_PROXY names, unless NO_PROXY excludes
+	// them. Plain-HTTP endpoints are dialed directly: HTTP/2 over a
+	// forwarding proxy would need CONNECT, which proxies often refuse.
+	streamingProxy := proxyConfig{proxy: httpsProxyFromEnvironment}
 	var streamingTLSConfig *tls.Config
 	var httpClient *http.Client
 	if opts.HTTPClient != nil {
@@ -224,6 +229,16 @@ func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		},
 		Timeout: 0, // No timeout for streaming
 	}
+}
+
+// httpsProxyFromEnvironment is http.ProxyFromEnvironment for HTTPS endpoints
+// only. Go reads the proxy variables once per process, so tests can't vary
+// them.
+func httpsProxyFromEnvironment(req *http.Request) (*url.URL, error) {
+	if req.URL.Scheme != schemeHTTPS {
+		return nil, nil
+	}
+	return http.ProxyFromEnvironment(req)
 }
 
 func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig, life *clientLifecycle) http.RoundTripper {
