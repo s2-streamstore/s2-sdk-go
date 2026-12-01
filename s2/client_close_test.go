@@ -56,7 +56,7 @@ func TestClosedClientFailsCallsWithClientClosedError(t *testing.T) {
 //
 // spec: r1 C12, R9d
 func TestClientCloseAbortsWhatIsRunning(t *testing.T) {
-	started := make(chan struct{}, 3)
+	started := make(chan struct{}, 4)
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		started <- struct{}{}
 		if req.URL.Path == "/v1/basins" {
@@ -99,7 +99,23 @@ func TestClientCloseAbortsWhatIsRunning(t *testing.T) {
 		}
 		return session.Err()
 	})
-	for range 3 {
+	appendSession, err := client.Basin("my-basin").Stream("s").AppendSession(ctx, nil)
+	if err != nil {
+		t.Fatalf("open append session: %v", err)
+	}
+	run("append session", func() error {
+		future, err := appendSession.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		if err != nil {
+			return err
+		}
+		ticket, err := future.Wait(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = ticket.Ack(ctx)
+		return err
+	})
+	for range 4 {
 		select {
 		case <-started:
 		case <-ctx.Done():
