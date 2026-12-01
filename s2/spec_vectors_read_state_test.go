@@ -25,8 +25,6 @@ const s2sReconnectAdvised = 0x10
 
 const vectorWaitTimeout = 3 * time.Second
 
-const originServer = "server"
-
 type readStatePosition struct {
 	SeqNum    vectorNumber `json:"seq_num"`
 	Timestamp vectorNumber `json:"timestamp"`
@@ -319,28 +317,7 @@ func (r pullResult) describe() string {
 	case r.err == nil:
 		return outcomeClean
 	default:
-		return "error " + readErrorKind(r.err)
-	}
-}
-
-// readErrorKind names an iteration error by its spec type, mapping the Go
-// errors that stand in for one today.
-func readErrorKind(err error) string {
-	var unwritten *RangeNotSatisfiableError
-	var s2Err *S2Error
-	switch {
-	case errors.Is(err, ErrSessionClosed):
-		return "SessionClosedError"
-	case errors.Is(err, context.Canceled):
-		return "AbortedError"
-	case errors.As(err, &unwritten):
-		return "ReadUnwrittenError"
-	case isProtocolError(err):
-		return "ProtocolError"
-	case errors.As(err, &s2Err) && s2Err.Origin == originServer:
-		return "ServerError"
-	default:
-		return fmt.Sprintf("%T (%v)", err, err)
+		return "error " + errorKind(r.err)
 	}
 }
 
@@ -367,13 +344,7 @@ func describeIteration(t *testing.T, raw json.RawMessage) string {
 // value in these cases.
 func (s readStateStep) expect(t *testing.T) readStateExpect {
 	t.Helper()
-	raw := s.Expect
-	var branches struct {
-		IfRepresentable json.RawMessage `json:"if_representable"`
-	}
-	if json.Unmarshal(raw, &branches) == nil && branches.IfRepresentable != nil {
-		raw = branches.IfRepresentable
-	}
+	raw := representable(s.Expect)
 	var want readStateExpect
 	if err := json.Unmarshal(raw, &want); err != nil {
 		t.Fatalf("unexpected expect: %s", s.Expect)

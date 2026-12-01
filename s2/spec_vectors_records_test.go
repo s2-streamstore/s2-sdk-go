@@ -115,12 +115,7 @@ func (n *vectorNumber) optionalUint64(t *testing.T) *uint64 {
 
 func expectCommandRecord(t *testing.T, record AppendRecord, expect json.RawMessage) {
 	t.Helper()
-	var branches struct {
-		IfRepresentable json.RawMessage `json:"if_representable"`
-	}
-	if json.Unmarshal(expect, &branches) == nil && branches.IfRepresentable != nil {
-		expect = branches.IfRepresentable
-	}
+	expect = representable(expect)
 	var want struct {
 		Headers   [][2]string   `json:"headers"`
 		BodyHex   string        `json:"body_hex"`

@@ -6,6 +6,7 @@
 package s2
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -61,6 +62,42 @@ func runVectors[T interface{ label() string }](t *testing.T, file string, run fu
 			}()
 			run(t, c)
 		})
+	}
+}
+
+const originServer = "server"
+
+// errorKind names an error by its spec type, mapping the Go errors that stand
+// in for one today.
+func errorKind(err error) string {
+	var (
+		indefinite *AppendIndefiniteFailureError
+		seqNum     *SeqNumMismatchError
+		token      *FencingTokenMismatchError
+		unwritten  *RangeNotSatisfiableError
+		s2Err      *S2Error
+	)
+	switch {
+	case errors.Is(err, ErrSessionClosed):
+		return "SessionClosedError"
+	case errors.Is(err, context.Canceled):
+		return "AbortedError"
+	case errors.As(err, &indefinite):
+		return "IndefiniteAppendError"
+	case errors.As(err, &seqNum):
+		return "SeqNumMismatchError"
+	case errors.As(err, &token):
+		return "FencingTokenMismatchError"
+	case errors.As(err, &unwritten):
+		return "ReadUnwrittenError"
+	case isProtocolError(err):
+		return "ProtocolError"
+	case errors.As(err, &s2Err) && (s2Err.Code == "CONNECTION_LOST" || s2Err.Code == "STREAM_RESET"):
+		return "ConnectionLostError"
+	case errors.As(err, &s2Err) && s2Err.Origin == originServer:
+		return "ServerError"
+	default:
+		return fmt.Sprintf("%T (%v)", err, err)
 	}
 }
 
@@ -192,6 +229,19 @@ func expectString(t *testing.T, expect json.RawMessage) string {
 		t.Fatalf("unexpected expect: %s", expect)
 	}
 	return branches.IfRepresentable
+}
+
+// representable takes the if_representable branch of an expectation when it
+// has one: callers use it only where a uint64 represents every value the case
+// derives.
+func representable(expect json.RawMessage) json.RawMessage {
+	var branches struct {
+		IfRepresentable json.RawMessage `json:"if_representable"`
+	}
+	if json.Unmarshal(expect, &branches) == nil && branches.IfRepresentable != nil {
+		return branches.IfRepresentable
+	}
+	return expect
 }
 
 func mustHex(t *testing.T, s string) []byte {
