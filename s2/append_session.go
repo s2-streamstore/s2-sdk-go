@@ -1151,7 +1151,7 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 		entry  *inflightEntry
 		result error
 	}
-	var settles []settle
+	settles := make([]settle, 0, len(r.inflightQueue))
 	for _, entry := range r.inflightQueue {
 		if !atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
 			continue
