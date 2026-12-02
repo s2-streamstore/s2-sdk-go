@@ -309,6 +309,7 @@ func TestAppendSession_AbortClosesOnSubmitWaitingForCapacity(t *testing.T) {
 	}
 }
 
+// spec: r1 A4a, A4c, T8
 func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -326,12 +327,8 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	defer session.Close()
 
 	// Each batch takes over half of MaxUnackedBytes, so only one fits.
-	submit := func(body string) *submitFuture {
-		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: append([]byte(body), make([]byte, minInflightBytes/2)...)}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return future
+	input := func(body string) *AppendInput {
+		return &AppendInput{Records: []AppendRecord{{Body: append([]byte(body), make([]byte, minInflightBytes/2)...)}}}
 	}
 	awaitWrite := func() {
 		select {
@@ -341,42 +338,38 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 		}
 	}
 
-	if _, err := submit("a").Wait(ctx); err != nil {
+	if _, err := session.Submit(ctx, input("a")); err != nil {
 		t.Fatal(err)
 	}
 	awaitWrite()
 
-	// b waits for capacity behind a; canceling its wait withdraws it.
-	b := submit("b")
+	// b waits for capacity behind a; canceling its wait accepts nothing.
 	waitCtx, cancelWait := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancelWait()
-	if _, err := b.Wait(waitCtx); !isAborted(err, context.DeadlineExceeded) || !hasNoSideEffects(err) {
+	if _, err := session.Submit(waitCtx, input("b")); !isAborted(err, context.DeadlineExceeded) || !hasNoSideEffects(err) {
 		t.Fatalf("expected deadline exceeded, got %v", err)
 	}
-	// Waiting again returns the withdrawal error rather than hanging.
-	again := make(chan error, 1)
-	go func() {
-		_, err := b.Wait(context.Background())
-		again <- err
-	}()
-	select {
-	case err := <-again:
-		if !isAborted(err, context.DeadlineExceeded) {
-			t.Fatalf("expected a later wait to return the withdrawal error, got %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("a later wait on a withdrawn batch hung")
+	if n := session.UnackedBatches(); n != 1 {
+		t.Fatalf("expected only a unacked, got %d batches", n)
 	}
-	c := submit("c")
 
+	type submitted struct {
+		ticket *Ticket
+		err    error
+	}
+	c := make(chan submitted, 1)
+	go func() {
+		ticket, err := session.Submit(ctx, input("c"))
+		c <- submitted{ticket, err}
+	}()
 	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
-	ticket, err := c.Wait(ctx)
-	if err != nil {
-		t.Fatal(err)
+	got := <-c
+	if got.err != nil {
+		t.Fatal(got.err)
 	}
 	awaitWrite()
 	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 1}, End: StreamPosition{SeqNum: 2}, Tail: StreamPosition{SeqNum: 2}}
-	ack, err := ticket.Ack(ctx)
+	ack, err := got.ticket.Ack(ctx)
 	if err != nil {
 		t.Fatalf("c was not acked by the next ack, so withdrawn b was sent ahead of it: %v", err)
 	}
