@@ -3,578 +3,431 @@ package s2
 import (
 	"context"
 	"errors"
-	"sort"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestProducer_PerRecordAckOrdering(t *testing.T) {
-	ctx := context.Background()
-	batcher := NewBatcher(ctx, &BatchingOptions{
-		MaxRecords:    1,
-		Linger:        5 * time.Millisecond,
-		ChannelBuffer: 10,
-	})
-	session := &fakeAppendSession{}
-	producer := newProducerWithSession(ctx, batcher, session)
+var producerRecord = AppendRecord{Body: []byte("x")}
 
-	f1, err := producer.Submit(AppendRecord{Body: []byte("a")})
+// newTestProducer returns a Producer whose session writes each attempt to a
+// fake request, and a function that returns the request the next batch is
+// written to, once it is written. Batches wait for more records for an hour
+// unless opts sets Linger.
+func newTestProducer(t *testing.T, ctx context.Context, opts *ProducerOptions) (*Producer, func() *transportAppendSession) {
+	t.Helper()
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
+	transports := make(chan *transportAppendSession, 4)
+	written := make(chan struct{}, 64)
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		transport := newTransportSession(stream, &signalWriteCloser{signal: written})
+		transport.acksCh = make(chan *AppendAck, 64)
+		transports <- transport
+		return transport, nil
+	}
+	var current *transportAppendSession
+	nextWrite := func() *transportAppendSession {
+		t.Helper()
+		select {
+		case <-written:
+		case <-ctx.Done():
+			t.Fatal("batch was not written")
+		}
+		select {
+		case current = <-transports:
+		default:
+		}
+		return current
+	}
+	if opts == nil {
+		opts = &ProducerOptions{}
+	}
+	if opts.Linger == nil {
+		opts.Linger = Ptr(time.Hour)
+	}
+	producer, err := stream.Producer(ctx, opts)
 	if err != nil {
-		t.Fatalf("submit failed: %v", err)
+		t.Fatal(err)
 	}
-	f2, err := producer.Submit(AppendRecord{Body: []byte("b")})
-	if err != nil {
-		t.Fatalf("submit failed: %v", err)
-	}
-
-	t1, err := f1.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait failed: %v", err)
-	}
-	t2, err := f2.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait failed: %v", err)
-	}
-
-	ack1, err := t1.Ack(ctx)
-	if err != nil {
-		t.Fatalf("ack failed: %v", err)
-	}
-	ack2, err := t2.Ack(ctx)
-	if err != nil {
-		t.Fatalf("ack failed: %v", err)
-	}
-
-	if ack1.SeqNum() != 0 || ack2.SeqNum() != 1 {
-		t.Fatalf("expected seq_nums 0 and 1, got %d and %d", ack1.SeqNum(), ack2.SeqNum())
-	}
-	_ = producer.Close()
-}
-
-func TestProducer_ErrorPropagation(t *testing.T) {
-	ctx := context.Background()
-	batcher := NewBatcher(ctx, &BatchingOptions{
-		MaxRecords:    1,
-		Linger:        5 * time.Millisecond,
-		ChannelBuffer: 10,
-	})
-	session := &fakeAppendSession{submitErr: newSessionClosedError(nil)}
-	producer := newProducerWithSession(ctx, batcher, session)
-
-	future, err := producer.Submit(AppendRecord{Body: []byte("a")})
-	if err != nil {
-		t.Fatalf("submit failed: %v", err)
-	}
-	ticket, err := future.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait failed: %v", err)
-	}
-	if _, err := ticket.Ack(ctx); err == nil {
-		t.Fatalf("expected error from ack")
-	}
-	_ = producer.Close()
-}
-
-func TestProducer_PreservesOrderAcrossBatches(t *testing.T) {
-	ctx := context.Background()
-	batcher := NewBatcher(ctx, &BatchingOptions{
-		MaxRecords:    2,
-		Linger:        time.Hour,
-		ChannelBuffer: 10,
-	})
-	session := &fakeAppendSession{}
-	producer := newProducerWithSession(ctx, batcher, session)
-
-	f1, err := producer.Submit(AppendRecord{Body: []byte("a")})
-	if err != nil {
-		t.Fatalf("submit failed: %v", err)
-	}
-	f2, err := producer.Submit(AppendRecord{Body: []byte("b")})
-	if err != nil {
-		t.Fatalf("submit failed: %v", err)
-	}
-	f3, err := producer.Submit(AppendRecord{Body: []byte("c")})
-	if err != nil {
-		t.Fatalf("submit failed: %v", err)
-	}
-
-	batcher.Flush()
-
-	t1, err := f1.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait failed: %v", err)
-	}
-	t2, err := f2.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait failed: %v", err)
-	}
-	t3, err := f3.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait failed: %v", err)
-	}
-
-	ack1, err := t1.Ack(ctx)
-	if err != nil {
-		t.Fatalf("ack failed: %v", err)
-	}
-	ack2, err := t2.Ack(ctx)
-	if err != nil {
-		t.Fatalf("ack failed: %v", err)
-	}
-	ack3, err := t3.Ack(ctx)
-	if err != nil {
-		t.Fatalf("ack failed: %v", err)
-	}
-
-	if ack1.SeqNum() != 0 || ack2.SeqNum() != 1 || ack3.SeqNum() != 2 {
-		t.Fatalf("expected seq_nums 0,1,2 got %d,%d,%d", ack1.SeqNum(), ack2.SeqNum(), ack3.SeqNum())
-	}
-
-	_ = producer.Close()
-}
-
-func TestProducer_ConcurrentSubmitsAreGapless(t *testing.T) {
-	ctx := context.Background()
-	batcher := NewBatcher(ctx, &BatchingOptions{
-		MaxRecords:    3,
-		Linger:        5 * time.Millisecond,
-		ChannelBuffer: 100,
-	})
-	session := &fakeAppendSession{}
-	producer := newProducerWithSession(ctx, batcher, session)
-
-	const total = 20
-	var wg sync.WaitGroup
-	seqs := make([]uint64, 0, total)
-	var mu sync.Mutex
-	tickets := make(chan *RecordSubmitTicket, total)
-
-	for range total {
-		wg.Add(1)
+	t.Cleanup(func() {
+		closed := make(chan struct{})
 		go func() {
-			defer wg.Done()
-			future, err := producer.Submit(AppendRecord{Body: []byte("x")})
-			if err != nil {
-				t.Errorf("submit failed: %v", err)
-				return
-			}
-			ticket, err := future.Wait(ctx)
-			if err != nil {
-				t.Errorf("wait failed: %v", err)
-				return
-			}
-			tickets <- ticket
+			_ = producer.Close()
+			close(closed)
 		}()
-	}
-
-	wg.Wait()
-	batcher.Flush()
-	close(tickets)
-
-	for ticket := range tickets {
-		ack, err := ticket.Ack(ctx)
-		if err != nil {
-			t.Fatalf("ack failed: %v", err)
+		select {
+		case <-closed:
+		case <-time.After(2 * time.Second):
+			t.Error("Close did not return")
 		}
-		mu.Lock()
-		seqs = append(seqs, ack.SeqNum())
-		mu.Unlock()
-	}
-	_ = producer.Close()
+	})
+	return producer, nextWrite
+}
 
-	if len(seqs) != total {
-		t.Fatalf("expected %d seqs, got %d", total, len(seqs))
-	}
+func waitTail(producer *Producer) chan struct{} {
+	producer.waitMu.Lock()
+	defer producer.waitMu.Unlock()
+	return producer.waitTail
+}
 
-	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
-	for i := range total {
-		if seqs[i] != uint64(i) {
-			t.Fatalf("expected seq %d at index %d, got %d", i, i, seqs[i])
+// waitForQueued waits until a Submit after the one that set tail is waiting
+// its turn, and returns its place in the queue.
+func waitForQueued(t *testing.T, ctx context.Context, producer *Producer, tail chan struct{}) chan struct{} {
+	t.Helper()
+	for {
+		if next := waitTail(producer); next != tail {
+			return next
 		}
-	}
-}
-
-type blockingSubmitSession struct {
-	release     chan struct{}
-	started     chan struct{}
-	inFlight    int
-	maxInFlight int
-	nextSeq     uint64
-	mu          sync.Mutex
-}
-
-func (s *blockingSubmitSession) submitAsync(input *AppendInput) (*submitFuture, error) {
-	s.mu.Lock()
-	s.inFlight++
-	if s.inFlight > s.maxInFlight {
-		s.maxInFlight = s.inFlight
-	}
-	s.mu.Unlock()
-
-	select {
-	case s.started <- struct{}{}:
-	default:
-	}
-
-	<-s.release
-
-	s.mu.Lock()
-	s.inFlight--
-	s.mu.Unlock()
-
-	batchSize := len(input.Records)
-	start := s.nextSeq
-	s.nextSeq += uint64(batchSize)
-	ack := &AppendAck{
-		Start: StreamPosition{SeqNum: start},
-		End:   StreamPosition{SeqNum: start + uint64(batchSize)},
-		Tail:  StreamPosition{SeqNum: start + uint64(batchSize)},
-	}
-
-	ticketCh := make(chan *Ticket, 1)
-	errCh := make(chan error, 1)
-	ackCh := make(chan *inflightResult, 1)
-	ticketCh <- &Ticket{ackCh: ackCh}
-	ackCh <- &inflightResult{ack: ack}
-	close(ackCh)
-
-	return &submitFuture{ticketCh: ticketCh, errCh: errCh}, nil
-}
-
-func (s *blockingSubmitSession) Close() error {
-	return nil
-}
-
-func TestProducer_SubmitSerializesAppendSessionCalls(t *testing.T) {
-	ctx := context.Background()
-	batcher := NewBatcher(ctx, &BatchingOptions{
-		MaxRecords:    1,
-		Linger:        time.Hour,
-		ChannelBuffer: 10,
-	})
-	session := &blockingSubmitSession{
-		release: make(chan struct{}),
-		started: make(chan struct{}, 2),
-	}
-	producer := newProducerWithSession(ctx, batcher, session)
-
-	f1, err := producer.Submit(AppendRecord{Body: []byte("a")})
-	if err != nil {
-		t.Fatalf("submit failed: %v", err)
-	}
-	f2, err := producer.Submit(AppendRecord{Body: []byte("b")})
-	if err != nil {
-		t.Fatalf("submit failed: %v", err)
-	}
-
-	select {
-	case <-session.started:
-	case <-time.After(200 * time.Millisecond):
-		t.Fatalf("timed out waiting for first submit")
-	}
-
-	select {
-	case <-session.started:
-		t.Fatalf("expected submits to be serialized")
-	default:
-	}
-
-	close(session.release)
-
-	t1, err := f1.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait failed: %v", err)
-	}
-	t2, err := f2.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait failed: %v", err)
-	}
-	if _, err := t1.Ack(ctx); err != nil {
-		t.Fatalf("ack failed: %v", err)
-	}
-	if _, err := t2.Ack(ctx); err != nil {
-		t.Fatalf("ack failed: %v", err)
-	}
-
-	if session.maxInFlight != 1 {
-		t.Fatalf("expected max in-flight submit to be 1, got %d", session.maxInFlight)
-	}
-
-	_ = producer.Close()
-}
-
-type delayedAckSession struct {
-	ackGate chan struct{}
-	nextSeq uint64
-}
-
-func (s *delayedAckSession) submitAsync(input *AppendInput) (*submitFuture, error) {
-	batchSize := len(input.Records)
-	start := s.nextSeq
-	s.nextSeq += uint64(batchSize)
-
-	ack := &AppendAck{
-		Start: StreamPosition{SeqNum: start},
-		End:   StreamPosition{SeqNum: start + uint64(batchSize)},
-		Tail:  StreamPosition{SeqNum: start + uint64(batchSize)},
-	}
-
-	ticketCh := make(chan *Ticket, 1)
-	errCh := make(chan error, 1)
-	ackCh := make(chan *inflightResult, 1)
-	ticketCh <- &Ticket{ackCh: ackCh}
-
-	go func() {
-		<-s.ackGate
-		ackCh <- &inflightResult{ack: ack}
-		close(ackCh)
-	}()
-
-	return &submitFuture{ticketCh: ticketCh, errCh: errCh}, nil
-}
-
-func (s *delayedAckSession) Close() error {
-	return nil
-}
-
-type delayedAcceptanceSession struct {
-	release chan struct{}
-	started chan struct{}
-	submits atomic.Int32
-	seqMu   sync.Mutex
-	nextSeq uint64
-}
-
-func (s *delayedAcceptanceSession) submitAsync(input *AppendInput) (*submitFuture, error) {
-	s.submits.Add(1)
-	select {
-	case s.started <- struct{}{}:
-	default:
-	}
-
-	ticketCh := make(chan *Ticket, 1)
-	errCh := make(chan error, 1)
-
-	go func() {
-		<-s.release
-
-		s.seqMu.Lock()
-		start := s.nextSeq
-		s.nextSeq += uint64(len(input.Records))
-		end := s.nextSeq
-		s.seqMu.Unlock()
-
-		ackCh := make(chan *inflightResult, 1)
-		ticketCh <- &Ticket{ackCh: ackCh}
-		ackCh <- &inflightResult{
-			ack: &AppendAck{
-				Start: StreamPosition{SeqNum: start},
-				End:   StreamPosition{SeqNum: end},
-				Tail:  StreamPosition{SeqNum: end},
-			},
+		if ctx.Err() != nil {
+			t.Fatal("Submit did not start waiting")
 		}
-		close(ackCh)
-	}()
-
-	return &submitFuture{ticketCh: ticketCh, errCh: errCh}, nil
-}
-
-func (s *delayedAcceptanceSession) Close() error {
-	return nil
-}
-
-func TestProducer_CloseDrains(t *testing.T) {
-	ctx := context.Background()
-	batcher := NewBatcher(ctx, &BatchingOptions{
-		MaxRecords:    1,
-		Linger:        time.Hour,
-		ChannelBuffer: 10,
-	})
-	session := &delayedAckSession{ackGate: make(chan struct{})}
-	producer := newProducerWithSession(ctx, batcher, session)
-
-	future, err := producer.Submit(AppendRecord{Body: []byte("a")})
-	if err != nil {
-		t.Fatalf("submit failed: %v", err)
-	}
-	ticket, err := future.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait failed: %v", err)
-	}
-
-	done := make(chan struct{})
-	go func() {
-		_ = producer.Close()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		t.Fatalf("close returned before ack")
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(session.ackGate)
-
-	if _, err := ticket.Ack(ctx); err != nil {
-		t.Fatalf("ack failed: %v", err)
-	}
-
-	select {
-	case <-done:
-	case <-time.After(200 * time.Millisecond):
-		t.Fatalf("close did not drain in time")
+		time.Sleep(time.Millisecond)
 	}
 }
 
-func TestProducer_SubmitWaitsForAcceptanceBeforeNextBatch(t *testing.T) {
-	ctx := context.Background()
-	batcher := NewBatcher(ctx, &BatchingOptions{
-		MaxRecords:    1,
-		Linger:        time.Hour,
-		ChannelBuffer: 1,
-	})
-	session := &delayedAcceptanceSession{
-		release: make(chan struct{}),
-		started: make(chan struct{}, 10),
-	}
-	producer := newProducerWithSession(ctx, batcher, session)
-
-	submitDone := make(chan struct{})
-	go func() {
-		defer close(submitDone)
-		for range 5 {
-			if _, err := producer.Submit(AppendRecord{Body: []byte("x")}); err != nil {
-				return
-			}
-		}
-	}()
-
-	select {
-	case <-session.started:
-	case <-time.After(200 * time.Millisecond):
-		t.Fatalf("timed out waiting for first session submit")
-	}
-
-	select {
-	case <-session.started:
-		t.Fatalf("expected producer to block on first batch acceptance before submitting next batch")
-	case <-time.After(150 * time.Millisecond):
-	}
-
-	select {
-	case <-submitDone:
-		t.Fatalf("expected submit loop to block before acceptance is released")
-	default:
-	}
-
-	close(session.release)
-
-	select {
-	case <-submitDone:
-	case <-time.After(time.Second):
-		t.Fatalf("submit loop did not complete after acceptance release")
-	}
-
-	if err := producer.Close(); err != nil {
-		t.Fatalf("producer close failed: %v", err)
+// ackRange acks a batch of count records starting at seq.
+func ackRange(seq, count uint64) *AppendAck {
+	return &AppendAck{
+		Start: StreamPosition{SeqNum: seq},
+		End:   StreamPosition{SeqNum: seq + count},
+		Tail:  StreamPosition{SeqNum: seq + count},
 	}
 }
 
-func TestProducer_OversizedRecordRejected(t *testing.T) {
-	ctx := context.Background()
-	batcher := NewBatcher(ctx, &BatchingOptions{
-		MaxMeteredBytes: 10,
-		Linger:          time.Hour,
-		ChannelBuffer:   10,
-	})
-	session := &fakeAppendSession{}
-	producer := newProducerWithSession(ctx, batcher, session)
-
-	if _, err := producer.Submit(AppendRecord{Body: make([]byte, 100)}); err == nil {
-		t.Fatalf("expected error for oversized record")
-	}
-
-	_ = producer.Close()
-}
-
-// An accepted record's ticket is returned even if the wait's context is
-// already done, since the record will be appended.
-func TestProducer_AcceptedRecordTicketIgnoresCanceledWait(t *testing.T) {
-	ctx := context.Background()
-	producer := newProducerWithSession(ctx, NewBatcher(ctx, &BatchingOptions{MaxRecords: 1}), &fakeAppendSession{})
-	defer producer.Close()
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	for range 20 {
-		future, err := producer.Submit(AppendRecord{Body: []byte("a")})
+func submitRecords(t *testing.T, ctx context.Context, producer *Producer, n int) []*RecordTicket {
+	t.Helper()
+	tickets := make([]*RecordTicket, n)
+	for i := range tickets {
+		ticket, err := producer.Submit(ctx, producerRecord)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := future.Wait(canceled); err != nil {
-			t.Fatalf("expected the accepted record's ticket, got %v", err)
-		}
+		tickets[i] = ticket
 	}
+	return tickets
 }
 
-// Every batch's outcome differs when the owned session fails (spec A6a), but
-// the Producer fails with the session's failure.
+// Each record's ack carries its own seq_num and its batch's ack, and Flush
+// waits for every batch before it.
 //
-// spec: r1 A8b
-func TestProducerFailsWithSessionFailure(t *testing.T) {
-	// The ack goroutines finish in any order, so repeat.
-	for range 20 {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		session, nextWrite := newRequestPerAttemptSession(t, ctx)
-		producer := NewProducer(ctx, NewBatcher(ctx, &BatchingOptions{MaxRecords: 1}), session)
-		for range 2 {
-			if _, err := producer.Submit(AppendRecord{Body: []byte("x")}); err != nil {
-				t.Fatal(err)
-			}
+// spec: r1 A6, A7
+func TestProducerRecordAcks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: 2})
+	tickets := submitRecords(t, ctx, producer, 3)
+	flushed := make(chan error, 1)
+	go func() { flushed <- producer.Flush(ctx) }()
+
+	transport := nextWrite()
+	nextWrite()
+	first, second := ackRange(40, 2), ackRange(42, 1)
+	transport.acksCh <- first
+	select {
+	case err := <-flushed:
+		t.Fatalf("Flush returned with the second batch unacked: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	transport.acksCh <- second
+	if err := <-flushed; err != nil {
+		t.Fatalf("expected nil, got %v", err)
+	}
+	for i, ticket := range tickets {
+		ack, err := ticket.Ack(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
-		transport := nextWrite()
-		nextWrite()
-		flushed := make(chan error, 1)
-		go func() { flushed <- producer.Flush(ctx) }()
-		transport.errorsCh <- &ServerError{Status: 403, Code: "permission_denied", Message: "no"}
-		for name, err := range map[string]error{"flush": <-flushed, "close": producer.Close()} {
-			var serverErr *ServerError
-			if !errors.As(err, &serverErr) || serverErr.Status != 403 || errors.As(err, new(*SessionClosedError)) {
-				t.Fatalf("%s: expected the session's 403, got %T %v", name, err, err)
-			}
+		batch := first
+		if i == 2 {
+			batch = second
 		}
-		cancel()
+		if ack.SeqNum != uint64(40+i) || ack.Batch != *batch {
+			t.Fatalf("record %d: got %+v", i, ack)
+		}
+	}
+	if got := producer.AckedRecords(); got != 3 {
+		t.Fatalf("expected 3 acked records, got %d", got)
 	}
 }
 
-// A batch submitted after the owned session failed was not appended, so its
-// records fail with SessionClosedError, and the Producer with the session's
-// failure.
+// spec: r1 C11
+func TestProducerConcurrentSubmitsAreGapless(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: 1})
+	const total = 20
+	tickets := make(chan *RecordTicket, total)
+	var wg sync.WaitGroup
+	for range total {
+		wg.Go(func() {
+			ticket, err := producer.Submit(ctx, producerRecord)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			tickets <- ticket
+		})
+	}
+	for seq := range uint64(total) {
+		nextWrite().acksCh <- ackRange(seq, 1)
+	}
+	wg.Wait()
+	close(tickets)
+	seen := make(map[uint64]bool)
+	for ticket := range tickets {
+		ack, err := ticket.Ack(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen[ack.SeqNum] = true
+	}
+	for seq := range uint64(total) {
+		if !seen[seq] {
+			t.Fatalf("no record got seq_num %d", seq)
+		}
+	}
+}
+
+// A batch is sent once Linger has passed since its first record, and at
+// once with no Linger.
+//
+// spec: r1 A5
+func TestProducerLinger(t *testing.T) {
+	for _, linger := range []time.Duration{0, 100 * time.Millisecond} {
+		t.Run(linger.String(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{Linger: Ptr(linger)})
+			start := time.Now()
+			submitRecords(t, ctx, producer, 1)
+			nextWrite()
+			if elapsed := time.Since(start); elapsed < linger || (linger == 0 && elapsed > 50*time.Millisecond) {
+				t.Fatalf("batch sent after %v with linger %v", elapsed, linger)
+			}
+		})
+	}
+}
+
+// A canceled Submit waiting for capacity accepts nothing, and a later Submit
+// still waits behind an earlier one, even when it would fit.
+//
+// spec: r1 A4a, A4c
+func TestProducerCanceledSubmitWhileWaiting(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	const half = 512 * 1024
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{
+		MaxBatchRecords: 1,
+		MaxBatchBytes:   half,
+		MaxUnackedBytes: 2 * half,
+	})
+	// Leave 1000 bytes free: too few for big, enough for small.
+	for range 2 {
+		if _, err := producer.Submit(ctx, AppendRecord{Body: make([]byte, half-8-500)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	big := AppendRecord{Body: make([]byte, half-8)}
+	small := AppendRecord{Body: make([]byte, 100)}
+	tail := waitTail(producer)
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := producer.Submit(ctx, big)
+		first <- err
+	}()
+	tail = waitForQueued(t, ctx, producer, tail)
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	canceled := make(chan error, 1)
+	go func() {
+		_, err := producer.Submit(waitCtx, big)
+		canceled <- err
+	}()
+	tail = waitForQueued(t, ctx, producer, tail)
+	next := make(chan error, 1)
+	go func() {
+		_, err := producer.Submit(ctx, small)
+		next <- err
+	}()
+	waitForQueued(t, ctx, producer, tail)
+	cancelWait()
+	if err := <-canceled; !isAborted(err, context.Canceled) || !hasNoSideEffects(err) {
+		t.Fatalf("expected a definite AbortedError, got %v", err)
+	}
+	if got := producer.UnackedRecords(); got != 2 {
+		t.Fatalf("the canceled Submit changed unacked records to %d", got)
+	}
+	select {
+	case err := <-next:
+		t.Fatalf("the later Submit got capacity before the earlier one: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	nextWrite().acksCh <- ackRange(0, 1)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-next; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Close fails a Submit waiting for capacity at once, without waiting for
+// acks.
+//
+// spec: r1 A4c
+func TestProducerCloseFailsWaitingSubmit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	const half = 512 * 1024
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{
+		MaxBatchRecords: 1,
+		MaxBatchBytes:   half,
+		MaxUnackedBytes: 2 * half,
+	})
+	big := AppendRecord{Body: make([]byte, half-8)}
+	submitted := make([]*RecordTicket, 0, 2)
+	for range 2 {
+		ticket, err := producer.Submit(ctx, big)
+		if err != nil {
+			t.Fatal(err)
+		}
+		submitted = append(submitted, ticket)
+	}
+	transport := nextWrite()
+	nextWrite()
+	tail := waitTail(producer)
+	waiting := make(chan error, 1)
+	go func() {
+		_, err := producer.Submit(ctx, big)
+		waiting <- err
+	}()
+	waitForQueued(t, ctx, producer, tail)
+	closed := make(chan error, 1)
+	go func() { closed <- producer.Close() }()
+	select {
+	case err := <-waiting:
+		if !errors.As(err, new(*SessionClosedError)) {
+			t.Fatalf("expected SessionClosedError, got %v", err)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("Close did not fail the waiting Submit")
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned with records unacked: %v", err)
+	default:
+	}
+	transport.acksCh <- ackRange(0, 1)
+	transport.acksCh <- ackRange(1, 1)
+	if err := <-closed; err != nil {
+		t.Fatalf("expected a clean close, got %v", err)
+	}
+	for _, ticket := range submitted {
+		if _, err := ticket.Ack(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A batch sent after the session failed, before the Producer saw the
+// failure, fails like records still waiting in the partial batch.
 //
 // spec: r1 A6a, A8b
 func TestProducerBatchRefusedByFailedSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	session, _ := newRequestPerAttemptSession(t, ctx)
-	session.failAllInflight(makeConnectionLostError(nil, "test"))
-	producer := NewProducer(ctx, NewBatcher(ctx, &BatchingOptions{MaxRecords: 1}), session)
+	producer, _ := newTestProducer(t, ctx, nil)
+	tickets := submitRecords(t, ctx, producer, 1)
+	// Holding mu keeps the Producer from seeing the failure until the batch
+	// is sent.
+	producer.mu.Lock()
+	producer.session.failAllInflight(makeConnectionLostError(nil, "test"))
+	producer.sendLocked()
+	producer.mu.Unlock()
 
-	future, err := producer.Submit(AppendRecord{Body: []byte("x")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ticket, err := future.Wait(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = ticket.Ack(ctx)
+	_, err := tickets[0].Ack(ctx)
 	if !errors.As(err, new(*SessionClosedError)) || !hasNoSideEffects(err) {
 		t.Fatalf("expected a definite SessionClosedError, got %T %v", err, err)
 	}
-	err = producer.Close()
-	if !errors.As(err, new(*ConnectionLostError)) || errors.As(err, new(*SessionClosedError)) {
-		t.Fatalf("expected the session's failure, got %T %v", err, err)
+	if producer.IsOpen() || producer.UnackedBytes() != 0 || producer.UnackedRecords() != 0 {
+		t.Fatal("the refused batch left the Producer open or its counts unzeroed")
+	}
+}
+
+// Flush returns nil once covered records are acknowledged, even if the
+// Producer was aborted afterwards.
+//
+// spec: r1 A7, A8c
+func TestProducerFlushAfterAbort(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	openCtx, abort := context.WithCancel(ctx)
+	producer, nextWrite := newTestProducer(t, openCtx, nil)
+	tickets := submitRecords(t, ctx, producer, 1)
+	flushed := make(chan error, 1)
+	go func() { flushed <- producer.Flush(ctx) }()
+	nextWrite().acksCh <- ackRange(0, 1)
+	if err := <-flushed; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tickets[0].Ack(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	abort()
+	for producer.IsOpen() {
+		if ctx.Err() != nil {
+			t.Fatal("the abort did not close the Producer")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := producer.Flush(ctx); err != nil {
+		t.Fatalf("expected nil, got %v", err)
+	}
+	// Nothing was pending when the Producer was aborted (spec A8).
+	if err := producer.Close(); err != nil {
+		t.Fatalf("expected a clean close, got %v", err)
+	}
+}
+
+// Canceling Flush ends only its wait.
+//
+// spec: r1 T8
+func TestProducerCanceledFlush(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	producer, nextWrite := newTestProducer(t, ctx, nil)
+	submitRecords(t, ctx, producer, 1)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancelWait()
+	if err := producer.Flush(waitCtx); !isAborted(err, context.DeadlineExceeded) {
+		t.Fatalf("expected an AbortedError, got %v", err)
+	}
+	if !producer.IsOpen() {
+		t.Fatal("canceling Flush closed the Producer")
+	}
+	nextWrite().acksCh <- ackRange(0, 1)
+	if err := producer.Flush(ctx); err != nil {
+		t.Fatalf("expected nil, got %v", err)
+	}
+}
+
+// Errors from the Producer, and from the session it owns, name the Producer.
+//
+// spec: r1 E7
+func TestProducerErrorsNameTheProducer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: 1})
+	_, err := producer.Submit(ctx, AppendRecord{Body: make([]byte, 2*1024*1024)})
+	if want := "producer (stream=test): "; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("expected the message to start with %q, got %v", want, err)
+	}
+	tickets := submitRecords(t, ctx, producer, 1)
+	nextWrite().errorsCh <- &ServerError{Status: 403, Code: "permission_denied", Message: "no"}
+	_, err = tickets[0].Ack(ctx)
+	if want := "producer (stream=test): "; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("expected the message to start with %q, got %v", want, err)
 	}
 }

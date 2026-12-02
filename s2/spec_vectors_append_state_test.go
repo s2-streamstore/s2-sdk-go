@@ -117,25 +117,36 @@ func TestSpecVectorsAppendState(t *testing.T) {
 		// Canceling the opening context aborts the session (A8c).
 		ctx, abort := context.WithCancel(context.Background())
 		defer abort()
-		sessionOpts := &AppendSessionOptions{RetryConfig: retry}
+		var maxUnackedBytes uint64
 		if c.MaxUnackedBytes != nil {
-			sessionOpts.MaxUnackedBytes = *c.MaxUnackedBytes
+			maxUnackedBytes = *c.MaxUnackedBytes
 		}
-		session, err := stream.AppendSession(ctx, sessionOpts)
-		if err != nil {
-			t.Fatalf("AppendSession: %v", err)
-		}
-		var target appendTarget = &sessionTarget{session: session}
+		var target appendTarget
 		if c.Mode == "producer" {
-			batching := &BatchingOptions{Linger: time.Minute}
+			// Batches complete only when full, flushed, or closed.
+			opts := &ProducerOptions{
+				Linger:          Ptr(time.Minute),
+				MatchSeqNum:     c.MatchSeqNum.optionalUint64(t),
+				MaxUnackedBytes: maxUnackedBytes,
+				RetryConfig:     retry,
+			}
 			if c.MaxBatchRecords != nil {
-				batching.MaxRecords = *c.MaxBatchRecords
+				opts.MaxBatchRecords = *c.MaxBatchRecords
 			}
 			if c.MaxBatchBytes != nil {
-				batching.MaxMeteredBytes = *c.MaxBatchBytes
+				opts.MaxBatchBytes = *c.MaxBatchBytes
 			}
-			batching.MatchSeqNum = c.MatchSeqNum.optionalUint64(t)
-			target = &producerTarget{producer: NewProducer(ctx, NewBatcher(ctx, batching), session), session: session}
+			producer, err := stream.Producer(ctx, opts)
+			if err != nil {
+				t.Fatalf("Producer: %v", err)
+			}
+			target = &producerTarget{producer: producer}
+		} else {
+			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: maxUnackedBytes, RetryConfig: retry})
+			if err != nil {
+				t.Fatalf("AppendSession: %v", err)
+			}
+			target = &sessionTarget{session: session}
 		}
 
 		h := &appendHarness{t: t, client: client, target: target, server: server, ops: map[string]*appendOp{}}
@@ -228,15 +239,10 @@ func (s *sessionTarget) responseReceived() bool { return sessionResponseReceived
 
 type producerTarget struct {
 	producer *Producer
-	session  *AppendSession
 }
 
 func (p *producerTarget) submit(ctx context.Context, input *AppendInput) (func(context.Context) (appendOutcome, error), error) {
-	future, err := p.producer.Submit(input.Records[0])
-	if err != nil {
-		return nil, err
-	}
-	ticket, err := future.Wait(ctx)
+	ticket, err := p.producer.Submit(ctx, input.Records[0])
 	if err != nil {
 		return nil, err
 	}
@@ -245,8 +251,7 @@ func (p *producerTarget) submit(ctx context.Context, input *AppendInput) (func(c
 		if err != nil {
 			return appendOutcome{}, err
 		}
-		seqNum := ack.SeqNum()
-		return appendOutcome{ack: ack.BatchAppendAck(), seqNum: &seqNum}, nil
+		return appendOutcome{ack: &ack.Batch, seqNum: &ack.SeqNum}, nil
 	}, nil
 }
 
@@ -254,9 +259,9 @@ func (p *producerTarget) flush(ctx context.Context) error { return p.producer.Fl
 
 func (p *producerTarget) close() error { return p.producer.Close() }
 
-func (p *producerTarget) attemptEnded() bool { return sessionAttemptEnded(p.session) }
+func (p *producerTarget) attemptEnded() bool { return sessionAttemptEnded(p.producer.session) }
 
-func (p *producerTarget) responseReceived() bool { return sessionResponseReceived(p.session) }
+func (p *producerTarget) responseReceived() bool { return sessionResponseReceived(p.producer.session) }
 
 // appendOp is a submit, flush or close the runner started, keyed by step id.
 type appendOp struct {
@@ -279,8 +284,6 @@ type appendHarness struct {
 	// attempts holds every request the case took, in order.
 	attempts []*appendAttempt
 	ops      map[string]*appendOp
-	// noState is set once a missing A9 state has been reported.
-	noState bool
 }
 
 func (h *appendHarness) run(label string, step appendStateStep, abort context.CancelFunc) {
@@ -558,51 +561,58 @@ func (h *appendHarness) current(label string) *appendAttempt {
 	return h.attempt
 }
 
-// checkState checks A9 state, which the Go session and producer don't expose
-// yet.
-// appendState is a case's expected A9 state.
+// appendState is a case's expected A9 state. A session case counts batches
+// and a Producer case counts records.
 type appendState struct {
 	IsOpen         bool          `json:"is_open"`
 	UnackedBytes   uint64        `json:"unacked_bytes"`
 	UnackedBatches *uint64       `json:"unacked_batches"`
 	AckedBatches   *uint64       `json:"acked_batches"`
+	UnackedRecords *uint64       `json:"unacked_records"`
+	AckedRecords   *uint64       `json:"acked_records"`
 	LastAck        *ackPositions `json:"last_ack"`
 }
 
-// checkState checks A9 state. The Producer doesn't expose its state yet.
+// checkState checks A9 state.
 func (h *appendHarness) checkState(label string, raw json.RawMessage) {
 	t := h.t
-	if raw == nil || h.noState {
-		return
-	}
-	target, ok := h.target.(*sessionTarget)
-	if !ok {
-		h.noState = true
-		t.Errorf("%s: Producer doesn't expose its A9 state yet", label)
+	if raw == nil {
 		return
 	}
 	var want appendState
 	if err := json.Unmarshal(raw, &want); err != nil {
 		t.Fatalf("%s: decode state: %v", label, err)
 	}
-	s := target.session
-	if got := s.IsOpen(); got != want.IsOpen {
-		t.Errorf("%s: is_open: got %t, want %t", label, got, want.IsOpen)
+	var (
+		isOpen       bool
+		unackedBytes uint64
+		lastAck      *AppendAck
+		counts       = map[string][2]*uint64{}
+	)
+	switch target := h.target.(type) {
+	case *sessionTarget:
+		s := target.session
+		isOpen, unackedBytes, lastAck = s.IsOpen(), s.UnackedBytes(), s.LastAck()
+		counts["unacked_batches"] = [2]*uint64{Ptr(s.UnackedBatches()), want.UnackedBatches}
+		counts["acked_batches"] = [2]*uint64{Ptr(s.AckedBatches()), want.AckedBatches}
+	case *producerTarget:
+		p := target.producer
+		isOpen, unackedBytes, lastAck = p.IsOpen(), p.UnackedBytes(), p.LastAck()
+		counts["unacked_records"] = [2]*uint64{Ptr(p.UnackedRecords()), want.UnackedRecords}
+		counts["acked_records"] = [2]*uint64{Ptr(p.AckedRecords()), want.AckedRecords}
 	}
-	if got, w := s.UnackedBytes(), want.UnackedBytes; got != w {
-		t.Errorf("%s: unacked_bytes: got %d, want %d", label, got, w)
+	if isOpen != want.IsOpen {
+		t.Errorf("%s: is_open: got %t, want %t", label, isOpen, want.IsOpen)
 	}
-	if want.UnackedBatches != nil {
-		if got, w := s.UnackedBatches(), *want.UnackedBatches; got != w {
-			t.Errorf("%s: unacked_batches: got %d, want %d", label, got, w)
+	if unackedBytes != want.UnackedBytes {
+		t.Errorf("%s: unacked_bytes: got %d, want %d", label, unackedBytes, want.UnackedBytes)
+	}
+	for name, c := range counts {
+		if got, w := c[0], c[1]; w != nil && *got != *w {
+			t.Errorf("%s: %s: got %d, want %d", label, name, *got, *w)
 		}
 	}
-	if want.AckedBatches != nil {
-		if got, w := s.AckedBatches(), *want.AckedBatches; got != w {
-			t.Errorf("%s: acked_batches: got %d, want %d", label, got, w)
-		}
-	}
-	got, wantAck := s.LastAck(), (*AppendAck)(nil)
+	got, wantAck := lastAck, (*AppendAck)(nil)
 	if want.LastAck != nil {
 		pbAck := want.LastAck.pb(t)
 		wantAck = &AppendAck{

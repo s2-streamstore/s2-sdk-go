@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// Benchmarks the per-batch cost of the deep clone that the Producer path
-// previously paid in AppendSession.Submit on records the batcher already
-// owned, versus validation alone (the submitOwned path).
+// Benchmarks the per-batch cost of the deep clone that AppendSession.Submit
+// pays, versus validation alone. The Producer clones each record once, on
+// Submit, and hands its batches to its session without another clone.
 func benchAppendInput() *AppendInput {
 	records := make([]AppendRecord, 1000)
 	body := bytes.Repeat([]byte{0xEF}, 1000)

@@ -578,19 +578,6 @@ func newAbortedSubmitError(cause error) *AbortedError {
 	return aborted
 }
 
-// abortedOnCancel returns err as an AbortedError if it is a context's error,
-// and any other error as is.
-func abortedOnCancel(err error) error {
-	var s2Err S2Error
-	if err == nil || errors.As(err, &s2Err) {
-		return err
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return newAbortedError(err)
-	}
-	return err
-}
-
 // ConnectError reports that a connection could not be established, or that
 // the connection timeout elapsed. Nothing was sent.
 type ConnectError struct {

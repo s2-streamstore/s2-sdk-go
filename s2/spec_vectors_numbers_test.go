@@ -133,12 +133,11 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			}
 			expectOutcome(t, "AppendSession", openOutcome(err), want)
 		case "producer.max_unacked_bytes":
-			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: c.Value.uint64Value(t)})
-			if session != nil {
-				_ = NewProducer(ctx, NewBatcher(ctx, nil), session).Close()
-				_ = session.Close()
+			producer, err := stream.Producer(ctx, &ProducerOptions{MaxUnackedBytes: c.Value.uint64Value(t)})
+			if producer != nil {
+				_ = producer.Close()
 			}
-			expectOutcome(t, "AppendSession for NewProducer", openOutcome(err), want)
+			expectOutcome(t, "Producer", openOutcome(err), want)
 
 		case "batching.linger":
 			batcher(&BatchingOptions{Linger: c.Millis.millis(t)})

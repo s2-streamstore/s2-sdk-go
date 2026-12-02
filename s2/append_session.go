@@ -77,17 +77,22 @@ type AppendSession struct {
 // Creates an append session that guarantees ordering of submissions.
 // Use this to coordinate high-throughput, sequential appends with backpressure.
 func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOptions) (*AppendSession, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	op := streamOp("append_session", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
 	if err := s.basinClient.invalidNameErr; err != nil {
 		return nil, op.fail(err, 0)
 	}
-
 	opts, err := applyAppendSessionDefaults(opts, s.basinClient.retryConfig)
 	if err != nil {
 		return nil, op.fail(err, 0)
+	}
+	return s.openAppendSession(ctx, opts, op)
+}
+
+// openAppendSession opens a session with validated options. op names the
+// session in its errors.
+func (s *StreamClient) openAppendSession(ctx context.Context, opts *AppendSessionOptions, op opScope) (*AppendSession, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	ctx, releaseClient, err := op.life.bind(ctx)
 	if err != nil {
@@ -153,22 +158,6 @@ func (r *AppendSession) submitAsync(input *AppendInput) (*submitFuture, error) {
 	return r.createSubmitFuture(prepared, size), nil
 }
 
-// submitOwned is submitAsync for inputs the caller exclusively owns and will not
-// mutate (e.g. batcher output on the Producer path, which is already deep
-// cloned on Add): it validates without the defensive clone.
-func (r *AppendSession) submitOwned(input *AppendInput) (*submitFuture, error) {
-	if r.closing.Load() {
-		return nil, r.sessionClosedError()
-	}
-
-	size, err := validateAppendInput(input)
-	if err != nil {
-		return nil, err
-	}
-
-	return r.createSubmitFuture(input, size), nil
-}
-
 // sessionClosedError reports a call the closed session won't handle, with
 // the session's failure so far (spec E6).
 func (r *AppendSession) sessionClosedError() error {
@@ -177,8 +166,11 @@ func (r *AppendSession) sessionClosedError() error {
 	return r.op.fail(newSessionClosedError(r.failure), 0)
 }
 
-func (r *AppendSession) producerMaxInflightBytes() int64 {
-	return r.capacity.maxBytes
+// failureSoFar returns the session's failure, or nil if it has none yet.
+func (r *AppendSession) failureSoFar() error {
+	r.closedMu.RLock()
+	defer r.closedMu.RUnlock()
+	return r.failure
 }
 
 func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *submitFuture {

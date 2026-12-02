@@ -3,573 +3,557 @@ package s2
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"sync"
-	"sync/atomic"
+	"time"
 )
 
-// Producer provides per-record append semantics on top of a batched AppendSession.
-//   - submit(record) returns a [RecordSubmitFuture] that resolves once the record
-//     has been accepted (written to the batcher). Each Producer applies the
-//     AppendSession byte limit before batching and holds it until acknowledgment.
-//   - ticket.Ack() returns an IndexedAppendAck that resolves once the record is durable.
-//   - Flush() establishes a reusable durability boundary without closing the producer.
+const (
+	defaultLinger = 5 * time.Millisecond
+	// minBatchBytesRemaining is the smallest record, one with no body or
+	// headers. A batch with less room than this is complete (spec A5).
+	minBatchBytesRemaining = 8
+)
+
+// Producer appends records one at a time. It groups records into batches and
+// sends them on an append session it opens and owns. Open one with
+// [StreamClient.Producer].
 type Producer struct {
 	// op names the Producer in its errors (spec E7).
-	op           opScope
-	batcher      *Batcher
-	session      appendSessionAPI
-	capacity     *capacityTracker
-	parentCtx    context.Context
-	ctx          context.Context
-	cancel       context.CancelFunc
-	submitCtx    context.Context
-	cancelSubmit context.CancelCauseFunc
-	submitMu     sync.Mutex
-	ackWG        sync.WaitGroup
-	consumerDone chan struct{}
-	errMu        sync.RWMutex
-	terminalErr  error
-	appendErr    error
-	closing      atomic.Bool
-	closeOnce    sync.Once
-	closeDone    chan struct{}
-	closeErr     error
+	op      opScope
+	session *AppendSession
+	config  producerConfig
+
+	// waitTail is closed once the latest Submit has stopped waiting for
+	// capacity. Each Submit waits on the one before it, so capacity is
+	// granted in Submit order (spec A4a).
+	waitMu   sync.Mutex
+	waitTail chan struct{}
+
+	// stop is canceled once the Producer is closing or closed, so a Submit
+	// waiting for capacity fails.
+	stop       context.Context
+	cancelStop context.CancelFunc
+
+	mu sync.Mutex
+	// partial is the batch that accepted records wait in until it is sent.
+	partial *producerBatch
+	// last is the most recently started batch. Flush and Close wait on it.
+	last *producerBatch
+	// nextMatchSeqNum is the match_seq_num of the partial batch, or of the
+	// next batch if there is none. It is nil if MatchSeqNum is not set.
+	nextMatchSeqNum *uint64
+	closing         bool
+	closed          bool
+	// failure is the Producer's failure, returned by Close (spec A8).
+	failure        error
+	lingeringBytes uint64
+	unackedRecords uint64
+	ackedRecords   uint64
+
+	closeOnce sync.Once
+	closeErr  error
 }
 
-type appendSessionAPI interface {
-	submitAsync(input *AppendInput) (*submitFuture, error)
-	Close() error
+type producerConfig struct {
+	linger          time.Duration
+	maxBatchRecords int
+	maxBatchBytes   uint64
+	fencingToken    *string
 }
 
-type producerCapacityProvider interface {
-	producerMaxInflightBytes() int64
+// producerBatch holds accepted records until they are sent as one batch and
+// get its outcome.
+type producerBatch struct {
+	records     []AppendRecord
+	outcomes    []chan *recordOutcome
+	bytes       uint64
+	matchSeqNum *uint64
+	timer       *time.Timer
+	// prev is the batch started before this one. Its records' tickets
+	// settle first.
+	prev *producerBatch
+	// done is closed once every record's ticket has settled. err is the
+	// batch's error, if any.
+	done chan struct{}
+	err  error
 }
 
-type producerPermit struct {
-	capacity *capacityTracker
-	bytes    atomic.Int64
-}
-
-func newProducerPermit(capacity *capacityTracker, bytes int64) *producerPermit {
-	permit := &producerPermit{capacity: capacity}
-	permit.bytes.Store(bytes)
-	return permit
-}
-
-func (p *producerPermit) take() int64 {
-	if p == nil {
-		return 0
+// Producer opens a [Producer] and the append session it sends batches on.
+// Like opening an append session, it sends no request. Canceling ctx aborts
+// the Producer and its session.
+func (s *StreamClient) Producer(ctx context.Context, opts *ProducerOptions) (*Producer, error) {
+	op := streamOp("producer", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
+	if err := s.basinClient.invalidNameErr; err != nil {
+		return nil, op.fail(err, 0)
 	}
-	return p.bytes.Swap(0)
-}
-
-func (p *producerPermit) release() {
-	if bytes := p.take(); bytes > 0 {
-		p.capacity.release(bytes)
+	if opts == nil {
+		opts = &ProducerOptions{}
 	}
-}
-
-func releaseProducerPermits(meta []recordMeta) {
-	// A batch can contain up to 1,000 records. Return its capacity with one
-	// tracker wakeup instead of broadcasting once per record.
-	var capacity *capacityTracker
-	var bytes int64
-	release := func() {
-		if capacity != nil && bytes > 0 {
-			capacity.release(bytes)
-		}
+	config, sessionOpts, err := applyProducerDefaults(opts)
+	if err != nil {
+		return nil, op.fail(err, 0)
 	}
-
-	for _, record := range meta {
-		if record.permit == nil {
-			continue
-		}
-		reserved := record.permit.take()
-		if reserved == 0 {
-			continue
-		}
-		if capacity != nil && capacity != record.permit.capacity {
-			release()
-			bytes = 0
-		}
-		capacity = record.permit.capacity
-		bytes += reserved
+	sessionOpts, err = applyAppendSessionDefaults(sessionOpts, s.basinClient.retryConfig)
+	if err != nil {
+		return nil, op.fail(err, 0)
 	}
-	release()
-}
-
-// Create a new [Producer]. Each Producer independently limits unacknowledged
-// payload to the supplied session's configured MaxUnackedBytes.
-func NewProducer(ctx context.Context, batcher *Batcher, session *AppendSession) *Producer {
-	return newProducerWithSession(ctx, batcher, session)
-}
-
-func newProducerWithSession(ctx context.Context, batcher *Batcher, session appendSessionAPI) *Producer {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	prodCtx, cancel := context.WithCancel(ctx)
-	submitCtx, cancelSubmit := context.WithCancelCause(prodCtx)
-	maxInflightBytes := int64(defaultMaxInflightBytes)
-	if provider, ok := session.(producerCapacityProvider); ok {
-		maxInflightBytes = provider.producerMaxInflightBytes()
-	}
-
-	var op opScope
-	if s, ok := session.(*AppendSession); ok {
-		op = s.op
-		op.operation = "producer"
+	session, err := s.openAppendSession(ctx, sessionOpts, op)
+	if err != nil {
+		return nil, err
 	}
 	p := &Producer{
-		op:           op,
-		batcher:      batcher,
-		session:      session,
-		capacity:     newCapacityTracker(maxInflightBytes),
-		parentCtx:    ctx,
-		ctx:          prodCtx,
-		cancel:       cancel,
-		submitCtx:    submitCtx,
-		cancelSubmit: cancelSubmit,
-		consumerDone: make(chan struct{}),
-		closeDone:    make(chan struct{}),
+		op:              op,
+		session:         session,
+		config:          config,
+		nextMatchSeqNum: cloneUint64Ptr(opts.MatchSeqNum),
 	}
-	context.AfterFunc(batcher.ctx, func() {
-		cause := batcher.shutdownCause()
-		cancelSubmit(cause)
-		if !isSessionClosed(cause) {
-			p.recordTerminalError(cause)
-		}
-	})
-	context.AfterFunc(prodCtx, func() {
-		if !p.closing.Load() {
-			p.recordTerminalError(prodCtx.Err())
-		}
-	})
-
-	go p.consumeBatches()
-
-	return p
+	p.stop, p.cancelStop = context.WithCancel(context.Background())
+	go p.watchSession()
+	return p, nil
 }
 
-// Submit a single record for appending.
-// Returns a [RecordSubmitFuture] that resolves to a RecordSubmitTicket once the record has been
-// accepted. Blocks if the underlying [AppendSession] is at capacity.
-func (p *Producer) Submit(record AppendRecord) (*RecordSubmitFuture, error) {
-	future, err := p.submit(record)
-	return future, p.op.fail(err, 0)
+func applyProducerDefaults(opts *ProducerOptions) (producerConfig, *AppendSessionOptions, error) {
+	config := producerConfig{
+		linger:          defaultLinger,
+		maxBatchRecords: MaxBatchRecords,
+		maxBatchBytes:   MaxBatchMeteredBytes,
+		fencingToken:    cloneStringPtr(opts.FencingToken),
+	}
+	if opts.Linger != nil {
+		if *opts.Linger < 0 {
+			return config, nil, newValidationError("Linger must not be negative")
+		}
+		config.linger = *opts.Linger
+	}
+	if opts.MaxBatchRecords < 0 || opts.MaxBatchRecords > MaxBatchRecords {
+		return config, nil, newValidationError(fmt.Sprintf("MaxBatchRecords must be 1 to %d", MaxBatchRecords))
+	}
+	if opts.MaxBatchRecords > 0 {
+		config.maxBatchRecords = opts.MaxBatchRecords
+	}
+	if opts.MaxBatchBytes != 0 {
+		if opts.MaxBatchBytes < minBatchBytesRemaining || opts.MaxBatchBytes > MaxBatchMeteredBytes {
+			return config, nil, newValidationError(fmt.Sprintf("MaxBatchBytes must be %d to %d", minBatchBytesRemaining, MaxBatchMeteredBytes))
+		}
+		config.maxBatchBytes = opts.MaxBatchBytes
+	}
+	if opts.FencingToken != nil && len(*opts.FencingToken) > MaxFencingTokenLength {
+		return config, nil, newValidationError(fmt.Sprintf("fencing token exceeds %d bytes in length", MaxFencingTokenLength))
+	}
+	maxUnackedBytes := opts.MaxUnackedBytes
+	if maxUnackedBytes == 0 {
+		maxUnackedBytes = defaultMaxInflightBytes
+	}
+	// The batch waiting for records holds at most MaxBatchBytes, so sent
+	// batches always have room (spec C2).
+	if maxUnackedBytes < 2*config.maxBatchBytes {
+		return config, nil, newValidationError("MaxUnackedBytes must be at least twice MaxBatchBytes")
+	}
+	return config, &AppendSessionOptions{
+		MaxUnackedBytes: maxUnackedBytes,
+		RetryConfig:     opts.RetryConfig,
+		StreamConfig:    opts.StreamConfig,
+	}, nil
 }
 
-func (p *Producer) submit(record AppendRecord) (*RecordSubmitFuture, error) {
-	if err := p.terminalError(); err != nil {
-		return nil, err
-	}
-	if p.closing.Load() {
-		return nil, newSessionClosedError(nil)
-	}
-	if err := p.ctx.Err(); err != nil {
-		return nil, p.recordTerminalError(err)
-	}
+// Submit waits for capacity, accepts the record, and returns its
+// [RecordTicket]. Records are accepted, batched, and appended in the order of
+// Submit calls, and capacity is granted in that order. Canceling ctx while
+// Submit waits accepts nothing and returns an [AbortedError]. If the Producer
+// is closing or closed, Submit fails with a [SessionClosedError].
+func (p *Producer) Submit(ctx context.Context, record AppendRecord) (*RecordTicket, error) {
+	ticket, err := p.submit(ctx, record)
+	return ticket, p.op.fail(err, 0)
+}
 
-	recordBytes := MeteredPayloadBytes(record)
-	if recordBytes > p.batcher.opts.MaxMeteredBytes {
-		return nil, newValidationError("record exceeds max batch bytes")
+func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTicket, error) {
+	if !p.IsOpen() {
+		return nil, p.closedError()
 	}
-
-	p.submitMu.Lock()
-	defer p.submitMu.Unlock()
-
-	reserved, err := p.capacity.tryReserve(p.submitCtx, int64(recordBytes))
+	size, err := validateAppendInput(&AppendInput{Records: []AppendRecord{record}})
 	if err != nil {
-		return nil, p.mapSubmitError(err)
-	}
-	if !reserved {
-		// Capacity can be held by the current partial batch. Flush it before
-		// waiting so those records can reach the session and free their permits.
-		if err := p.batcher.flushForBackpressure(); err != nil {
-			return nil, p.mapSubmitError(err)
-		}
-		if err := p.capacity.reserve(p.submitCtx, int64(recordBytes)); err != nil {
-			return nil, p.mapSubmitError(err)
-		}
-	}
-	permit := newProducerPermit(p.capacity, int64(recordBytes))
-
-	if err := p.terminalError(); err != nil {
-		permit.release()
 		return nil, err
 	}
-	if p.closing.Load() {
-		permit.release()
-		return nil, newSessionClosedError(nil)
+	if uint64(size) > p.config.maxBatchBytes {
+		return nil, newValidationError(fmt.Sprintf("record size %d bytes exceeds MaxBatchBytes %d", size, p.config.maxBatchBytes))
 	}
-	if err := p.ctx.Err(); err != nil {
-		permit.release()
-		return nil, p.recordTerminalError(err)
-	}
-
-	ticketCh := make(chan *RecordSubmitTicket, 1)
-	resultCh := make(chan *producerOutcome, 1)
-
-	if err := p.batcher.addWithPermit(record, resultCh, permit); err != nil {
-		permit.release()
-		if isSessionClosed(err) {
-			if terminalErr := p.terminalError(); terminalErr != nil {
-				return nil, terminalErr
-			}
-		}
-		return nil, err
-	}
-	ticketCh <- &RecordSubmitTicket{ackCh: resultCh, op: p.op}
-
-	return &RecordSubmitFuture{ticketCh: ticketCh}, nil
-}
-
-func (p *Producer) mapSubmitError(err error) error {
-	if terminalErr := p.terminalError(); terminalErr != nil {
-		return terminalErr
-	}
-	if p.closing.Load() {
-		return newSessionClosedError(nil)
-	}
-	if cause := context.Cause(p.submitCtx); cause != nil {
-		if isSessionClosed(cause) {
-			return newSessionClosedError(nil)
-		}
-		return p.recordTerminalError(cause)
-	}
-	return err
-}
-
-// Flush forces buffered records to be emitted and waits until every record
-// ordered before the barrier is durably acknowledged or one fails. Records
-// ordered after the barrier are excluded, and the Producer remains usable
-// after a successful Flush.
-//
-// Submit and Flush are ordered by the Batcher: a Submit that has completed
-// before Flush begins is covered, while calls made concurrently may land on
-// either side. An empty Flush succeeds without issuing an append. Canceling ctx
-// stops this call's wait, while ordering and draining the barrier continue in
-// the background. If a covered append fails, the error is terminal, closes the
-// Producer, and is returned by subsequent Submit, Flush, and Close calls.
-// Canceling the Producer's parent context does not fail an ordered barrier
-// whose covered records were all durably acknowledged.
-// Unlike [Batcher.Flush], this method waits for durable acknowledgments.
-func (p *Producer) Flush(ctx context.Context) error {
-	return p.op.fail(p.flush(ctx), 0)
-}
-
-func (p *Producer) flush(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// A canceled submit accepts nothing, even when capacity is free (spec T8).
 	if err := ctx.Err(); err != nil {
-		return newAbortedError(err)
+		return nil, newAbortedSubmitError(err)
 	}
-	if err := p.terminalError(); err != nil {
-		return p.waitForTerminalDrain(ctx, err)
-	}
-	if p.closing.Load() {
-		return newSessionClosedError(nil)
-	}
-	if err := p.ctx.Err(); err != nil {
-		terminalErr := p.recordTerminalError(err)
-		return p.waitForTerminalDrain(ctx, terminalErr)
-	}
+	record = cloneAppendRecords([]AppendRecord{record})[0]
 
-	barrier := make(chan error, 1)
-	ordered := make(chan error, 1)
-	go func() {
-		err := p.batcher.flushBarrier(barrier)
-		if err != nil && !isSessionClosed(err) {
-			err = p.recordTerminalError(err)
-		}
-		ordered <- err
-	}()
-
-	select {
-	case err := <-ordered:
-		if err == nil {
-			break
-		}
-		if isSessionClosed(err) {
-			if terminalErr := p.terminalError(); terminalErr != nil {
-				return p.waitForTerminalDrain(ctx, terminalErr)
-			}
-			return err
-		}
-		return p.waitForTerminalDrain(ctx, err)
-	case <-ctx.Done():
-		return newAbortedError(ctx.Err())
-	}
-
-	select {
-	case err := <-barrier:
-		return err
-	case <-ctx.Done():
-		return newAbortedError(ctx.Err())
-	}
-}
-
-func (p *Producer) consumeBatches() {
-	defer close(p.consumerDone)
-
-	for batch := range p.batcher.Batches() {
-		if batch.Input != nil {
-			p.processBatch(batch)
-		}
-		if batch.barrier != nil {
-			p.ackWG.Wait()
-			batch.barrier <- p.appendError()
-		}
-	}
-	p.ackWG.Wait()
-}
-
-// ownedSubmitter is implemented by sessions that can skip the defensive deep
-// clone for inputs the caller exclusively owns.
-type ownedSubmitter interface {
-	submitOwned(input *AppendInput) (*submitFuture, error)
-}
-
-func (p *Producer) processBatch(batch *BatchOutput) {
-	if err := p.terminalError(); err != nil {
-		p.dispatchBatchError(batch.recordMeta, err)
-		return
-	}
-
-	// The batcher deep-cloned every record on Add and this batch is its sole
-	// reference, so the session does not need to clone them again.
-	var (
-		future *submitFuture
-		err    error
-	)
-	if owned, ok := p.session.(ownedSubmitter); ok {
-		future, err = owned.submitOwned(batch.Input)
-	} else {
-		future, err = p.session.submitAsync(batch.Input)
-	}
-	if err != nil {
-		p.resolveSynchronousBatchError(batch.recordMeta, err)
-		return
-	}
-
-	ticket, err := p.waitForBatchSubmission(future)
-	if err != nil {
-		p.resolveSynchronousBatchError(batch.recordMeta, err)
-		return
-	}
-
-	p.ackWG.Add(1)
-	go func() {
-		defer p.ackWG.Done()
-
-		ack, err := p.waitForBatchAck(ticket)
-		if err != nil {
-			p.recordTerminalError(err)
-			p.dispatchBatchError(batch.recordMeta, err)
-			return
-		}
-
-		p.resolveBatchAck(batch.recordMeta, ack)
-	}()
-}
-
-// sessionFailure returns the session's failure carried by a batch's
-// SessionClosedError, so the Producer and Flush fail with the session's
-// failure whichever batch reports first (spec A8). Any other error is
-// returned as is.
-func sessionFailure(err error) error {
-	var closed *SessionClosedError
-	if errors.As(err, &closed) && closed.Failure() != nil {
-		return closed.Failure()
-	}
-	return err
-}
-
-func (p *Producer) waitForBatchSubmission(future *submitFuture) (*Ticket, error) {
-	// Keeps the session's result if it settled the batch, else withdraws it.
-	return future.Wait(p.ctx)
-}
-
-func (p *Producer) waitForBatchAck(ticket *Ticket) (*AppendAck, error) {
-	result := func(outcome *inflightResult, ok bool) (*AppendAck, error) {
-		if !ok || outcome == nil {
-			return nil, makeProtocolError(errors.New("batch submit ticket resolved without a payload"), "ticket")
-		}
-		return outcome.ack, outcome.err
-	}
-
-	// The session settles every batch it accepted, even after a later batch
-	// fails and the Producer cancels itself, so only the caller's context
-	// ends this wait (spec A6d).
-	select {
-	case outcome, ok := <-ticket.ackCh:
-		return result(outcome, ok)
-	case <-p.parentCtx.Done():
-		// Drain a result that was already ready before falling back to the
-		// Producer's sticky terminal cause, matching ordered session shutdown.
+	done := make(chan struct{})
+	p.waitMu.Lock()
+	prev := p.waitTail
+	p.waitTail = done
+	p.waitMu.Unlock()
+	if prev != nil {
 		select {
-		case outcome, ok := <-ticket.ackCh:
-			return result(outcome, ok)
-		default:
-			return nil, p.recordTerminalError(p.parentCtx.Err())
+		case <-prev:
+		case <-ctx.Done():
+			// The next Submit still waits for the ones before this one.
+			go func() { <-prev; close(done) }()
+			return nil, newAbortedSubmitError(ctx.Err())
+		case <-p.stop.Done():
+			go func() { <-prev; close(done) }()
+			return nil, p.closedError()
 		}
 	}
-}
+	defer close(done)
 
-func (p *Producer) resolveBatchAck(meta []recordMeta, ack *AppendAck) {
-	releaseProducerPermits(meta)
-	for _, m := range meta {
-		indexedAck := &IndexedAppendAck{
-			batchAck: ack,
-			index:    uint64(m.index),
+	if err := p.reserve(ctx, size); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// The session may have failed or been aborted while this Submit waited,
+	// before watchSession saw it.
+	if !p.closing && !p.session.IsOpen() {
+		p.endLocked()
+	}
+	if p.closing || p.closed {
+		p.session.capacity.release(size)
+		return nil, p.closedErrorLocked()
+	}
+	if err := p.checkMatchSeqNumLocked(uint64(size)); err != nil {
+		p.session.capacity.release(size)
+		return nil, err
+	}
+	if p.partial != nil && !p.fitsLocked(uint64(size)) {
+		p.sendLocked()
+		// Sending fails once the session has failed or been aborted.
+		if p.closed {
+			p.session.capacity.release(size)
+			return nil, p.closedErrorLocked()
 		}
-		m.resolve(&producerOutcome{indexedAck: indexedAck})
 	}
+	return p.acceptLocked(record, uint64(size)), nil
 }
 
-func (p *Producer) resolveSynchronousBatchError(meta []recordMeta, err error) {
-	// Establish the failure before waiting so cancellation releases any earlier
-	// ticket waits. recordTerminalError preserves a cause already observed by an
-	// earlier batch and fans the chosen cause out to the remaining tickets.
-	terminalErr := p.recordTerminalError(err)
-	p.ackWG.Wait()
-	if isSessionClosed(err) {
-		// The session refused the batch, so its records were not appended
-		// and keep the session's outcome (spec A6a).
-		terminalErr = err
-	}
-	p.dispatchBatchError(meta, terminalErr)
-}
-
-func (p *Producer) dispatchBatchError(meta []recordMeta, err error) {
-	p.errMu.Lock()
-	if p.appendErr == nil {
-		p.appendErr = sessionFailure(err)
-	}
-	p.errMu.Unlock()
-
-	releaseProducerPermits(meta)
-	for _, m := range meta {
-		m.resolve(&producerOutcome{err: err})
-	}
-}
-
-func (p *Producer) appendError() error {
-	p.errMu.RLock()
-	defer p.errMu.RUnlock()
-	return p.appendErr
-}
-
-func (p *Producer) terminalError() error {
-	p.errMu.RLock()
-	defer p.errMu.RUnlock()
-	return p.terminalErr
-}
-
-func (p *Producer) recordTerminalError(err error) error {
+// reserve waits for size bytes of the session's capacity.
+func (p *Producer) reserve(ctx context.Context, size int64) error {
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopWaiting := context.AfterFunc(p.stop, cancel)
+	defer stopWaiting()
+	err := p.session.capacity.reserve(waitCtx, size)
 	if err == nil {
 		return nil
 	}
-	// Canceling the Producer's context aborts it (spec A8c).
-	err = abortedOnCancel(sessionFailure(err))
-
-	p.errMu.Lock()
-	first := p.terminalErr == nil
-	if first {
-		p.terminalErr = err
+	if p.stop.Err() == nil && !isSessionClosed(err) {
+		return err
 	}
-	terminalErr := p.terminalErr
-	p.errMu.Unlock()
-
-	if first {
-		// Closing seals records that were already accepted into the Batcher and
-		// makes later submissions fail. Canceling the producer context also
-		// releases every outstanding ticket wait so they receive this same cause.
-		p.closing.Store(true)
-		p.cancelSubmit(err)
-		p.capacity.Close()
-		p.cancel()
-		// This must be asynchronous because the consumer may need to drain a
-		// bounded batch channel for the batcher close to finish.
-		go func() { _ = p.batcher.close() }()
-	}
-
-	return terminalErr
+	// The Producer is closing, or its session failed or was aborted. Wait
+	// until the Producer has recorded its failure.
+	<-p.stop.Done()
+	return p.closedError()
 }
 
-func (p *Producer) waitForTerminalDrain(ctx context.Context, terminalErr error) error {
-	select {
-	case <-p.consumerDone:
-		return terminalErr
-	case <-ctx.Done():
-		return newAbortedError(ctx.Err())
-	}
+// fitsLocked reports whether a record of size bytes fits in the partial
+// batch. Caller must hold mu.
+func (p *Producer) fitsLocked(size uint64) bool {
+	b := p.partial
+	return b != nil && len(b.records) < p.config.maxBatchRecords && b.bytes+size <= p.config.maxBatchBytes
 }
 
-// Stops the producer, flushes pending batches, and waits for in-flight acks.
-// Close blocks until in-flight work completes or the producer context is
-// canceled. It returns a terminal append error when one closed the Producer.
-// Close does not close the supplied AppendSession.
-func (p *Producer) Close() error {
-	p.closeOnce.Do(func() {
-		p.closing.Store(true)
-		p.cancelSubmit(newSessionClosedError(nil))
-		p.capacity.Close()
-		if err := p.batcher.close(); err != nil {
-			p.recordTerminalError(err)
+// checkMatchSeqNumLocked fails a record that would make its batch end past
+// the largest uint64, accepting nothing (spec A5). Caller must hold mu.
+func (p *Producer) checkMatchSeqNumLocked(size uint64) error {
+	if p.nextMatchSeqNum == nil {
+		return nil
+	}
+	start, count := *p.nextMatchSeqNum, uint64(1)
+	if p.fitsLocked(size) {
+		count += uint64(len(p.partial.records))
+	} else if p.partial != nil {
+		start += uint64(len(p.partial.records))
+	}
+	if count > math.MaxUint64-start {
+		return newValidationError("match_seq_num would exceed the largest uint64")
+	}
+	return nil
+}
+
+// acceptLocked adds the record to the partial batch, which it fits in, and
+// sends the batch once it is complete (spec A5). Caller must hold mu.
+func (p *Producer) acceptLocked(record AppendRecord, size uint64) *RecordTicket {
+	b := p.partial
+	if b == nil {
+		b = &producerBatch{
+			matchSeqNum: cloneUint64Ptr(p.nextMatchSeqNum),
+			prev:        p.last,
+			done:        make(chan struct{}),
 		}
-		<-p.consumerDone
-
-		// Check before calling cancel so a parent-context cancellation remains
-		// distinguishable from this method's normal cleanup cancellation.
-		if err := p.ctx.Err(); err != nil && p.terminalError() == nil {
-			p.recordTerminalError(err)
+		p.partial, p.last = b, b
+		if p.config.linger > 0 {
+			b.timer = time.AfterFunc(p.config.linger, func() {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				if p.partial == b && !p.closed {
+					p.sendLocked()
+				}
+			})
 		}
-		p.cancel()
-		p.closeErr = p.terminalError()
-		close(p.closeDone)
-	})
-	<-p.closeDone
-	return p.op.fail(p.closeErr, 0)
+	}
+	outcome := make(chan *recordOutcome, 1)
+	b.records = append(b.records, record)
+	b.outcomes = append(b.outcomes, outcome)
+	b.bytes += size
+	p.lingeringBytes += size
+	p.unackedRecords++
+	if p.config.linger == 0 || len(b.records) == p.config.maxBatchRecords || p.config.maxBatchBytes-b.bytes < minBatchBytesRemaining {
+		p.sendLocked()
+	}
+	return &RecordTicket{ackCh: outcome, op: p.op}
 }
 
-// Represents a pending single-record submission to a [Producer].
-type RecordSubmitFuture struct {
-	ticketCh <-chan *RecordSubmitTicket
+// sendLocked submits the partial batch to the session (spec A5a). Caller
+// must hold mu.
+func (p *Producer) sendLocked() {
+	b := p.partial
+	if b == nil {
+		return
+	}
+	if b.timer != nil {
+		b.timer.Stop()
+	}
+	input := &AppendInput{
+		Records:      b.records,
+		MatchSeqNum:  b.matchSeqNum,
+		FencingToken: p.config.fencingToken,
+	}
+	entry, err := p.session.enqueueReservedEntry(input, int64(b.bytes))
+	if err != nil {
+		// The session failed or was aborted. The batch still waits in the
+		// Producer, so it fails as lingering records do.
+		p.endLocked()
+		return
+	}
+	p.partial = nil
+	p.lingeringBytes -= b.bytes
+	if p.nextMatchSeqNum != nil {
+		*p.nextMatchSeqNum += uint64(len(b.records))
+	}
+	go p.settleSent(b, entry)
 }
 
-// Blocks until the record is accepted and returns a [RecordSubmitTicket].
-func (f *RecordSubmitFuture) Wait(ctx context.Context) (*RecordSubmitTicket, error) {
+// settleSent waits for a sent batch's outcome and settles its records.
+func (p *Producer) settleSent(b *producerBatch, entry *inflightEntry) {
+	<-entry.settled
+	b.waitForPrev()
+	result := entry.result
+	p.mu.Lock()
+	if result.err != nil {
+		p.endLocked()
+	} else {
+		n := uint64(len(b.records))
+		p.ackedRecords += n
+		if !p.closed {
+			p.unackedRecords -= n
+		}
+	}
+	p.mu.Unlock()
+	b.settle(result.ack, result.err)
+}
+
+// watchSession closes the Producer as soon as its session closes, so a
+// failure or abort reaches the Producer at once (spec A8b, A8c).
+func (p *Producer) watchSession() {
+	<-p.session.closeDone
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.endLocked()
+}
+
+// endLocked closes the Producer once its session has closed, failed, or been
+// aborted. Records in the partial batch fail with SessionClosedError (spec
+// A6a, A8b). Caller must hold mu.
+func (p *Producer) endLocked() {
+	if p.closed {
+		return
+	}
+	p.closed = true
+	failure := p.session.failureSoFar()
+	if failure == nil && p.partial != nil && p.session.parentCtx.Err() != nil {
+		// The session had nothing pending when aborted, but records were
+		// waiting in the partial batch (spec A8).
+		failure = p.op.fail(newAbortedError(abortCause(p.session.parentCtx)), 0)
+	}
+	p.failure = failure
+	// Zero the unacked counts before any record settles (spec A9).
+	p.unackedRecords, p.lingeringBytes = 0, 0
+	if b := p.partial; b != nil {
+		p.partial = nil
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+		err := p.closedErrorLocked()
+		go func() {
+			b.waitForPrev()
+			b.settle(nil, err)
+		}()
+	}
+	p.cancelStop()
+}
+
+// waitForPrev waits until the batch before b has settled its records.
+func (b *producerBatch) waitForPrev() {
+	if b.prev != nil {
+		<-b.prev.done
+		// Drop the reference so settled batches can be collected.
+		b.prev = nil
+	}
+}
+
+// settle gives each record in the batch its outcome: its own RecordAck, or
+// the batch's error (spec A6).
+func (b *producerBatch) settle(ack *AppendAck, err error) {
+	for i, outcome := range b.outcomes {
+		if err != nil {
+			outcome <- &recordOutcome{err: err}
+		} else {
+			outcome <- &recordOutcome{ack: &RecordAck{SeqNum: ack.Start.SeqNum + uint64(i), Batch: *ack}}
+		}
+		close(outcome)
+	}
+	b.err = err
+	close(b.done)
+}
+
+// Flush sends the partial batch, if any, and waits until every record
+// accepted before the call is acknowledged. It returns nil once they all
+// are, even if the Producer has since closed or failed. If any of them
+// fails, Flush returns the Producer's failure. Canceling ctx ends only the
+// wait and returns an [AbortedError].
+func (p *Producer) Flush(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// An accepted record's ticket is ready at once; return it even if ctx
-	// is already done.
-	select {
-	case ticket := <-f.ticketCh:
-		return ticket, nil
-	default:
+	p.mu.Lock()
+	if !p.closed {
+		p.sendLocked()
 	}
+	last := p.last
+	p.mu.Unlock()
+	if last == nil {
+		return nil
+	}
+	// Records settle in order, so once the last batch has settled, every
+	// batch before it has too.
 	select {
-	case ticket := <-f.ticketCh:
-		return ticket, nil
+	case <-last.done:
 	case <-ctx.Done():
-		return nil, newAbortedError(ctx.Err())
+		return p.op.fail(newAbortedError(ctx.Err()), 0)
 	}
+	if last.err == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.failure != nil {
+		return p.failure
+	}
+	return last.err
 }
 
-// Returned after a record is accepted by the [Producer].
-// Use [RecordSubmitTicket.Ack] to wait for the record to become durable.
-type RecordSubmitTicket struct {
-	ackCh   <-chan *producerOutcome
-	outcome ticketOutcome[producerOutcome]
+// Close sends the partial batch, if any, waits until every accepted record
+// has an outcome, and closes the Producer and its session. It returns the
+// Producer's failure, if any. Submit fails once Close is called. Every call
+// returns the same result.
+func (p *Producer) Close() error {
+	p.closeOnce.Do(func() {
+		p.mu.Lock()
+		p.closing = true
+		if !p.closed {
+			p.sendLocked()
+		}
+		last := p.last
+		p.mu.Unlock()
+		p.cancelStop()
+
+		_ = p.session.Close()
+		if last != nil {
+			<-last.done
+		}
+
+		p.mu.Lock()
+		p.endLocked()
+		p.closeErr = p.failure
+		p.mu.Unlock()
+	})
+	return p.closeErr
+}
+
+func (p *Producer) closedError() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closedErrorLocked()
+}
+
+// closedErrorLocked reports a call the Producer won't handle, with its
+// failure so far (spec E6). Caller must hold mu.
+func (p *Producer) closedErrorLocked() error {
+	return p.op.fail(newSessionClosedError(p.failure), 0)
+}
+
+// IsOpen reports whether the Producer accepts new records: true until Close
+// is called or the Producer fails or is aborted.
+func (p *Producer) IsOpen() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.closing && !p.closed
+}
+
+// UnackedBytes returns the metered bytes of accepted records that await an
+// outcome, including records in the partial batch. They count against
+// MaxUnackedBytes. It is 0 once the Producer closes.
+func (p *Producer) UnackedBytes() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return 0
+	}
+	return p.lingeringBytes + p.session.UnackedBytes()
+}
+
+// UnackedRecords returns the number of accepted records that await an
+// outcome. It is 0 once the Producer closes.
+func (p *Producer) UnackedRecords() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.unackedRecords
+}
+
+// AckedRecords returns the number of records acknowledged so far.
+func (p *Producer) AckedRecords() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ackedRecords
+}
+
+// LastAck returns the most recent batch ack, or nil before the first one.
+func (p *Producer) LastAck() *AppendAck {
+	return p.session.LastAck()
+}
+
+// RecordTicket is an accepted record's handle. Its Ack method waits for the
+// record's outcome.
+type RecordTicket struct {
+	ackCh   <-chan *recordOutcome
+	outcome ticketOutcome[recordOutcome]
 	op      opScope
 }
 
-// Blocks until the record is durable and returns the [IndexedAppendAck].
-// Every call returns the same outcome.
-func (t *RecordSubmitTicket) Ack(ctx context.Context) (*IndexedAppendAck, error) {
+// Ack waits until the record is durable and returns its [RecordAck], or the
+// error that ended its batch. Every call returns the same outcome. Canceling
+// ctx stops only this wait.
+func (t *RecordTicket) Ack(ctx context.Context) (*RecordAck, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -578,31 +562,20 @@ func (t *RecordSubmitTicket) Ack(ctx context.Context) (*IndexedAppendAck, error)
 		return nil, t.op.fail(err, 0)
 	}
 	if outcome == nil {
-		return nil, makeProtocolError(errors.New("record submit ticket resolved without a payload"), "ticket")
+		return nil, makeProtocolError(errors.New("record ticket resolved without a payload"), "ticket")
 	}
-	if outcome.err != nil {
-		return nil, t.op.fail(outcome.err, 0)
-	}
-	return outcome.indexedAck, nil
+	return outcome.ack, outcome.err
 }
 
-// Represents the acknowledgment for a single record within a batch.
-type IndexedAppendAck struct {
-	batchAck *AppendAck
-	index    uint64
+// RecordAck acknowledges one appended record.
+type RecordAck struct {
+	// SeqNum is the record's sequence number.
+	SeqNum uint64
+	// Batch is the ack for the batch the record was appended in.
+	Batch AppendAck
 }
 
-// Returns the underlying batch [AppendAck].
-func (a *IndexedAppendAck) BatchAppendAck() *AppendAck {
-	return a.batchAck
-}
-
-// Returns the sequence number assigned to this specific record.
-func (a *IndexedAppendAck) SeqNum() uint64 {
-	return a.batchAck.Start.SeqNum + a.index
-}
-
-type producerOutcome struct {
-	indexedAck *IndexedAppendAck
-	err        error
+type recordOutcome struct {
+	ack *RecordAck
+	err error
 }
