@@ -548,3 +548,33 @@ func TestProducerFailsWithSessionFailure(t *testing.T) {
 		cancel()
 	}
 }
+
+// A batch submitted after the owned session failed was not appended, so its
+// records fail with SessionClosedError, and the Producer with the session's
+// failure.
+//
+// spec: r1 A6a, A8b
+func TestProducerBatchRefusedByFailedSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	session, _ := newRequestPerAttemptSession(t, ctx)
+	session.failAllInflight(makeConnectionLostError(nil, "test"))
+	producer := NewProducer(ctx, NewBatcher(ctx, &BatchingOptions{MaxRecords: 1}), session)
+
+	future, err := producer.Submit(AppendRecord{Body: []byte("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := future.Wait(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ticket.Ack(ctx)
+	if !errors.As(err, new(*SessionClosedError)) || !hasNoSideEffects(err) {
+		t.Fatalf("expected a definite SessionClosedError, got %T %v", err, err)
+	}
+	err = producer.Close()
+	if !errors.As(err, new(*ConnectionLostError)) || errors.As(err, new(*SessionClosedError)) {
+		t.Fatalf("expected the session's failure, got %T %v", err, err)
+	}
+}

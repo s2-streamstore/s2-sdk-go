@@ -434,6 +434,11 @@ func (p *Producer) resolveSynchronousBatchError(meta []recordMeta, err error) {
 	// earlier batch and fans the chosen cause out to the remaining tickets.
 	terminalErr := p.recordTerminalError(err)
 	p.ackWG.Wait()
+	if isSessionClosed(err) {
+		// The session refused the batch, so its records were not appended
+		// and keep the session's outcome (spec A6a).
+		terminalErr = err
+	}
 	p.dispatchBatchError(meta, terminalErr)
 }
 
