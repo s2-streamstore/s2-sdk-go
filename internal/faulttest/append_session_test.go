@@ -88,14 +88,20 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 				if tail.Tail.SeqNum != uint64(len(bodies)) {
 					t.Fatalf("tail = %d, want %d (lost or duplicate records)", tail.Tail.SeqNum, len(bodies))
 				}
-				batch, err := stream.Read(ctx, &s2.ReadOptions{SeqNum: s2.Uint64(0), Count: s2.Uint64(uint64(len(bodies)))})
-				if err != nil {
-					t.Fatal(err)
+				// A unary read returns at most 1 MiB, so read until every
+				// record is back.
+				var records []s2.SequencedRecord
+				for len(records) < len(bodies) {
+					batch, err := stream.Read(ctx, &s2.ReadOptions{SeqNum: s2.Uint64(uint64(len(records))), Count: s2.Uint64(uint64(len(bodies) - len(records)))})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(batch.Records) == 0 {
+						t.Fatalf("read stopped after %d records, want %d", len(records), len(bodies))
+					}
+					records = append(records, batch.Records...)
 				}
-				if len(batch.Records) != len(bodies) {
-					t.Fatalf("read %d records, want %d", len(batch.Records), len(bodies))
-				}
-				for i, record := range batch.Records {
+				for i, record := range records {
 					if record.SeqNum != uint64(i) || !bytes.Equal(record.Body, bodies[i]) || len(record.Headers) != 1 || string(record.Headers[0].Value) != "lifecycle" {
 						t.Fatalf("record %d did not round-trip: %+v", i, record)
 					}
