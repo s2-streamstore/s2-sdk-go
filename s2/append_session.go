@@ -20,9 +20,11 @@ type AppendSession struct {
 	options      *AppendSessionOptions
 
 	inflightQueue []*inflightEntry
-	inflightMu    sync.RWMutex
-	sessionRefs   map[*transportAppendSession]int
-	capacity      *capacityTracker
+	// lastEntry is the most recently accepted batch, which Flush waits on.
+	lastEntry   *inflightEntry
+	inflightMu  sync.RWMutex
+	sessionRefs map[*transportAppendSession]int
+	capacity    *capacityTracker
 
 	currentSession *transportAppendSession
 	sessionMu      sync.RWMutex
@@ -235,6 +237,40 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *subm
 	return future
 }
 
+// Flush waits until every batch accepted before the call is acknowledged
+// (spec A7). If one of them fails, Flush returns the session's failure. It
+// still succeeds after the session closes or fails, as long as those batches
+// were acknowledged. Canceling ctx stops only this wait and returns an
+// [AbortedError].
+func (r *AppendSession) Flush(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	r.inflightMu.RLock()
+	last := r.lastEntry
+	r.inflightMu.RUnlock()
+	if last == nil {
+		return nil
+	}
+	// Acks arrive in order, so once the last accepted batch is acknowledged,
+	// every batch before it is too.
+	select {
+	case <-last.settled:
+	case <-ctx.Done():
+		return r.op.fail(newAbortedError(ctx.Err()), 0)
+	}
+	if last.result.err == nil {
+		return nil
+	}
+	r.closedMu.RLock()
+	failure := r.failure
+	r.closedMu.RUnlock()
+	if failure != nil {
+		return failure
+	}
+	return last.result.err
+}
+
 // Closes the session after all inflight batches have an outcome, and returns
 // the session's failure, if any. New submissions after Close is called will be
 // rejected. Every call returns the same result.
@@ -259,11 +295,7 @@ func (r *AppendSession) Close() error {
 		r.clearUnacked()
 		for _, entry := range r.inflightQueue {
 			if atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
-				select {
-				case entry.resultCh <- &inflightResult{err: newSessionClosedError(nil)}:
-					close(entry.resultCh)
-				default:
-				}
+				entry.settle(&inflightResult{err: newSessionClosedError(nil)})
 			}
 			r.capacity.release(entry.meteredBytes)
 		}
@@ -349,6 +381,7 @@ func (r *AppendSession) enqueueReservedEntry(input *AppendInput, size int64) (*i
 		meteredBytes:   size,
 		requestTimeout: r.streamClient.basinClient.requestTimeout,
 		resultCh:       make(chan *inflightResult, 1),
+		settled:        make(chan struct{}),
 	}
 
 	r.inflightMu.Lock()
@@ -357,6 +390,7 @@ func (r *AppendSession) enqueueReservedEntry(input *AppendInput, size int64) (*i
 		return nil, r.sessionClosedError()
 	}
 	r.inflightQueue = append(r.inflightQueue, entry)
+	r.lastEntry = entry
 	r.stateMu.Lock()
 	r.unackedBytes += uint64(size)
 	r.unackedBatches++
@@ -864,11 +898,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 
 	r.capacity.release(entry.meteredBytes)
 
-	select {
-	case entry.resultCh <- &inflightResult{ack: ack}:
-		close(entry.resultCh)
-	default:
-	}
+	entry.settle(&inflightResult{ack: ack})
 
 	r.closeStaleSessions(sessionsToClose)
 	r.wakeupPump()
@@ -1010,9 +1040,9 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 
 	var classified S2Error
 	isClassified := errors.As(err, &classified)
-	if (!isClassified || classified.IsRetryable()) && r.endedIdle(failedSession) {
+	if !endsIdleAttemptWithError(err) && r.endedIdle(failedSession) {
 		// Nothing sent on this request is unacked, so nothing failed; queued
-		// batches go out on a new request.
+		// batches go out on a new request (spec T9).
 		logDebug(r.streamClient.logger, "append session idle request ended",
 			"stream", string(r.streamClient.name),
 			"error", err)
@@ -1142,9 +1172,11 @@ func (r *AppendSession) failAllInflight(err error) {
 }
 
 func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSession {
-	// Nothing awaiting an outcome means nothing was lost, so the close is clean.
+	// With nothing pending, an abort or an error after Close was called
+	// closes the session cleanly. Any other error is the session's failure,
+	// even with nothing pending (spec A8).
 	var failure error
-	if len(r.inflightQueue) > 0 {
+	if len(r.inflightQueue) > 0 || (!r.closing.Load() && !isAbortedOrSessionClosed(err)) {
 		failure = err
 	}
 	type settle struct {
@@ -1188,11 +1220,7 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	r.clearUnacked()
 
 	for _, s := range settles {
-		select {
-		case s.entry.resultCh <- &inflightResult{err: s.result}:
-			close(s.entry.resultCh)
-		default:
-		}
+		s.entry.settle(&inflightResult{err: s.result})
 	}
 	for _, entry := range r.inflightQueue {
 		r.capacity.release(entry.meteredBytes)
@@ -1337,6 +1365,10 @@ type inflightEntry struct {
 	attemptStart   time.Time
 	requestTimeout time.Duration
 	resultCh       chan *inflightResult
+	// settled is closed once result is set, so Flush can wait on the batch
+	// without taking the result from its ticket.
+	settled        chan struct{}
+	result         *inflightResult
 	completed      int32
 	sentOnSessions []*transportAppendSession // tracks sessions this entry was sent on
 	// priorUncertainty is set once an attempt carrying this entry failed in a
@@ -1344,9 +1376,27 @@ type inflightEntry struct {
 	priorUncertainty bool
 }
 
+// settle gives the batch its result. Callers settle each batch once.
+func (e *inflightEntry) settle(result *inflightResult) {
+	e.result = result
+	close(e.settled)
+	e.resultCh <- result
+	close(e.resultCh)
+}
+
 type inflightResult struct {
 	ack *AppendAck
 	err error
+}
+
+// endsIdleAttemptWithError reports whether err fails the session even when the
+// attempt has nothing in flight: a protocol violation or a timeout (spec T9).
+func endsIdleAttemptWithError(err error) bool {
+	return errors.As(err, new(*ProtocolError)) || errors.As(err, new(*TimeoutError))
+}
+
+func isAbortedOrSessionClosed(err error) bool {
+	return errors.As(err, new(*AbortedError)) || errors.As(err, new(*SessionClosedError))
 }
 
 func isNoSideEffectsError(err error) bool {

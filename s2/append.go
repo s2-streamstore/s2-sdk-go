@@ -111,6 +111,9 @@ type transportAppendSession struct {
 	// settled requests was either marked uncertain or not appended.
 	settled       atomic.Bool
 	poisonCapture *poisonCapture
+	// cancelRequest resets the request, so ending the attempt frees its
+	// stream even before the response starts (spec T10).
+	cancelRequest context.CancelFunc
 	// halfClosed defers closing the request to the in-progress write, if
 	// any, so a frame is never cut short.
 	halfClosed bool
@@ -185,8 +188,11 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 		return err
 	}
 
+	reqCtx, cancelRequest := context.WithCancel(ctx)
+	req = req.WithContext(reqCtx)
 	p.mu.Lock()
 	p.requestWriter = pipeWriter
+	p.cancelRequest = cancelRequest
 	p.mu.Unlock()
 
 	go p.connectAndRead(req, pipeWriter)
@@ -196,6 +202,11 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 
 func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *io.PipeWriter) {
 	resp, err := p.streamClient.getHTTPClient().Do(req)
+	if err != nil && p.isClosed() {
+		// The attempt ended and canceled the request.
+		pipeWriter.CloseWithError(errAppendRequestClosed)
+		return
+	}
 	if err != nil {
 		err = transportError(err, "append session")
 		pipeWriter.CloseWithError(err)
@@ -213,6 +224,14 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 		}
 		pipeWriter.CloseWithError(apiErr)
 		p.reportError(apiErr)
+		return
+	}
+	// Any other 2xx isn't an s2s session (spec T9).
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		err := makeProtocolError(fmt.Errorf("expected status 200, got %d", resp.StatusCode), "append session")
+		pipeWriter.CloseWithError(err)
+		p.reportError(err)
 		return
 	}
 
@@ -398,7 +417,12 @@ func (p *transportAppendSession) Close() error {
 		p.requestWriter = nil
 		conn := p.conn
 		p.conn = nil
+		cancelRequest := p.cancelRequest
 		p.mu.Unlock()
+
+		if cancelRequest != nil {
+			cancelRequest()
+		}
 
 		if requestWriter != nil {
 			requestWriter.Close()

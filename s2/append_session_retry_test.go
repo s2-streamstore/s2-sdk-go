@@ -851,6 +851,7 @@ func TestAppendSession_HandleSessionErrorIsIdempotentAcrossConcurrentCalls(t *te
 		input:         &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}},
 		expectedCount: 1,
 		resultCh:      make(chan *inflightResult, 1),
+		settled:       make(chan struct{}),
 	})
 	session.inflightMu.Unlock()
 
@@ -949,6 +950,7 @@ func TestAppendSession_WriteUnblockedByTerminalErrorUsesServerError(t *testing.T
 		expectedCount: 1,
 		meteredBytes:  1,
 		resultCh:      make(chan *inflightResult, 1),
+		settled:       make(chan struct{}),
 	}
 	session.inflightQueue = []*inflightEntry{entry}
 

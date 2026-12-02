@@ -218,9 +218,7 @@ func (s *sessionTarget) submit(ctx context.Context, input *AppendInput) (func(co
 	}, nil
 }
 
-func (s *sessionTarget) flush(context.Context) error {
-	return errors.New("AppendSession has no Flush (A7)")
-}
+func (s *sessionTarget) flush(ctx context.Context) error { return s.session.Flush(ctx) }
 
 func (s *sessionTarget) close() error { return s.session.Close() }
 
