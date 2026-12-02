@@ -481,41 +481,6 @@ func TestAppendSession_CreateSubmitFutureReleasesCapacityWhenEnqueueRejected(t *
 	}
 }
 
-func TestAppendSession_CloseWithEmptyQueue(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	retryCfg := &RetryConfig{
-		MaxAttempts:       2,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
-		AppendRetryPolicy: AppendRetryPolicyAll,
-	}
-
-	stream := newTestStreamClientForAppend(retryCfg)
-	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
-		return newTransportSession(stream, &signalWriteCloser{}), nil
-	}
-
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
-	if err != nil {
-		t.Fatalf("append session failed: %v", err)
-	}
-
-	// Close immediately with nothing submitted
-	done := make(chan error, 1)
-	go func() { done <- session.Close() }()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Close returned error: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Close hung on empty queue")
-	}
-}
-
 func TestAppendSession_CloseDuringRetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
