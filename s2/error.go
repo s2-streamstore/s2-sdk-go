@@ -624,6 +624,8 @@ type ConnectionLostError struct {
 	Message string
 	cause   error
 	call    errorContext
+	// unsent is set when the append session had no batch in flight.
+	unsent bool
 }
 
 func (e *ConnectionLostError) Error() string {
@@ -640,10 +642,11 @@ func (e *ConnectionLostError) IsRetryable() bool {
 	return true
 }
 
-// HasNoSideEffects is false unless the call was read-only: the server may
-// have processed the request.
+// HasNoSideEffects is false unless the call was read-only, or an append
+// session had no batch in flight: otherwise the server may have processed
+// the request.
 func (e *ConnectionLostError) HasNoSideEffects() bool {
-	return e.call.op.readOnly || false
+	return e.call.op.readOnly || e.unsent
 }
 
 // makeConnectionLostError reports a request, connection, or response that

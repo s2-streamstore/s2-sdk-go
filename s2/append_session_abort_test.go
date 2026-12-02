@@ -120,6 +120,7 @@ func TestAppendSession_TLSErrorAfterWriteMarksUncertainty(t *testing.T) {
 	}
 }
 
+// spec: r1 T9, E3
 func TestAppendSession_WriteToEndedRequestFailsWithConnectionLost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

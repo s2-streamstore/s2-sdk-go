@@ -1037,6 +1037,12 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	if errors.Is(err, errAppendRequestClosed) {
 		err = makeConnectionLostError(nil, "append session: request ended")
 	}
+	// A lost connection with no batch in flight is definite (spec E3).
+	if lost, ok := err.(*ConnectionLostError); ok && !r.hasUnackedOnSession(failedSession) {
+		unsent := *lost
+		unsent.unsent = true
+		err = &unsent
+	}
 
 	var classified S2Error
 	isClassified := errors.As(err, &classified)
@@ -1179,29 +1185,46 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	if len(r.inflightQueue) > 0 || (!r.closing.Load() && !isAbortedOrSessionClosed(err)) {
 		failure = err
 	}
+	// Each pending batch gets the first matching outcome (spec A6a):
+	//   - may have been appended: err, wrapped in IndefiniteAppendError if
+	//     err is definite
+	//   - the oldest pending batch, when err is definite: err
+	//   - any other batch: SessionClosedError
+	// A batch may have been appended if an earlier attempt that sent it may
+	// have taken effect, or if this attempt sent it and err is indefinite.
+	// The request this attempt used is still unsettled.
+	definite := isNoSideEffectsError(err)
 	type settle struct {
-		entry  *inflightEntry
-		result error
+		entry               *inflightEntry
+		mayHaveBeenAppended bool
 	}
 	settles := make([]settle, 0, len(r.inflightQueue))
 	for _, entry := range r.inflightQueue {
 		if !atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
 			continue
 		}
-		result := withPriorUncertainty(err, entry.priorUncertainty)
-		var aborted *AbortedError
-		if errors.As(err, &aborted) && !entry.sentOnUnsettledLocked() && !entry.priorUncertainty {
-			// A batch sent on no request the abort ended, and not possibly
-			// appended earlier, was not appended: the abort only closed the
-			// session on it (spec A6a, A8c).
-			result = newSessionClosedError(err)
+		mayHaveBeenAppended := entry.priorUncertainty || (!definite && entry.sentOnUnsettledLocked())
+		settles = append(settles, settle{
+			entry:               entry,
+			mayHaveBeenAppended: mayHaveBeenAppended,
+		})
+		if mayHaveBeenAppended {
+			// Spec A8: wrapped if any batch may have been appended.
+			failure = r.op.fail(withPriorUncertainty(err, true), attemptsOf(err))
 		}
-		result = r.op.fail(result, attemptsOf(err))
-		// Spec A9: wrapped if any batch's outcome was wrapped.
-		if _, ok := result.(*IndefiniteAppendError); ok {
-			failure = result
+	}
+	results := make([]error, len(settles))
+	for i, s := range settles {
+		var result error
+		switch {
+		case s.mayHaveBeenAppended:
+			result = withPriorUncertainty(err, true)
+		case i == 0 && definite:
+			result = err
+		default:
+			result = newSessionClosedError(failure)
 		}
-		settles = append(settles, settle{entry, result})
+		results[i] = r.op.fail(result, attemptsOf(err))
 	}
 
 	// Record the failure before the session reports closing, so a racing
@@ -1219,8 +1242,8 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	r.closing.Store(true)
 	r.clearUnacked()
 
-	for _, s := range settles {
-		s.entry.settle(&inflightResult{err: s.result})
+	for i, s := range settles {
+		s.entry.settle(&inflightResult{err: results[i]})
 	}
 	for _, entry := range r.inflightQueue {
 		r.capacity.release(entry.meteredBytes)
