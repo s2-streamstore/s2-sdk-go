@@ -124,6 +124,35 @@ if session.IsCaughtUp() {
 
 If a stop condition such as `Count` ends the session first, the loop ends with no error and `IsCaughtUp()` is false.
 
+### Append sessions
+
+- `Submit` takes a context and returns the ticket directly: `Submit(ctx, input) (*Ticket, error)`. It waits for capacity and accepts the batch before it returns. `SubmitFuture` is gone, and `BatchSubmitTicket` is now `Ticket`.
+- Canceling `ctx` while `Submit` waits accepts nothing and returns `*AbortedError`. If the session is closing or closed, `Submit` fails with `*SessionClosedError`.
+- `AppendSessionOptions.MaxInflightBytes` is now `MaxUnackedBytes`. `MaxInflightBatches` is removed; capacity is limited by bytes only.
+- `LastAckedPosition()` is now `LastAck()`. New accessors report the session's state: `IsOpen()`, `UnackedBytes()`, `UnackedBatches()`, and `AckedBatches()`.
+
+#### Before
+```go
+future, err := session.Submit(input)
+if err != nil {
+    return err
+}
+ticket, err := future.Wait(ctx)
+if err != nil {
+    return err
+}
+ack, err := ticket.Ack(ctx)
+```
+
+#### After
+```go
+ticket, err := session.Submit(ctx, input)
+if err != nil {
+    return err
+}
+ack, err := ticket.Ack(ctx)
+```
+
 ## Client Initialization
 
 ### Before
