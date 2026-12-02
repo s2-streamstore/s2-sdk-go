@@ -271,27 +271,56 @@ func isExpectedFrameReadError(err error) bool {
 	return false
 }
 
-func convertPbAppendAck(pbAck *pb.AppendAck) *AppendAck {
-	ack := &AppendAck{}
-	if pbAck.Start != nil {
-		ack.Start = StreamPosition{
-			SeqNum:    pbAck.Start.SeqNum,
-			Timestamp: pbAck.Start.Timestamp,
-		}
+// decodeAppendAck converts an ack, failing with a ProtocolError if any of
+// its positions is missing (spec A1).
+func decodeAppendAck(pbAck *pb.AppendAck, context string) (*AppendAck, error) {
+	switch {
+	case pbAck.Start == nil:
+		return nil, makeProtocolError(errors.New("ack has no start"), context)
+	case pbAck.End == nil:
+		return nil, makeProtocolError(errors.New("ack has no end"), context)
+	case pbAck.Tail == nil:
+		return nil, makeProtocolError(errors.New("ack has no tail"), context)
 	}
-	if pbAck.End != nil {
-		ack.End = StreamPosition{
-			SeqNum:    pbAck.End.SeqNum,
-			Timestamp: pbAck.End.Timestamp,
-		}
+	return &AppendAck{
+		Start: StreamPosition{SeqNum: pbAck.Start.SeqNum, Timestamp: pbAck.Start.Timestamp},
+		End:   StreamPosition{SeqNum: pbAck.End.SeqNum, Timestamp: pbAck.End.Timestamp},
+		Tail:  StreamPosition{SeqNum: pbAck.Tail.SeqNum, Timestamp: pbAck.Tail.Timestamp},
+	}, nil
+}
+
+// checkAppendAck checks an ack against the batch it settles (spec A1): the ack
+// covers exactly count records, starts at matchSeqNum when set, has ordered
+// timestamps, and has a tail at or after its end. On a session, prev is the
+// previous ack, and the ack must not go back from it.
+func checkAppendAck(ack *AppendAck, count int, matchSeqNum *uint64, prev *AppendAck) error {
+	start, end, tail := ack.Start, ack.End, ack.Tail
+	switch {
+	case end.SeqNum < start.SeqNum || end.SeqNum-start.SeqNum != uint64(count):
+		return fmt.Errorf("ack covers seq_nums from %d up to %d, but the batch has %d record(s)", start.SeqNum, end.SeqNum, count)
+	case matchSeqNum != nil && start.SeqNum != *matchSeqNum:
+		return fmt.Errorf("ack starts at seq_num %d, not the batch's match_seq_num %d", start.SeqNum, *matchSeqNum)
+	case end.Timestamp < start.Timestamp:
+		return fmt.Errorf("ack end timestamp %d is before its start timestamp %d", end.Timestamp, start.Timestamp)
+	case count == 1 && end.Timestamp != start.Timestamp:
+		return fmt.Errorf("ack for one record has start timestamp %d and end timestamp %d", start.Timestamp, end.Timestamp)
+	case tail.SeqNum < end.SeqNum || tail.Timestamp < end.Timestamp:
+		return fmt.Errorf("ack tail (%d, %d) is before its end (%d, %d)", tail.SeqNum, tail.Timestamp, end.SeqNum, end.Timestamp)
+	case tail.SeqNum == end.SeqNum && tail.Timestamp != end.Timestamp:
+		return fmt.Errorf("ack tail timestamp %d differs from end timestamp %d at the same seq_num", tail.Timestamp, end.Timestamp)
 	}
-	if pbAck.Tail != nil {
-		ack.Tail = StreamPosition{
-			SeqNum:    pbAck.Tail.SeqNum,
-			Timestamp: pbAck.Tail.Timestamp,
-		}
+	if prev == nil {
+		return nil
 	}
-	return ack
+	switch {
+	case start.SeqNum < prev.End.SeqNum || start.Timestamp < prev.End.Timestamp:
+		return fmt.Errorf("ack start (%d, %d) is before the previous ack's end (%d, %d)",
+			start.SeqNum, start.Timestamp, prev.End.SeqNum, prev.End.Timestamp)
+	case tail.SeqNum < prev.Tail.SeqNum || tail.Timestamp < prev.Tail.Timestamp:
+		return fmt.Errorf("ack tail (%d, %d) is before the previous ack's tail (%d, %d)",
+			tail.SeqNum, tail.Timestamp, prev.Tail.SeqNum, prev.Tail.Timestamp)
+	}
+	return nil
 }
 
 const (

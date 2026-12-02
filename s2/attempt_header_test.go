@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,9 @@ import (
 func TestAttemptHeaderCountsRetriesInBudget(t *testing.T) {
 	retryCfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
 	respond := func(req *http.Request, status int, body []byte) *http.Response {
+		if status == http.StatusOK && body == nil && strings.HasSuffix(req.URL.Path, "/records") {
+			body = oneRecordAckBody(t)
+		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header), Request: req}
 	}
 

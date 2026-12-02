@@ -809,40 +809,12 @@ func (r *AppendSession) validateAckLocked(entry *inflightEntry, ack *AppendAck) 
 		return makeProtocolError(errors.New("append ack invariant violated: received nil ack"), appendSessionAckContext)
 	}
 
-	start := ack.Start.SeqNum
-	end := ack.End.SeqNum
-
-	if end < start {
-		return makeProtocolError(
-			fmt.Errorf("append ack invariant violated: end seq %d is less than start seq %d", end, start),
-			appendSessionAckContext,
-		)
-	}
-
-	ackCount := end - start
-	if ackCount != uint64(entry.expectedCount) {
-		return makeProtocolError(
-			fmt.Errorf("append ack invariant violated: expected %d records, got %d (start=%d, end=%d)",
-				entry.expectedCount, ackCount, start, end),
-			appendSessionAckContext,
-		)
-	}
-
 	r.stateMu.RLock()
 	last := r.lastAckedPosition
 	r.stateMu.RUnlock()
-
-	if last != nil {
-		prevEnd := last.End.SeqNum
-		if start < prevEnd {
-			return makeProtocolError(
-				fmt.Errorf("append ack invariant violated: start seq %d is less than previous end %d",
-					start, prevEnd),
-				appendSessionAckContext,
-			)
-		}
+	if err := checkAppendAck(ack, entry.expectedCount, entry.input.MatchSeqNum, last); err != nil {
+		return makeProtocolError(err, appendSessionAckContext)
 	}
-
 	return nil
 }
 
