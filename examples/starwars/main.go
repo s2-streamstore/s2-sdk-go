@@ -42,17 +42,13 @@ func run(ctx context.Context, basinName, streamName string) error {
 	}
 	defer readSession.Close()
 
-	appendSession, err := stream.AppendSession(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("append session: %w", err)
-	}
-	defer appendSession.Close()
-
-	batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{
-		Linger:     5 * time.Millisecond,
-		MaxRecords: 100,
+	producer, err := stream.Producer(ctx, &s2.ProducerOptions{
+		Linger:          s2.Ptr(5 * time.Millisecond),
+		MaxBatchRecords: 100,
 	})
-	producer := s2.NewProducer(ctx, batcher, appendSession)
+	if err != nil {
+		return fmt.Errorf("producer: %w", err)
+	}
 	defer producer.Close()
 
 	go func() {
@@ -81,7 +77,7 @@ func appendFrames(ctx context.Context, producer *s2.Producer) error {
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
-			producer.Submit(s2.AppendRecord{Body: chunk})
+			producer.Submit(ctx, s2.AppendRecord{Body: chunk})
 		}
 		if err != nil {
 			if err == io.EOF {

@@ -153,6 +153,55 @@ if err != nil {
 ack, err := ticket.Ack(ctx)
 ```
 
+### Producer
+
+- `stream.Producer(ctx, opts)` opens a Producer and the append session it owns. It replaces `NewProducer(ctx, batcher, session)`. `ProducerOptions` holds the batching options, `MaxUnackedBytes`, `RetryConfig`, and `StreamConfig`, and invalid options fail with `*ValidationError`. `MaxUnackedBytes` must be at least twice `MaxBatchBytes`.
+- Batching options are renamed from `BatchingOptions`: `MaxRecords` is now `MaxBatchRecords`, `MaxMeteredBytes` is now `MaxBatchBytes`, and `Linger` is a `*time.Duration`, so that `Ptr(0)` turns linger off. `ChannelBuffer` is gone.
+- `Close` closes the session too. Canceling `ctx` aborts both.
+- `Submit` takes a context and returns the ticket directly: `Submit(ctx, record) (*RecordTicket, error)`. `RecordSubmitFuture` is gone, and `RecordSubmitTicket` is now `RecordTicket`.
+- `IndexedAppendAck` is now `RecordAck`, with `SeqNum` and `Batch` fields in place of the `SeqNum()` and `BatchAppendAck()` methods.
+- New accessors report the Producer's state: `IsOpen()`, `UnackedBytes()`, `UnackedRecords()`, `AckedRecords()`, and `LastAck()`.
+- `Batcher.Add` takes only the record.
+
+#### Before
+```go
+session, err := stream.AppendSession(ctx, nil)
+if err != nil {
+    return err
+}
+defer session.Close()
+batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{MaxRecords: 500})
+producer := s2.NewProducer(ctx, batcher, session)
+defer producer.Close()
+
+future, err := producer.Submit(s2.AppendRecord{Body: []byte("hello")})
+if err != nil {
+    return err
+}
+ticket, err := future.Wait(ctx)
+if err != nil {
+    return err
+}
+ack, err := ticket.Ack(ctx)
+seqNum := ack.SeqNum()
+```
+
+#### After
+```go
+producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: 500})
+if err != nil {
+    return err
+}
+defer producer.Close()
+
+ticket, err := producer.Submit(ctx, s2.AppendRecord{Body: []byte("hello")})
+if err != nil {
+    return err
+}
+ack, err := ticket.Ack(ctx)
+seqNum := ack.SeqNum
+```
+
 ## Client Initialization
 
 ### Before
@@ -404,7 +453,7 @@ go func() {
 }()
 
 // Add records
-err := batcher.Add(s2.AppendRecord{Body: []byte("hello")}, nil)
+err := batcher.Add(s2.AppendRecord{Body: []byte("hello")})
 
 // Flush remaining records, then wait for the consumer to drain them
 batcher.Close()
@@ -416,26 +465,17 @@ if err != nil {
 
 **Option 2: Using Producer (managed batching + session)**
 ```go
-// Create batcher and session first
-batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{
-    Linger: 5 * time.Millisecond,
+// The Producer opens and owns its session
+producer, err := streamClient.Producer(ctx, &s2.ProducerOptions{
+    Linger: s2.Ptr(5 * time.Millisecond),
 })
-session, err := streamClient.AppendSession(ctx, nil)
 if err != nil {
     return err
 }
-
-// Producer ties them together
-producer := s2.NewProducer(ctx, batcher, session)
 defer producer.Close()
 
 // Submit records - batching handled automatically
-future, err := producer.Submit(s2.AppendRecord{Body: []byte("hello")})
-if err != nil {
-    return err
-}
-
-ticket, err := future.Wait(ctx)
+ticket, err := producer.Submit(ctx, s2.AppendRecord{Body: []byte("hello")})
 if err != nil {
     return err
 }
