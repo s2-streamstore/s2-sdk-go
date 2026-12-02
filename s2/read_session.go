@@ -497,6 +497,11 @@ func (r *streamReader) openAttempt() error {
 		}
 		return fail(err)
 	}
+	// Any other 2xx isn't an s2s session (spec T9).
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return fail(makeProtocolError(fmt.Errorf("expected status 200, got %d", resp.StatusCode), "read session"))
+	}
 	if !responseTimer.Stop() {
 		_ = resp.Body.Close()
 		return fail(timeoutErr) // fired as the response began
