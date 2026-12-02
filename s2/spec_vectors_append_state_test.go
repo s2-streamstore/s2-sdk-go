@@ -571,6 +571,7 @@ type appendState struct {
 	LastAck        *ackPositions `json:"last_ack"`
 }
 
+// checkState checks A9 state. The Producer doesn't expose its state yet.
 func (h *appendHarness) checkState(label string, raw json.RawMessage) {
 	t := h.t
 	if raw == nil || h.noState {

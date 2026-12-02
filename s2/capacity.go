@@ -6,7 +6,8 @@ import (
 	"sync"
 )
 
-// used for inflight bytes/items to block appending till we have more cap
+// capacityTracker holds metered bytes against a limit, so Submit waits
+// for capacity (spec A4a).
 type capacityTracker struct {
 	mu       sync.Mutex
 	cond     *sync.Cond
@@ -78,7 +79,7 @@ func (c *capacityTracker) tryReserve(ctx context.Context, bytes int64) (bool, er
 		ctx = context.Background()
 	}
 	if c.maxBytes > 0 && bytes > c.maxBytes {
-		return false, newValidationError(fmt.Sprintf("batch size %d exceeds max inflight bytes %d", bytes, c.maxBytes))
+		return false, newValidationError(fmt.Sprintf("batch size %d exceeds MaxUnackedBytes %d", bytes, c.maxBytes))
 	}
 
 	c.mu.Lock()

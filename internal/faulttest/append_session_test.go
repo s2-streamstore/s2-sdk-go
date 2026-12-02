@@ -24,6 +24,7 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
+					MaxUnackedBytes: 1 << 20,
 					RetryConfig: &s2.RetryConfig{
 						MaxAttempts:       1,
 						AppendRetryPolicy: policy,
@@ -44,7 +45,9 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 				for i := range batches {
 					records := make([]s2.AppendRecord, recordsPerBatch)
 					for j := range records {
-						body := bytes.Repeat([]byte(fmt.Sprintf("batch-%d-record-%d;", i, j)), 100)
+						// About 24 KB per batch, so 64 batches overflow
+						// MaxUnackedBytes and Submit waits for acks.
+						body := bytes.Repeat([]byte(fmt.Sprintf("batch-%d-record-%d;", i, j)), 400)
 						records[j] = s2.AppendRecord{Body: body, Headers: []s2.Header{s2.NewHeader("kind", "lifecycle")}}
 						bodies = append(bodies, body)
 					}

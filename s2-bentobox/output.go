@@ -14,8 +14,8 @@ type OutputConfig struct {
 	*Config
 	Stream       string
 	FencingToken *string
-	// MaxInFlight is kept for compatibility. It no longer limits the append
-	// session, which has no batch limit; capacity is MaxUnackedBytes.
+	// Deprecated: unused. Bento's max_in_flight already limits concurrent
+	// WriteBatch calls, each of which waits for its ack.
 	MaxInFlight int
 }
 
