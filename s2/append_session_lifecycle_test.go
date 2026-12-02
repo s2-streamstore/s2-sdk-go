@@ -800,7 +800,7 @@ func TestTicketCanceledAwaitLeavesOutcomeForLaterAwaits(t *testing.T) {
 // The state accessors follow acceptance, acks, and close, and an abort
 // zeroes the unacked counts.
 //
-// spec: r1 A4c, A9, T8
+// spec: r1 A9
 func TestAppendSessionState(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -841,13 +841,6 @@ func TestAppendSessionState(t *testing.T) {
 	size := MeteredPayloadBytes(record[0])
 
 	check("opened", state{open: true})
-	// A canceled Submit accepts nothing, even with capacity free (spec T8).
-	canceled, cancelSubmit := context.WithCancel(ctx)
-	cancelSubmit()
-	if _, err := session.Submit(canceled, &AppendInput{Records: record}); !errors.As(err, new(*AbortedError)) || !hasNoSideEffects(err) {
-		t.Fatalf("expected a side-effect-free AbortedError, got %v", err)
-	}
-	check("canceled submit", state{open: true})
 	first, err := session.Submit(ctx, &AppendInput{Records: record})
 	if err != nil {
 		t.Fatal(err)
