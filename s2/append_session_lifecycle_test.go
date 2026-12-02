@@ -796,3 +796,73 @@ func TestTicketCanceledAwaitLeavesOutcomeForLaterAwaits(t *testing.T) {
 			func() { ch <- &producerOutcome{err: want}; close(ch) })
 	})
 }
+
+// The state accessors follow acceptance, acks, and close, and the unacked
+// counts reach 0 before an aborted batch settles.
+//
+// spec: r1 A9
+func TestAppendSessionState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	retryCfg := &RetryConfig{MaxAttempts: 1}
+	stream := newTestStreamClientForAppend(retryCfg)
+	written := make(chan struct{}, 4)
+	transports := make(chan *transportAppendSession, 1)
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		transport := newTransportSession(stream, &signalWriteCloser{signal: written})
+		transports <- transport
+		return transport, nil
+	}
+	sessionCtx, abort := context.WithCancel(ctx)
+	defer abort()
+	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{RetryConfig: retryCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	type state struct {
+		open                  bool
+		unackedBytes, unacked uint64
+		acked                 uint64
+		lastAckEnd            uint64
+	}
+	check := func(label string, want state) {
+		t.Helper()
+		got := state{open: session.IsOpen(), unackedBytes: session.UnackedBytes(), unacked: session.UnackedBatches(), acked: session.AckedBatches()}
+		if ack := session.LastAck(); ack != nil {
+			got.lastAckEnd = ack.End.SeqNum
+		}
+		if got != want {
+			t.Fatalf("%s: got %+v, want %+v", label, got, want)
+		}
+	}
+	record := []AppendRecord{{Body: []byte("x")}}
+	size := MeteredPayloadBytes(record[0])
+
+	check("opened", state{open: true})
+	first, err := session.Submit(ctx, &AppendInput{Records: record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("accepted", state{open: true, unackedBytes: size, unacked: 1})
+	<-written
+	transport := <-transports
+	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+	if _, err := first.Ack(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check("acked", state{open: true, acked: 1, lastAckEnd: 1})
+
+	second, err := session.Submit(ctx, &AppendInput{Records: record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-written
+	abort()
+	if _, err := second.Ack(ctx); !errors.As(err, new(*AbortedError)) {
+		t.Fatalf("expected AbortedError, got %v", err)
+	}
+	// The abort zeroed the unacked counts before the batch settled.
+	check("aborted", state{acked: 1, lastAckEnd: 1})
+}
