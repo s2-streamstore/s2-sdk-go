@@ -237,10 +237,10 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *subm
 	return future
 }
 
-// Flush waits until every batch accepted before the call is acknowledged
-// (spec A7). If one of them fails, Flush returns the session's failure. It
-// still succeeds after the session closes or fails, as long as those batches
-// were acknowledged. Canceling ctx stops only this wait and returns an
+// Flush waits until the server acknowledges every batch that Submit accepted
+// before this call. It returns nil once they are all acknowledged, even if the
+// session has since closed or failed. If any of them fails, Flush returns the
+// session's failure. Canceling ctx ends only the wait and returns an
 // [AbortedError].
 func (r *AppendSession) Flush(ctx context.Context) error {
 	if ctx == nil {
