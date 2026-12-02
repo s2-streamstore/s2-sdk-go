@@ -689,7 +689,7 @@ func (s *ReadSession) Next() bool {
 }
 
 // UntilCaughtUp iterates the session's records until it is caught up with the
-// stream's tail (spec R8). It ends with no records if the session is already
+// stream's tail. It ends with no records if the session is already
 // caught up. Ending, or breaking out of the loop, leaves the session open, so
 // later calls to Next continue from the next record. If the session ends with
 // an error, the loop yields it and stops, and Err returns it too. If a stop
@@ -739,7 +739,7 @@ func (s *ReadSession) Close() error {
 }
 
 // IsCaughtUp reports whether the latest message the session received showed
-// it had read up to the stream's tail (spec R7c). Ignored command records
+// it had read up to the stream's tail. Ignored command records
 // count toward progress. Use [StreamClient.CheckTail] for the current tail.
 func (s *ReadSession) IsCaughtUp() bool {
 	if s == nil || s.reader == nil {
