@@ -45,7 +45,7 @@ func (b *BasinClient) basinHeaderValue() string {
 	return ""
 }
 
-// Format keeps the access token out of every fmt verb (spec L3).
+// Format keeps the access token out of every fmt verb.
 func (b BasinClient) Format(f fmt.State, _ rune) {
 	fmt.Fprintf(f, "s2.BasinClient{name: %q, baseURL: %q}", b.name, b.baseURL)
 }

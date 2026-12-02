@@ -41,6 +41,6 @@
   - Use short sentences and simple bullets. No tables, no file-by-file tours, and no list of commands you ran.
   - Under about 200 words. When the scope changes, rewrite it rather than appending to it.
 - Comments must tell the reader something the code can't:
-  - Write a comment for a non-obvious reason, a constraint, or a spec rule ID.
+  - Write a comment for a non-obvious reason, a constraint, or a spec rule ID. Keep spec rule IDs out of doc comments on exported names, since users read those and not the spec.
   - Don't restate the code or an assertion. Don't say where the code came from, such as another SDK or a review.
   - Don't reword existing comments unless the behavior they describe changed, or they mirror spec text that changed (`task specsync:check`).

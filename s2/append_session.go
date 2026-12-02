@@ -113,8 +113,8 @@ func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOpt
 	return session, nil
 }
 
-// Submit waits for capacity, accepts the batch, and returns its [Ticket]
-// (spec A4). Batches are accepted, and appended, in the order of Submit calls,
+// Submit waits for capacity, accepts the batch, and returns its [Ticket].
+// Batches are accepted, and appended, in the order of Submit calls,
 // and capacity is granted in that order. Canceling ctx while Submit waits
 // accepts nothing and returns an [AbortedError]. If the session is closing or
 // closed, Submit fails with a [SessionClosedError].
@@ -291,7 +291,7 @@ func (r *AppendSession) Close() error {
 }
 
 // IsOpen reports whether the session accepts new batches: true until Close
-// is called or the session fails or is aborted (spec A9).
+// is called or the session fails or is aborted.
 func (r *AppendSession) IsOpen() bool {
 	return !r.closing.Load()
 }
