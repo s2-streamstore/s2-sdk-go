@@ -365,7 +365,7 @@ func (p *Producer) processBatch(batch *BatchOutput) {
 
 		ack, err := p.waitForBatchAck(ticket)
 		if err != nil {
-			p.recordTerminalError(sessionFailure(err))
+			p.recordTerminalError(err)
 			p.dispatchBatchError(batch.recordMeta, err)
 			return
 		}
@@ -375,8 +375,9 @@ func (p *Producer) processBatch(batch *BatchOutput) {
 }
 
 // sessionFailure returns the session's failure carried by a batch's
-// SessionClosedError, so the Producer fails with the session's failure
-// whichever batch reports first (spec A8). Any other error is returned as is.
+// SessionClosedError, so the Producer and Flush fail with the session's
+// failure whichever batch reports first (spec A8). Any other error is
+// returned as is.
 func sessionFailure(err error) error {
 	var closed *SessionClosedError
 	if errors.As(err, &closed) && closed.Failure() != nil {
@@ -439,7 +440,7 @@ func (p *Producer) resolveSynchronousBatchError(meta []recordMeta, err error) {
 func (p *Producer) dispatchBatchError(meta []recordMeta, err error) {
 	p.errMu.Lock()
 	if p.appendErr == nil {
-		p.appendErr = err
+		p.appendErr = sessionFailure(err)
 	}
 	p.errMu.Unlock()
 
@@ -466,7 +467,7 @@ func (p *Producer) recordTerminalError(err error) error {
 		return nil
 	}
 	// Canceling the Producer's context aborts it (spec A8c).
-	err = abortedOnCancel(err)
+	err = abortedOnCancel(sessionFailure(err))
 
 	p.errMu.Lock()
 	first := p.terminalErr == nil

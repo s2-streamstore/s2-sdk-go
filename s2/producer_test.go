@@ -536,11 +536,14 @@ func TestProducerFailsWithSessionFailure(t *testing.T) {
 		}
 		transport := nextWrite()
 		nextWrite()
+		flushed := make(chan error, 1)
+		go func() { flushed <- producer.Flush(ctx) }()
 		transport.errorsCh <- &ServerError{Status: 403, Code: "permission_denied", Message: "no"}
-		err := producer.Close()
-		var serverErr *ServerError
-		if !errors.As(err, &serverErr) || serverErr.Status != 403 || errors.As(err, new(*SessionClosedError)) {
-			t.Fatalf("expected the session's 403, got %T %v", err, err)
+		for name, err := range map[string]error{"flush": <-flushed, "close": producer.Close()} {
+			var serverErr *ServerError
+			if !errors.As(err, &serverErr) || serverErr.Status != 403 || errors.As(err, new(*SessionClosedError)) {
+				t.Fatalf("%s: expected the session's 403, got %T %v", name, err, err)
+			}
 		}
 		cancel()
 	}
