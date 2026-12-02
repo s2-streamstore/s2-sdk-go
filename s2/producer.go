@@ -365,13 +365,24 @@ func (p *Producer) processBatch(batch *BatchOutput) {
 
 		ack, err := p.waitForBatchAck(ticket)
 		if err != nil {
-			p.recordTerminalError(err)
+			p.recordTerminalError(sessionFailure(err))
 			p.dispatchBatchError(batch.recordMeta, err)
 			return
 		}
 
 		p.resolveBatchAck(batch.recordMeta, ack)
 	}()
+}
+
+// sessionFailure returns the session's failure carried by a batch's
+// SessionClosedError, so the Producer fails with the session's failure
+// whichever batch reports first (spec A8). Any other error is returned as is.
+func sessionFailure(err error) error {
+	var closed *SessionClosedError
+	if errors.As(err, &closed) && closed.Failure() != nil {
+		return closed.Failure()
+	}
+	return err
 }
 
 func (p *Producer) waitForBatchSubmission(future *submitFuture) (*Ticket, error) {

@@ -145,8 +145,9 @@ func TestAppendSession_WriteToEndedRequestFailsWithConnectionLost(t *testing.T) 
 	_, err = ticket.Ack(ctx)
 	closeErr := session.Close()
 	// A request that ended before its batch was acked was lost (spec T9).
+	// No batch was in flight, so the error is definite (spec E3).
 	var lost *ConnectionLostError
-	if !errors.As(err, &lost) || !errors.As(closeErr, &lost) {
-		t.Fatalf("expected ConnectionLostError, got ack %T %v and close %T %v", err, err, closeErr, closeErr)
+	if !errors.As(err, &lost) || !errors.As(closeErr, &lost) || !hasNoSideEffects(err) || !hasNoSideEffects(closeErr) {
+		t.Fatalf("expected a definite ConnectionLostError, got ack %T %v and close %T %v", err, err, closeErr, closeErr)
 	}
 }

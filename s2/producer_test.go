@@ -2,6 +2,7 @@ package s2
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -515,5 +516,32 @@ func TestProducer_AcceptedRecordTicketIgnoresCanceledWait(t *testing.T) {
 		if _, err := future.Wait(canceled); err != nil {
 			t.Fatalf("expected the accepted record's ticket, got %v", err)
 		}
+	}
+}
+
+// Every batch's outcome differs when the owned session fails (spec A6a), but
+// the Producer fails with the session's failure.
+//
+// spec: r1 A8b
+func TestProducerFailsWithSessionFailure(t *testing.T) {
+	// The ack goroutines finish in any order, so repeat.
+	for range 20 {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		session, nextWrite := newRequestPerAttemptSession(t, ctx)
+		producer := NewProducer(ctx, NewBatcher(ctx, &BatchingOptions{MaxRecords: 1}), session)
+		for range 2 {
+			if _, err := producer.Submit(AppendRecord{Body: []byte("x")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		transport := nextWrite()
+		nextWrite()
+		transport.errorsCh <- &ServerError{Status: 403, Code: "permission_denied", Message: "no"}
+		err := producer.Close()
+		var serverErr *ServerError
+		if !errors.As(err, &serverErr) || serverErr.Status != 403 || errors.As(err, new(*SessionClosedError)) {
+			t.Fatalf("expected the session's 403, got %T %v", err, err)
+		}
+		cancel()
 	}
 }

@@ -320,8 +320,8 @@ func TestAppendSession_MaxAttemptsKeepsFinalErrorReachable(t *testing.T) {
 				if indefinite != nil {
 					inner = indefinite.FinalAttemptError()
 				}
-				// Behind a definite error, only the oldest batch gets it; a
-				// later one fails with SessionClosedError (spec A6a).
+				// After a definite error, only the oldest batch gets the
+				// error. Later batches fail with SessionClosedError (spec A6a).
 				var closed *SessionClosedError
 				if !tc.wantIndefinite && i > 0 {
 					if !errors.As(result.err, &closed) {

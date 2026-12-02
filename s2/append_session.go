@@ -1185,14 +1185,12 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	if len(r.inflightQueue) > 0 || (!r.closing.Load() && !isAbortedOrSessionClosed(err)) {
 		failure = err
 	}
-	// Each pending batch gets the first matching outcome (spec A6a):
-	//   - may have been appended: err, wrapped in IndefiniteAppendError if
-	//     err is definite
-	//   - the oldest pending batch, when err is definite: err
-	//   - any other batch: SessionClosedError
-	// A batch may have been appended if an earlier attempt that sent it may
-	// have taken effect, or if this attempt sent it and err is indefinite.
-	// The request this attempt used is still unsettled.
+	// Each pending batch gets the first matching outcome in spec A6a. A batch
+	// may have been appended if an earlier attempt that sent it may have
+	// taken effect, or if this attempt sent it and err is indefinite. Callers
+	// mark the failed request settled only after this returns, and an abort
+	// leaves requests unsettled, so sentOnUnsettledLocked means sent in this
+	// attempt.
 	definite := isNoSideEffectsError(err)
 	type settle struct {
 		entry               *inflightEntry
@@ -1215,16 +1213,15 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	}
 	results := make([]error, len(settles))
 	for i, s := range settles {
-		var result error
 		switch {
 		case s.mayHaveBeenAppended:
-			result = withPriorUncertainty(err, true)
+			results[i] = r.op.fail(withPriorUncertainty(err, true), attemptsOf(err))
 		case i == 0 && definite:
-			result = err
+			results[i] = r.op.fail(err, attemptsOf(err))
 		default:
-			result = newSessionClosedError(failure)
+			// The failure inside already counts the attempts.
+			results[i] = r.op.fail(newSessionClosedError(failure), 0)
 		}
-		results[i] = r.op.fail(result, attemptsOf(err))
 	}
 
 	// Record the failure before the session reports closing, so a racing

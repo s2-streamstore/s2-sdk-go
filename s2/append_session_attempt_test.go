@@ -3,6 +3,7 @@ package s2
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -268,5 +269,36 @@ func TestAppendSession_ErrorAfterCloseWithNothingPendingClosesCleanly(t *testing
 	session.failAllInflight(makeProtocolError(errors.New("bad frame"), "test"))
 	if err := session.Close(); err != nil {
 		t.Fatalf("expected a clean close, got %v", err)
+	}
+}
+
+// A batch behind the oldest one fails with SessionClosedError, whose message
+// gives the attempt count once, in the session's failure.
+//
+// spec: r1 A6a, E7
+func TestAppendSession_SessionClosedOutcomeCountsAttemptsOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(50 * time.Millisecond), MaxBaseDelay: Ptr(50 * time.Millisecond)}
+	stream := newTestStreamClientForAppend(retryCfg)
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		return nil, &ServerError{Status: 503, Code: "unavailable", Message: "try later"}
+	}
+	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	record := &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}}
+	if _, err := session.Submit(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	second, err := session.Submit(ctx, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = second.Ack(ctx)
+	if !errors.As(err, new(*SessionClosedError)) || strings.Count(err.Error(), "after 2 attempts") != 1 {
+		t.Fatalf("expected a SessionClosedError that gives the attempt count once, got %v", err)
 	}
 }
