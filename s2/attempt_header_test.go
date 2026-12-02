@@ -110,7 +110,7 @@ func TestAttemptHeaderCountsRetriesInBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 		if err != nil {
 			t.Fatal(err)
 		}

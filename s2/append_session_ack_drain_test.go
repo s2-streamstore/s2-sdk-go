@@ -94,7 +94,7 @@ func TestAppendSession_ReadAcksDrainsBeforeError(t *testing.T) {
 					t.Fatalf("acknowledged batch %d was left pending", i)
 				}
 			}
-			if got := session.LastAckedPosition(); got == nil || got.End.SeqNum != ackCount {
+			if got := session.LastAck(); got == nil || got.End.SeqNum != ackCount {
 				t.Fatalf("last acknowledged position = %+v, want end %d", got, ackCount)
 			}
 			if got := transport.pendingWrites; got != tc.unacked {
@@ -120,9 +120,9 @@ func TestAppendSession_ReadAcksDrainsBeforeError(t *testing.T) {
 					t.Fatal("unacknowledged batch was left pending after terminal failure")
 				}
 			}
-			if len(session.inflightQueue) != remaining || session.capacity.curItems != remaining || session.capacity.curBytes != int64(remaining) {
-				t.Fatalf("queue/capacity not released: queue=%d items=%d bytes=%d, want %d",
-					len(session.inflightQueue), session.capacity.curItems, session.capacity.curBytes, remaining)
+			if len(session.inflightQueue) != remaining || session.capacity.curBytes != int64(remaining) {
+				t.Fatalf("queue/capacity not released: queue=%d bytes=%d, want %d",
+					len(session.inflightQueue), session.capacity.curBytes, remaining)
 			}
 		})
 	}
@@ -135,8 +135,8 @@ func TestAppendSession_PreservesUncertaintyForUnresolvedBatches(t *testing.T) {
 	}, 2)
 
 	// A late batch enqueued after the failure was never sent on the failed session.
-	session.capacity = newCapacityTracker(1024, 3)
-	session.capacity.curItems, session.capacity.curBytes = 2, 2
+	session.capacity = newCapacityTracker(1024)
+	session.capacity.curBytes = 2
 	if err := session.capacity.reserve(context.Background(), 1); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func newAppendAckDrainSession(t *testing.T, retryCfg *RetryConfig, count int) (*
 	session := &AppendSession{
 		streamClient:   stream,
 		options:        &AppendSessionOptions{RetryConfig: retryCfg},
-		capacity:       newCapacityTracker(1024, count),
+		capacity:       newCapacityTracker(1024),
 		sessionRefs:    make(map[*transportAppendSession]int),
 		currentSession: transport,
 		pumpCtx:        ctx,

@@ -179,7 +179,7 @@ func TestAppendSession_RetryAfterSendError(t *testing.T) {
 	defer session.Close()
 
 	input := &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}}
-	future, err := session.Submit(input)
+	future, err := session.submitAsync(input)
 	if err != nil {
 		t.Fatalf("submit failed: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestAppendSession_MaxAttemptsExhausted(t *testing.T) {
 	}
 	defer session.Close()
 
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 	if err != nil {
 		t.Fatalf("submit failed: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestAppendSession_MaxAttemptsExhausted(t *testing.T) {
 	}
 
 	// A later submit is refused with the session's failure (spec E6).
-	future, err = session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("y")}}})
+	future, err = session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("y")}}})
 	if err == nil {
 		_, err = future.Wait(ctx)
 	}
@@ -297,9 +297,9 @@ func TestAppendSession_CloseDrainsInflight(t *testing.T) {
 	}
 
 	// Submit 3 batches
-	var tickets [3]*BatchSubmitTicket
+	var tickets [3]*Ticket
 	for i := range 3 {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 		if err != nil {
 			t.Fatalf("submit %d failed: %v", i, err)
 		}
@@ -388,7 +388,7 @@ func TestAppendSession_CloseRejectsNewSubmits(t *testing.T) {
 	}
 
 	// Submit after close should fail
-	_, err = session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	_, err = session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 	if !isSessionClosed(err) {
 		t.Fatalf("expected SessionClosedError after close, got %v", err)
 	}
@@ -460,7 +460,7 @@ func TestAppendSession_CreateSubmitFutureReleasesCapacityWhenEnqueueRejected(t *
 
 	session := &AppendSession{
 		streamClient: newTestStreamClientForAppend(DefaultRetryConfig),
-		capacity:     newCapacityTracker(1024, 1),
+		capacity:     newCapacityTracker(1024),
 		pumpCtx:      ctx,
 		wakeup:       make(chan struct{}, 1),
 	}
@@ -475,45 +475,9 @@ func TestAppendSession_CreateSubmitFutureReleasesCapacityWhenEnqueueRejected(t *
 
 	session.capacity.mu.Lock()
 	curBytes := session.capacity.curBytes
-	curItems := session.capacity.curItems
 	session.capacity.mu.Unlock()
-	if curBytes != 0 || curItems != 0 {
-		t.Fatalf("expected reserved capacity to be released, got bytes=%d items=%d", curBytes, curItems)
-	}
-}
-
-func TestAppendSession_CloseWithEmptyQueue(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	retryCfg := &RetryConfig{
-		MaxAttempts:       2,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
-		AppendRetryPolicy: AppendRetryPolicyAll,
-	}
-
-	stream := newTestStreamClientForAppend(retryCfg)
-	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
-		return newTransportSession(stream, &signalWriteCloser{}), nil
-	}
-
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
-	if err != nil {
-		t.Fatalf("append session failed: %v", err)
-	}
-
-	// Close immediately with nothing submitted
-	done := make(chan error, 1)
-	go func() { done <- session.Close() }()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Close returned error: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Close hung on empty queue")
+	if curBytes != 0 {
+		t.Fatalf("expected reserved capacity to be released, got bytes=%d", curBytes)
 	}
 }
 
@@ -557,7 +521,7 @@ func TestAppendSession_CloseDuringRetry(t *testing.T) {
 		t.Fatalf("append session failed: %v", err)
 	}
 
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 	if err != nil {
 		t.Fatalf("submit failed: %v", err)
 	}
@@ -620,7 +584,7 @@ func TestAppendSession_NoSideEffectsWithMatchSeqNumDoesNotRetryWhenEffectSignall
 	}
 	defer session.Close()
 
-	future, err := session.Submit(&AppendInput{
+	future, err := session.submitAsync(&AppendInput{
 		Records:     []AppendRecord{{Body: []byte("x")}},
 		MatchSeqNum: Uint64(0),
 	})
@@ -684,7 +648,7 @@ func TestAppendSession_NoSideEffectsRetriesWhenEffectNotSignalled(t *testing.T) 
 	}
 	defer session.Close()
 
-	future, err := session.Submit(&AppendInput{
+	future, err := session.submitAsync(&AppendInput{
 		Records:     []AppendRecord{{Body: []byte("x")}},
 		MatchSeqNum: Uint64(0),
 	})
@@ -743,7 +707,7 @@ func TestAppendSession_AbortFailsSentBatchWithAbortedError(t *testing.T) {
 	}
 	defer session.Close()
 
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 	if err != nil {
 		t.Fatalf("submit failed: %v", err)
 	}
@@ -806,7 +770,7 @@ func TestAppendSession_NoSideEffectsNoRetryWithNonIdempotentSentPipeline(t *test
 	}
 	defer session.Close()
 
-	future1, err := session.Submit(&AppendInput{
+	future1, err := session.submitAsync(&AppendInput{
 		Records:     []AppendRecord{{Body: []byte("head")}},
 		MatchSeqNum: Uint64(0),
 	})
@@ -818,7 +782,7 @@ func TestAppendSession_NoSideEffectsNoRetryWithNonIdempotentSentPipeline(t *test
 		t.Fatalf("wait head failed: %v", err)
 	}
 
-	future2, err := session.Submit(&AppendInput{
+	future2, err := session.submitAsync(&AppendInput{
 		Records: []AppendRecord{{Body: []byte("tail")}},
 	})
 	if err != nil {
@@ -972,7 +936,7 @@ func TestAppendSession_WriteUnblockedByTerminalErrorUsesServerError(t *testing.T
 	session := &AppendSession{
 		streamClient:   stream,
 		options:        &AppendSessionOptions{RetryConfig: retryCfg},
-		capacity:       newCapacityTracker(1024, 1),
+		capacity:       newCapacityTracker(1024),
 		sessionRefs:    make(map[*transportAppendSession]int),
 		currentSession: failed,
 		pumpCtx:        ctx,
@@ -1058,7 +1022,7 @@ func TestAppendSession_PersistentDrainExhaustsRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1102,7 +1066,7 @@ func TestAppendSession_NoSideEffectsRetriesRefusedConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1221,7 +1185,7 @@ func TestAppendSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 			}
 			defer session.Close()
 
-			future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+			future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1260,7 +1224,7 @@ func TestAppendSession_OverlappingAckIsProtocolError(t *testing.T) {
 	}
 	defer session.Close()
 
-	f1, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}, {Body: []byte("b")}, {Body: []byte("c")}}})
+	f1, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}, {Body: []byte("b")}, {Body: []byte("c")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1275,7 +1239,7 @@ func TestAppendSession_OverlappingAckIsProtocolError(t *testing.T) {
 		t.Fatalf("first ack failed: %v", err)
 	}
 
-	f2, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("d")}, {Body: []byte("e")}, {Body: []byte("f")}}})
+	f2, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("d")}, {Body: []byte("e")}, {Body: []byte("f")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1310,7 +1274,7 @@ func TestAppendSessionUploadStallTimesOut(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
@@ -1370,8 +1334,8 @@ func TestAppendSessionUploadStallTimesOutAfterEarlierAck(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	submit := func() *BatchSubmitTicket {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	submit := func() *Ticket {
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 		if err != nil {
 			t.Fatalf("submit: %v", err)
 		}
@@ -1430,7 +1394,7 @@ func TestAppendSession_WriteToEndedRequestRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1455,7 +1419,7 @@ func TestAppendSession_AbortClosesOnUnsentBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1512,7 +1476,7 @@ func TestAppendSession_IndefiniteOutcomeNamesTheSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1596,8 +1560,8 @@ func checkSecondSessionAck(t *testing.T, secondAck *AppendAck) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	submit := func() *BatchSubmitTicket {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{}}})
+	submit := func() *Ticket {
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{}}})
 		if err != nil {
 			t.Fatal(err)
 		}

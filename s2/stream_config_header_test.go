@@ -245,7 +245,7 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 					t.Fatalf("append session: %v", err)
 				}
 				defer session.Close()
-				future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("hello")}}})
+				future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("hello")}}})
 				if err != nil {
 					t.Fatalf("submit: %v", err)
 				}

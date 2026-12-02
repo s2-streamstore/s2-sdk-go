@@ -37,7 +37,7 @@ type Producer struct {
 }
 
 type appendSessionAPI interface {
-	Submit(input *AppendInput) (*SubmitFuture, error)
+	submitAsync(input *AppendInput) (*submitFuture, error)
 	Close() error
 }
 
@@ -99,7 +99,7 @@ func releaseProducerPermits(meta []recordMeta) {
 }
 
 // Create a new [Producer]. Each Producer independently limits unacknowledged
-// payload to the supplied session's configured MaxInflightBytes.
+// payload to the supplied session's configured MaxUnackedBytes.
 func NewProducer(ctx context.Context, batcher *Batcher, session *AppendSession) *Producer {
 	return newProducerWithSession(ctx, batcher, session)
 }
@@ -124,7 +124,7 @@ func newProducerWithSession(ctx context.Context, batcher *Batcher, session appen
 		op:           op,
 		batcher:      batcher,
 		session:      session,
-		capacity:     newCapacityTracker(maxInflightBytes, 0),
+		capacity:     newCapacityTracker(maxInflightBytes),
 		parentCtx:    ctx,
 		ctx:          prodCtx,
 		cancel:       cancel,
@@ -328,7 +328,7 @@ func (p *Producer) consumeBatches() {
 // ownedSubmitter is implemented by sessions that can skip the defensive deep
 // clone for inputs the caller exclusively owns.
 type ownedSubmitter interface {
-	submitOwned(input *AppendInput) (*SubmitFuture, error)
+	submitOwned(input *AppendInput) (*submitFuture, error)
 }
 
 func (p *Producer) processBatch(batch *BatchOutput) {
@@ -340,13 +340,13 @@ func (p *Producer) processBatch(batch *BatchOutput) {
 	// The batcher deep-cloned every record on Add and this batch is its sole
 	// reference, so the session does not need to clone them again.
 	var (
-		future *SubmitFuture
+		future *submitFuture
 		err    error
 	)
 	if owned, ok := p.session.(ownedSubmitter); ok {
 		future, err = owned.submitOwned(batch.Input)
 	} else {
-		future, err = p.session.Submit(batch.Input)
+		future, err = p.session.submitAsync(batch.Input)
 	}
 	if err != nil {
 		p.resolveSynchronousBatchError(batch.recordMeta, err)
@@ -374,12 +374,12 @@ func (p *Producer) processBatch(batch *BatchOutput) {
 	}()
 }
 
-func (p *Producer) waitForBatchSubmission(future *SubmitFuture) (*BatchSubmitTicket, error) {
+func (p *Producer) waitForBatchSubmission(future *submitFuture) (*Ticket, error) {
 	// Keeps the session's result if it settled the batch, else withdraws it.
 	return future.Wait(p.ctx)
 }
 
-func (p *Producer) waitForBatchAck(ticket *BatchSubmitTicket) (*AppendAck, error) {
+func (p *Producer) waitForBatchAck(ticket *Ticket) (*AppendAck, error) {
 	result := func(outcome *inflightResult, ok bool) (*AppendAck, error) {
 		if !ok || outcome == nil {
 			return nil, makeProtocolError(errors.New("batch submit ticket resolved without a payload"), "ticket")

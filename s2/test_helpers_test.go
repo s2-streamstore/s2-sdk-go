@@ -13,7 +13,7 @@ type fakeAppendSession struct {
 	submitErr error
 }
 
-func (f *fakeAppendSession) Submit(input *AppendInput) (*SubmitFuture, error) {
+func (f *fakeAppendSession) submitAsync(input *AppendInput) (*submitFuture, error) {
 	if f.submitErr != nil {
 		return nil, f.submitErr
 	}
@@ -27,17 +27,17 @@ func (f *fakeAppendSession) Submit(input *AppendInput) (*SubmitFuture, error) {
 		Tail:  StreamPosition{SeqNum: start + uint64(batchSize)},
 	}
 
-	ticketCh := make(chan *BatchSubmitTicket, 1)
+	ticketCh := make(chan *Ticket, 1)
 	errCh := make(chan error, 1)
 	ackCh := make(chan *inflightResult, 1)
 
-	ticketCh <- &BatchSubmitTicket{ackCh: ackCh}
+	ticketCh <- &Ticket{ackCh: ackCh}
 	go func() {
 		ackCh <- &inflightResult{ack: ack}
 		close(ackCh)
 	}()
 
-	return &SubmitFuture{ticketCh: ticketCh, errCh: errCh}, nil
+	return &submitFuture{ticketCh: ticketCh, errCh: errCh}, nil
 }
 
 func (f *fakeAppendSession) Close() error {

@@ -119,7 +119,7 @@ func TestSpecVectorsAppendState(t *testing.T) {
 		defer abort()
 		sessionOpts := &AppendSessionOptions{RetryConfig: retry}
 		if c.MaxUnackedBytes != nil {
-			sessionOpts.MaxInflightBytes = *c.MaxUnackedBytes
+			sessionOpts.MaxUnackedBytes = *c.MaxUnackedBytes
 		}
 		session, err := stream.AppendSession(ctx, sessionOpts)
 		if err != nil {
@@ -208,11 +208,7 @@ type appendOutcome struct {
 type sessionTarget struct{ session *AppendSession }
 
 func (s *sessionTarget) submit(ctx context.Context, input *AppendInput) (func(context.Context) (appendOutcome, error), error) {
-	future, err := s.session.Submit(input)
-	if err != nil {
-		return nil, err
-	}
-	ticket, err := future.Wait(ctx)
+	ticket, err := s.session.Submit(ctx, input)
 	if err != nil {
 		return nil, err
 	}
@@ -566,12 +562,60 @@ func (h *appendHarness) current(label string) *appendAttempt {
 
 // checkState checks A9 state, which the Go session and producer don't expose
 // yet.
-func (h *appendHarness) checkState(label string, state json.RawMessage) {
-	if state == nil || h.noState {
+// appendState is a case's expected A9 state.
+type appendState struct {
+	IsOpen         bool          `json:"is_open"`
+	UnackedBytes   uint64        `json:"unacked_bytes"`
+	UnackedBatches *uint64       `json:"unacked_batches"`
+	AckedBatches   *uint64       `json:"acked_batches"`
+	LastAck        *ackPositions `json:"last_ack"`
+}
+
+// checkState checks A9 state. The Producer doesn't expose its state yet.
+func (h *appendHarness) checkState(label string, raw json.RawMessage) {
+	t := h.t
+	if raw == nil || h.noState {
 		return
 	}
-	h.noState = true
-	h.t.Errorf("%s: A9 state (is_open, unacked and acked counts, last_ack) is not exposed", label)
+	target, ok := h.target.(*sessionTarget)
+	if !ok {
+		h.noState = true
+		t.Errorf("%s: Producer doesn't expose its A9 state yet", label)
+		return
+	}
+	var want appendState
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatalf("%s: decode state: %v", label, err)
+	}
+	s := target.session
+	if got := s.IsOpen(); got != want.IsOpen {
+		t.Errorf("%s: is_open: got %t, want %t", label, got, want.IsOpen)
+	}
+	if got, w := s.UnackedBytes(), want.UnackedBytes; got != w {
+		t.Errorf("%s: unacked_bytes: got %d, want %d", label, got, w)
+	}
+	if want.UnackedBatches != nil {
+		if got, w := s.UnackedBatches(), *want.UnackedBatches; got != w {
+			t.Errorf("%s: unacked_batches: got %d, want %d", label, got, w)
+		}
+	}
+	if want.AckedBatches != nil {
+		if got, w := s.AckedBatches(), *want.AckedBatches; got != w {
+			t.Errorf("%s: acked_batches: got %d, want %d", label, got, w)
+		}
+	}
+	got, wantAck := s.LastAck(), (*AppendAck)(nil)
+	if want.LastAck != nil {
+		pbAck := want.LastAck.pb(t)
+		wantAck = &AppendAck{
+			Start: StreamPosition{SeqNum: pbAck.Start.SeqNum, Timestamp: pbAck.Start.Timestamp},
+			End:   StreamPosition{SeqNum: pbAck.End.SeqNum, Timestamp: pbAck.End.Timestamp},
+			Tail:  StreamPosition{SeqNum: pbAck.Tail.SeqNum, Timestamp: pbAck.Tail.Timestamp},
+		}
+	}
+	if (got == nil) != (wantAck == nil) || (got != nil && *got != *wantAck) {
+		t.Errorf("%s: last_ack: got %+v, want %+v", label, got, wantAck)
+	}
 }
 
 // finish aborts the session and then checks for requests and batches the

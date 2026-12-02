@@ -3217,16 +3217,11 @@ func TestAppendSession_MultipleBatches(t *testing.T) {
 	defer session.Close()
 
 	for i := range 3 {
-		future, err := session.Submit(&s2.AppendInput{
+		ticket, err := session.Submit(ctx, &s2.AppendInput{
 			Records: []s2.AppendRecord{{Body: []byte(fmt.Sprintf("batch-%d", i))}},
 		})
 		if err != nil {
 			t.Fatalf("Submit %d failed: %v", i, err)
-		}
-
-		ticket, err := future.Wait(ctx)
-		if err != nil {
-			t.Fatalf("Wait %d failed: %v", i, err)
 		}
 
 		ack, err := ticket.Ack(ctx)
@@ -3266,14 +3261,9 @@ func TestAppendSession_ReadRoundTrip(t *testing.T) {
 		{Body: []byte("gamma"), Headers: []s2.Header{s2.NewHeader("type", "gamma")}},
 	}
 
-	future, err := session.Submit(&s2.AppendInput{Records: records})
+	ticket, err := session.Submit(ctx, &s2.AppendInput{Records: records})
 	if err != nil {
 		t.Fatalf("Submit failed: %v", err)
-	}
-
-	ticket, err := future.Wait(ctx)
-	if err != nil {
-		t.Fatalf("Wait failed: %v", err)
 	}
 
 	ack, err := ticket.Ack(ctx)
@@ -3351,16 +3341,11 @@ func TestAppendSession_Close(t *testing.T) {
 		t.Fatalf("AppendSession failed: %v", err)
 	}
 
-	future, err := session.Submit(&s2.AppendInput{
+	ticket, err := session.Submit(ctx, &s2.AppendInput{
 		Records: []s2.AppendRecord{{Body: []byte("test")}},
 	})
 	if err != nil {
 		t.Fatalf("Submit failed: %v", err)
-	}
-
-	ticket, err := future.Wait(ctx)
-	if err != nil {
-		t.Fatalf("Wait failed: %v", err)
 	}
 
 	_, err = ticket.Ack(ctx)

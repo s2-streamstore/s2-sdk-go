@@ -67,7 +67,7 @@ func TestAppendSession_ReadAcksCleanEnd(t *testing.T) {
 			if session.closed || session.currentAttempt != 0 || !session.retryAt.IsZero() {
 				t.Fatal("clean EOF failed the session or scheduled a retry")
 			}
-			if len(session.inflightQueue) != 0 || len(session.sessionRefs) != 0 || transport.pendingWrites != 0 || session.capacity.curItems != 0 {
+			if len(session.inflightQueue) != 0 || len(session.sessionRefs) != 0 || transport.pendingWrites != 0 || session.capacity.curBytes != 0 {
 				t.Fatal("clean EOF left acknowledged appends in flight")
 			}
 		})
@@ -210,14 +210,14 @@ func TestAppendSession_SubmitOrderSurvivesBackpressure(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxInflightBytes: minInflightBytes})
+	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: minInflightBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
 
-	submit := func(size int) *SubmitFuture {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: make([]byte, size)}}})
+	submit := func(size int) *submitFuture {
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: make([]byte, size)}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,8 +245,8 @@ func TestAppendSession_SubmitOrderSurvivesBackpressure(t *testing.T) {
 	// b waits for capacity; c would fit alongside the first batch.
 	b, c := submit(400_000), submit(100_000)
 	ack(0)
-	tickets := make([]*BatchSubmitTicket, 0, 2)
-	for _, future := range []*SubmitFuture{b, c} {
+	tickets := make([]*Ticket, 0, 2)
+	for _, future := range []*submitFuture{b, c} {
 		ticket, err := future.Wait(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -280,14 +280,15 @@ func TestAppendSession_AbortClosesOnSubmitWaitingForCapacity(t *testing.T) {
 		return transport, nil
 	}
 	sessionCtx, abort := context.WithCancel(ctx)
-	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{MaxInflightBatches: 1})
+	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{MaxUnackedBytes: minInflightBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
 
-	submit := func(body string) *SubmitFuture {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte(body)}}})
+	// Each batch takes over half of MaxUnackedBytes, so only one fits.
+	submit := func(body string) *submitFuture {
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: append([]byte(body), make([]byte, minInflightBytes/2)...)}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -308,6 +309,7 @@ func TestAppendSession_AbortClosesOnSubmitWaitingForCapacity(t *testing.T) {
 	}
 }
 
+// spec: r1 A4a, A4c, T8
 func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -318,18 +320,15 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxInflightBatches: 1})
+	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: minInflightBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
 
-	submit := func(body string) *SubmitFuture {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte(body)}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return future
+	// Each batch takes over half of MaxUnackedBytes, so only one fits.
+	input := func(body string) *AppendInput {
+		return &AppendInput{Records: []AppendRecord{{Body: append([]byte(body), make([]byte, minInflightBytes/2)...)}}}
 	}
 	awaitWrite := func() {
 		select {
@@ -339,42 +338,38 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 		}
 	}
 
-	if _, err := submit("a").Wait(ctx); err != nil {
+	if _, err := session.Submit(ctx, input("a")); err != nil {
 		t.Fatal(err)
 	}
 	awaitWrite()
 
-	// b waits for capacity behind a; canceling its wait withdraws it.
-	b := submit("b")
+	// b waits for capacity behind a; canceling its wait accepts nothing.
 	waitCtx, cancelWait := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancelWait()
-	if _, err := b.Wait(waitCtx); !isAborted(err, context.DeadlineExceeded) || !hasNoSideEffects(err) {
+	if _, err := session.Submit(waitCtx, input("b")); !isAborted(err, context.DeadlineExceeded) || !hasNoSideEffects(err) {
 		t.Fatalf("expected deadline exceeded, got %v", err)
 	}
-	// Waiting again returns the withdrawal error rather than hanging.
-	again := make(chan error, 1)
-	go func() {
-		_, err := b.Wait(context.Background())
-		again <- err
-	}()
-	select {
-	case err := <-again:
-		if !isAborted(err, context.DeadlineExceeded) {
-			t.Fatalf("expected a later wait to return the withdrawal error, got %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("a later wait on a withdrawn batch hung")
+	if n := session.UnackedBatches(); n != 1 {
+		t.Fatalf("expected only a unacked, got %d batches", n)
 	}
-	c := submit("c")
 
+	type submitted struct {
+		ticket *Ticket
+		err    error
+	}
+	c := make(chan submitted, 1)
+	go func() {
+		ticket, err := session.Submit(ctx, input("c"))
+		c <- submitted{ticket, err}
+	}()
 	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
-	ticket, err := c.Wait(ctx)
-	if err != nil {
-		t.Fatal(err)
+	got := <-c
+	if got.err != nil {
+		t.Fatal(got.err)
 	}
 	awaitWrite()
 	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 1}, End: StreamPosition{SeqNum: 2}, Tail: StreamPosition{SeqNum: 2}}
-	ack, err := ticket.Ack(ctx)
+	ack, err := got.ticket.Ack(ctx)
 	if err != nil {
 		t.Fatalf("c was not acked by the next ack, so withdrawn b was sent ahead of it: %v", err)
 	}
@@ -384,12 +379,12 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 }
 
 func TestSubmitFutureCanceledWaitKeepsSettledResult(t *testing.T) {
-	ticketCh := make(chan *BatchSubmitTicket, 1)
-	future := &SubmitFuture{ticketCh: ticketCh, errCh: make(chan error, 1)}
+	ticketCh := make(chan *Ticket, 1)
+	future := &submitFuture{ticketCh: ticketCh, errCh: make(chan error, 1)}
 	future.state.Store(submitSettled)
 
 	// ctx has ended while the session is still queuing the batch.
-	want := &BatchSubmitTicket{}
+	want := &Ticket{}
 	time.AfterFunc(50*time.Millisecond, func() { ticketCh <- want })
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -417,7 +412,7 @@ func newFreshRequestSession(t *testing.T, ctx context.Context, retryCfg *RetryCo
 	}
 
 	return session, func(seq uint64, advise bool) *transportAppendSession {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -732,7 +727,7 @@ func TestTicketsReturnTheSameOutcomeToEveryAwait(t *testing.T) {
 	batchCh := make(chan *inflightResult, 1)
 	batchCh <- &inflightResult{ack: ack}
 	close(batchCh)
-	batch := &BatchSubmitTicket{ackCh: batchCh}
+	batch := &Ticket{ackCh: batchCh}
 	recordCh := make(chan *producerOutcome, 1)
 	recordCh <- &producerOutcome{indexedAck: &IndexedAppendAck{batchAck: ack}}
 	close(recordCh)
@@ -783,7 +778,7 @@ func TestTicketCanceledAwaitLeavesOutcomeForLaterAwaits(t *testing.T) {
 
 	t.Run("batch", func(t *testing.T) {
 		ch := make(chan *inflightResult, 1)
-		ticket := &BatchSubmitTicket{ackCh: ch}
+		ticket := &Ticket{ackCh: ch}
 		check(t, func(ctx context.Context) error { _, err := ticket.Ack(ctx); return err },
 			func() { ch <- &inflightResult{err: want}; close(ch) })
 	})
@@ -793,4 +788,73 @@ func TestTicketCanceledAwaitLeavesOutcomeForLaterAwaits(t *testing.T) {
 		check(t, func(ctx context.Context) error { _, err := ticket.Ack(ctx); return err },
 			func() { ch <- &producerOutcome{err: want}; close(ch) })
 	})
+}
+
+// The state accessors follow acceptance, acks, and close, and an abort
+// zeroes the unacked counts.
+//
+// spec: r1 A9
+func TestAppendSessionState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	retryCfg := &RetryConfig{MaxAttempts: 1}
+	stream := newTestStreamClientForAppend(retryCfg)
+	written := make(chan struct{}, 4)
+	transports := make(chan *transportAppendSession, 1)
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		transport := newTransportSession(stream, &signalWriteCloser{signal: written})
+		transports <- transport
+		return transport, nil
+	}
+	sessionCtx, abort := context.WithCancel(ctx)
+	defer abort()
+	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{RetryConfig: retryCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	type state struct {
+		open                  bool
+		unackedBytes, unacked uint64
+		acked                 uint64
+		lastAckEnd            uint64
+	}
+	check := func(label string, want state) {
+		t.Helper()
+		got := state{open: session.IsOpen(), unackedBytes: session.UnackedBytes(), unacked: session.UnackedBatches(), acked: session.AckedBatches()}
+		if ack := session.LastAck(); ack != nil {
+			got.lastAckEnd = ack.End.SeqNum
+		}
+		if got != want {
+			t.Fatalf("%s: got %+v, want %+v", label, got, want)
+		}
+	}
+	record := []AppendRecord{{Body: []byte("x")}}
+	size := MeteredPayloadBytes(record[0])
+
+	check("opened", state{open: true})
+	first, err := session.Submit(ctx, &AppendInput{Records: record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("accepted", state{open: true, unackedBytes: size, unacked: 1})
+	<-written
+	transport := <-transports
+	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+	if _, err := first.Ack(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check("acked", state{open: true, acked: 1, lastAckEnd: 1})
+
+	second, err := session.Submit(ctx, &AppendInput{Records: record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-written
+	abort()
+	if _, err := second.Ack(ctx); !errors.As(err, new(*AbortedError)) {
+		t.Fatalf("expected AbortedError, got %v", err)
+	}
+	check("aborted", state{acked: 1, lastAckEnd: 1})
 }

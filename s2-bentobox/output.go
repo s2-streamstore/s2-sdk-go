@@ -14,7 +14,9 @@ type OutputConfig struct {
 	*Config
 	Stream       string
 	FencingToken *string
-	MaxInFlight  int
+	// Deprecated: unused. Bento's max_in_flight already limits concurrent
+	// WriteBatch calls, each of which waits for its ack.
+	MaxInFlight int
 }
 
 type Output struct {
@@ -32,15 +34,8 @@ func ConnectOutput(ctx context.Context, config *OutputConfig) (*Output, error) {
 	}
 	stream := client.Basin(config.Basin).Stream(s2.StreamName(config.Stream))
 
-	var opts *s2.AppendSessionOptions
-	if config.MaxInFlight > 0 {
-		opts = &s2.AppendSessionOptions{
-			MaxInflightBatches: uint32(config.MaxInFlight),
-		}
-	}
-
 	// Use background context for session lifecycle - it should outlive individual requests
-	session, err := stream.AppendSession(context.Background(), opts)
+	session, err := stream.AppendSession(context.Background(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -64,13 +59,7 @@ func (o *Output) WriteBatch(ctx context.Context, records []s2.AppendRecord) erro
 	}
 	o.mu.Unlock()
 
-	future, err := o.session.Submit(input)
-
-	if err != nil {
-		return err
-	}
-
-	ticket, err := future.Wait(ctx)
+	ticket, err := o.session.Submit(ctx, input)
 	if err != nil {
 		return err
 	}

@@ -68,16 +68,14 @@ func main() {
 		session, _ := stream.AppendSession(ctx, nil)
 		defer session.Close()
 
-		// Submit a batch - this enqueues it and returns a ticket
-		fut, _ := session.Submit(&s2.AppendInput{
+		// Submit waits for capacity (this is where backpressure happens),
+		// accepts the batch, and returns a ticket.
+		ticket, _ := session.Submit(ctx, &s2.AppendInput{
 			Records: []s2.AppendRecord{
 				{Body: []byte("event-1")},
 				{Body: []byte("event-2")},
 			},
 		})
-
-		// Wait for enqueue (this is where backpressure happens)
-		ticket, _ := fut.Wait(ctx)
 
 		// Wait for durability
 		ack, _ := ticket.Ack(ctx)

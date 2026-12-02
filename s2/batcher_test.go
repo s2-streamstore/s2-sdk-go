@@ -267,7 +267,7 @@ func TestBatcher_PipeToAppendSession(t *testing.T) {
 	}
 
 	submitAndAck := func(input *AppendInput) *AppendAck {
-		future, err := session.Submit(input)
+		future, err := session.submitAsync(input)
 		if err != nil {
 			t.Fatalf("submit failed: %v", err)
 		}

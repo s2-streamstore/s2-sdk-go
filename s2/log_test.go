@@ -70,7 +70,7 @@ func TestSDKLogsAtDebugOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	future, err := appendSession.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	future, err := appendSession.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -38,7 +38,7 @@ func main() {
 	stream := basin.Stream("<your-stream>")
 
 	session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
-		MaxInflightBytes: 1 << 20, // the minimum: 1 MiB
+		MaxUnackedBytes: 1 << 20, // the minimum: 1 MiB
 	})
 	if err != nil {
 		log.Fatalf("open append session: %v", err)
@@ -50,7 +50,7 @@ func main() {
 
 	for i := range 10000 {
 		body := fmt.Sprintf("message #%d", i+1)
-		result, err := session.Submit(&s2.AppendInput{
+		ticket, err := session.Submit(ctx, &s2.AppendInput{
 			Records: []s2.AppendRecord{{Body: []byte(body)}},
 		})
 
@@ -65,14 +65,7 @@ func main() {
 		go func() {
 			defer wg.Done()
 
-			fut, err := result.Wait(ctx)
-			if err != nil {
-				log.Printf("ack error: %v", err)
-
-				return
-			}
-
-			ack, err := fut.Ack(ctx)
+			ack, err := ticket.Ack(ctx)
 			if err != nil {
 				log.Printf("ack error: %v", err)
 

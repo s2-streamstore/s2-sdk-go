@@ -30,7 +30,7 @@ func TestAppendSession_AbortAfterDefiniteFailureClosesOnSentBatch(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer session.Close()
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestAppendSession_AbortIsNotReportedAsTransportError(t *testing.T) {
 		}
 		ctx, abort := context.WithCancel(context.Background())
 		session, _ := stream.AppendSession(ctx, nil)
-		future, _ := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+		future, _ := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 		ticket, _ := future.Wait(context.Background())
 		<-writes
 		abort()
@@ -110,7 +110,7 @@ func TestAppendSession_TLSErrorAfterWriteMarksUncertainty(t *testing.T) {
 		return transport, nil
 	}
 	session, _ := stream.AppendSession(ctx, nil)
-	future, _ := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	future, _ := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	ticket, _ := future.Wait(ctx)
 	_, err := ticket.Ack(ctx)
 	session.Close()
@@ -133,7 +133,7 @@ func TestAppendSession_WriteToEndedRequestFailsWithConnectionLost(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+	future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	if err != nil {
 		t.Fatal(err)
 	}

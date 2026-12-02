@@ -106,7 +106,7 @@ func TestClientCloseAbortsWhatIsRunning(t *testing.T) {
 	}
 	defer appendSession.Close()
 	run("append session", func() error {
-		future, err := appendSession.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		future, err := appendSession.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 		if err != nil {
 			return err
 		}

@@ -97,8 +97,8 @@ func sessionAckOutcome(t *testing.T, c ackVector) string {
 	defer session.Close()
 
 	var transport *transportAppendSession
-	submit := func(count int, matchSeqNum *uint64) *BatchSubmitTicket {
-		future, err := session.Submit(&AppendInput{Records: make([]AppendRecord, count), MatchSeqNum: matchSeqNum})
+	submit := func(count int, matchSeqNum *uint64) *Ticket {
+		future, err := session.submitAsync(&AppendInput{Records: make([]AppendRecord, count), MatchSeqNum: matchSeqNum})
 		if err != nil {
 			t.Fatalf("Submit: %v", err)
 		}
