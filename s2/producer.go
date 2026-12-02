@@ -186,7 +186,6 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	if err := ctx.Err(); err != nil {
 		return nil, newAbortedSubmitError(err)
 	}
-	record = cloneAppendRecords([]AppendRecord{record})[0]
 
 	done := make(chan struct{})
 	p.waitMu.Lock()
@@ -210,6 +209,8 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	if err := p.reserve(ctx, size); err != nil {
 		return nil, err
 	}
+	// Copy only once capacity is held, so waiting Submits hold no copies.
+	record = cloneAppendRecords([]AppendRecord{record})[0]
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// The session may have failed or been aborted while this Submit waited,
