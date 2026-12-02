@@ -77,7 +77,7 @@ func (f *submitFuture) Wait(ctx context.Context) (*Ticket, error) {
 }
 
 // Ticket is an accepted batch's handle. Its Ack method waits for the batch's
-// outcome (spec A6).
+// outcome.
 type Ticket struct {
 	ackCh   <-chan *inflightResult
 	outcome ticketOutcome[inflightResult]

@@ -440,7 +440,7 @@ var moduleVersion = func() string {
 	return ""
 }()
 
-// Close closes the client (spec C12). It aborts every session opened from
+// Close closes the client. It aborts every session opened from
 // the client, fails calls in progress with [AbortedError], and closes the
 // connections the client opened, without waiting on network I/O. Later calls
 // and sessions on the client or its handles fail with [ClientClosedError].
@@ -454,7 +454,7 @@ func (c *Client) Close() error {
 }
 
 // Format keeps the access token out of every fmt verb, including %+v and %#v,
-// which would otherwise print unexported fields (spec L3).
+// which would otherwise print unexported fields.
 func (c Client) Format(f fmt.State, _ rune) {
 	fmt.Fprintf(f, "s2.Client{baseURL: %q}", c.baseURL)
 }

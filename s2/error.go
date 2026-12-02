@@ -13,20 +13,20 @@ import (
 	"unicode/utf8"
 )
 
-// S2Error is implemented by every error the SDK returns (spec E1). To check
+// S2Error is implemented by every error the SDK returns. To check
 // for one kind of error, use errors.As with its pointer type, such as
 // *ServerError or *TimeoutError. To check for any SDK error, use errors.As
 // with a variable of type S2Error.
 type S2Error interface {
 	error
 	// IsRetryable reports whether repeating the request may succeed. Whether
-	// repeating it is safe is HasNoSideEffects (spec E4).
+	// repeating it is safe is HasNoSideEffects.
 	IsRetryable() bool
 	// HasNoSideEffects reports whether the failed operation certainly had no
-	// side effects (spec E4).
+	// side effects.
 	HasNoSideEffects() bool
 	// RootCause returns the error inside any wrapper errors, or the error
-	// itself (spec E5c).
+	// itself.
 	RootCause() S2Error
 	// callContext and withContext read and set the call the error came from
 	// (spec E7).
@@ -34,7 +34,7 @@ type S2Error interface {
 	withContext(c errorContext) S2Error
 }
 
-// ServerError is a non-2xx response, or a session's terminal error (spec E2).
+// ServerError is a non-2xx response, or a session's terminal error.
 // Status and Code are the programmatic contract: Code is empty unless the
 // body was the API's error object. Message is for people and must not be
 // parsed.
@@ -105,7 +105,7 @@ func isRetryableStatus(status int) bool {
 }
 
 // ValidationError reports input that failed validation, before any request
-// was sent (spec E3).
+// was sent.
 type ValidationError struct {
 	Message string
 	call    errorContext
@@ -129,7 +129,7 @@ func (e *ValidationError) HasNoSideEffects() bool {
 	return true
 }
 
-// ClientClosedError reports a call made after [Client.Close] (spec C12).
+// ClientClosedError reports a call made after [Client.Close].
 // Nothing was sent.
 type ClientClosedError struct {
 	Message string
@@ -151,7 +151,7 @@ func (e *ClientClosedError) HasNoSideEffects() bool {
 }
 
 // TimeoutError reports that a request, an append session's ack, or a read
-// session's next message took longer than its timeout (spec T7b, T7c, T7d).
+// session's next message took longer than its timeout.
 type TimeoutError struct {
 	Message string
 	call    errorContext
@@ -185,7 +185,7 @@ func asRequestTimeout(ctx context.Context, err error) (*TimeoutError, bool) {
 }
 
 // ProtocolError reports a response or session message that could not be
-// decoded, was malformed, or failed an SDK check (spec E3).
+// decoded, was malformed, or failed an SDK check.
 type ProtocolError struct {
 	Message string
 	call    errorContext
@@ -257,7 +257,7 @@ func (e *ServerError) serverCode() (errorCodeInfo, bool) {
 
 // IndefiniteAppendError reports an append whose final attempt failed with a
 // definite error after an earlier attempt may have appended the batch, so the
-// append may have taken effect (spec E5). FinalAttemptError returns that
+// append may have taken effect. FinalAttemptError returns that
 // error. It is kept out of the Unwrap chain, so errors.As doesn't find a
 // definite error behind an append that may have happened.
 type IndefiniteAppendError struct {
@@ -291,7 +291,7 @@ func (e *IndefiniteAppendError) RootCause() S2Error {
 
 // SessionClosedError reports that a session closed, or began closing, before
 // handling a call, and never will: an append session won't append the
-// batch, and a read session won't deliver another record (spec E6).
+// batch, and a read session won't deliver another record.
 type SessionClosedError struct {
 	failure S2Error
 	call    errorContext
@@ -380,7 +380,7 @@ func withPriorUncertainty(err error, priorUncertainty bool) error {
 }
 
 // SeqNumMismatchError is a 412 response to an append whose MatchSeqNum did
-// not match (spec E2a). It is also a *ServerError.
+// not match. It is also a *ServerError.
 type SeqNumMismatchError struct {
 	*ServerError
 	// AssignableSeqNum is the sequence number the stream will assign next.
@@ -406,7 +406,7 @@ func newSeqNumMismatchError(status int, body string, assignableSeqNum uint64) *S
 }
 
 // FencingTokenMismatchError is a 412 response to an append whose fencing
-// token did not match (spec E2a). It is also a *ServerError.
+// token did not match. It is also a *ServerError.
 type FencingTokenMismatchError struct {
 	*ServerError
 	// CurrentFencingToken is the stream's current fencing token.
@@ -431,7 +431,7 @@ func (e *FencingTokenMismatchError) Unwrap() error {
 }
 
 // ReadUnwrittenError is a 416 response to a read that started past the
-// stream's tail (spec E2b). It is also a *ServerError.
+// stream's tail. It is also a *ServerError.
 type ReadUnwrittenError struct {
 	*ServerError
 	// Tail is the stream's tail.
@@ -531,8 +531,8 @@ func newBodyReadError(status int) *ServerError {
 	}
 }
 
-// AbortedError reports that a call was canceled or a session was aborted
-// (spec E3, T8). In Go both happen by canceling a context, and that context's
+// AbortedError reports that a call was canceled or a session was aborted.
+// In Go both happen by canceling a context, and that context's
 // error is in the Unwrap chain, so errors.Is(err, context.Canceled) holds.
 type AbortedError struct {
 	Message       string
@@ -565,7 +565,7 @@ func (e *AbortedError) IsRetryable() bool {
 }
 
 // HasNoSideEffects reports whether the aborted call certainly had no side
-// effects, as for a canceled submit, which accepts nothing (spec A4c).
+// effects, as for a canceled submit, which accepts nothing.
 func (e *AbortedError) HasNoSideEffects() bool {
 	return e.call.op.readOnly || e.noSideEffects
 }
@@ -592,7 +592,7 @@ func abortedOnCancel(err error) error {
 }
 
 // ConnectError reports that a connection could not be established, or that
-// the connection timeout elapsed (spec E3, T7a). Nothing was sent.
+// the connection timeout elapsed. Nothing was sent.
 type ConnectError struct {
 	Message string
 	cause   error
@@ -619,7 +619,7 @@ func (e *ConnectError) HasNoSideEffects() bool {
 }
 
 // ConnectionLostError reports a request or connection that broke, or a
-// response that ended before it was complete (spec E3, T9).
+// response that ended before it was complete.
 type ConnectionLostError struct {
 	Message string
 	cause   error
