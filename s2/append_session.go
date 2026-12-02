@@ -127,6 +127,13 @@ func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket
 	if err != nil {
 		return nil, r.op.fail(err, 0)
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// A canceled submit accepts nothing, even when capacity is free (spec T8).
+	if err := ctx.Err(); err != nil {
+		return nil, r.op.fail(newAbortedSubmitError(err), 0)
+	}
 
 	return r.createSubmitFuture(prepared, size).Wait(ctx)
 }
@@ -1135,42 +1142,39 @@ func (r *AppendSession) failAllInflight(err error) {
 }
 
 func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSession {
-	// The session stops accepting work and holds nothing before any batch
-	// settles (spec A9).
-	r.closing.Store(true)
-	r.clearUnacked()
 	// Nothing awaiting an outcome means nothing was lost, so the close is clean.
 	var failure error
 	if len(r.inflightQueue) > 0 {
 		failure = err
 	}
+	type settle struct {
+		entry  *inflightEntry
+		result error
+	}
+	var settles []settle
 	for _, entry := range r.inflightQueue {
-		if atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
-			result := withPriorUncertainty(err, entry.priorUncertainty)
-			var aborted *AbortedError
-			if errors.As(err, &aborted) && !entry.sentOnUnsettledLocked() && !entry.priorUncertainty {
-				// A batch sent on no request the abort ended, and not possibly
-				// appended earlier, was not appended: the abort only closed the
-				// session on it (spec A6a, A8c).
-				result = newSessionClosedError(err)
-			}
-			result = r.op.fail(result, attemptsOf(err))
-			// Spec A9: wrapped if any batch's outcome was wrapped.
-			if _, ok := result.(*IndefiniteAppendError); ok {
-				failure = result
-			}
-			select {
-			case entry.resultCh <- &inflightResult{err: result}:
-				close(entry.resultCh)
-			default:
-			}
+		if !atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
+			continue
 		}
-		r.capacity.release(entry.meteredBytes)
+		result := withPriorUncertainty(err, entry.priorUncertainty)
+		var aborted *AbortedError
+		if errors.As(err, &aborted) && !entry.sentOnUnsettledLocked() && !entry.priorUncertainty {
+			// A batch sent on no request the abort ended, and not possibly
+			// appended earlier, was not appended: the abort only closed the
+			// session on it (spec A6a, A8c).
+			result = newSessionClosedError(err)
+		}
+		result = r.op.fail(result, attemptsOf(err))
+		// Spec A9: wrapped if any batch's outcome was wrapped.
+		if _, ok := result.(*IndefiniteAppendError); ok {
+			failure = result
+		}
+		settles = append(settles, settle{entry, result})
 	}
 
-	r.inflightQueue = nil
-	sessionsToClose := r.collectSessionRefsLocked()
-
+	// Record the failure before the session reports closing, so a racing
+	// Submit's SessionClosedError carries it (spec E6). Then zero the unacked
+	// counts before any batch settles (spec A9).
 	r.closedMu.Lock()
 	if !r.closed {
 		r.closed = true
@@ -1181,6 +1185,21 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	}
 	r.closedMu.Unlock()
 	r.closing.Store(true)
+	r.clearUnacked()
+
+	for _, s := range settles {
+		select {
+		case s.entry.resultCh <- &inflightResult{err: s.result}:
+			close(s.entry.resultCh)
+		default:
+		}
+	}
+	for _, entry := range r.inflightQueue {
+		r.capacity.release(entry.meteredBytes)
+	}
+
+	r.inflightQueue = nil
+	sessionsToClose := r.collectSessionRefsLocked()
 	r.signalCloseDone()
 	r.pumpCancel()
 	return sessionsToClose
