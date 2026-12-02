@@ -127,13 +127,13 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			construct(&ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: Ptr(time.Duration(0)), MaxBaseDelay: Ptr(c.Millis.millis(t))}})
 
 		case "session.max_unacked_bytes":
-			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxInflightBytes: c.Value.uint64Value(t)})
+			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: c.Value.uint64Value(t)})
 			if session != nil {
 				_ = session.Close()
 			}
 			expectOutcome(t, "AppendSession", openOutcome(err), want)
 		case "producer.max_unacked_bytes":
-			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxInflightBytes: c.Value.uint64Value(t)})
+			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: c.Value.uint64Value(t)})
 			if session != nil {
 				_ = NewProducer(ctx, NewBatcher(ctx, nil), session).Close()
 				_ = session.Close()

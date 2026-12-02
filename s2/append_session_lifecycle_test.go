@@ -67,7 +67,7 @@ func TestAppendSession_ReadAcksCleanEnd(t *testing.T) {
 			if session.closed || session.currentAttempt != 0 || !session.retryAt.IsZero() {
 				t.Fatal("clean EOF failed the session or scheduled a retry")
 			}
-			if len(session.inflightQueue) != 0 || len(session.sessionRefs) != 0 || transport.pendingWrites != 0 || session.capacity.curItems != 0 {
+			if len(session.inflightQueue) != 0 || len(session.sessionRefs) != 0 || transport.pendingWrites != 0 || session.capacity.curBytes != 0 {
 				t.Fatal("clean EOF left acknowledged appends in flight")
 			}
 		})
@@ -210,14 +210,14 @@ func TestAppendSession_SubmitOrderSurvivesBackpressure(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxInflightBytes: minInflightBytes})
+	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: minInflightBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
 
-	submit := func(size int) *SubmitFuture {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: make([]byte, size)}}})
+	submit := func(size int) *submitFuture {
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: make([]byte, size)}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,8 +245,8 @@ func TestAppendSession_SubmitOrderSurvivesBackpressure(t *testing.T) {
 	// b waits for capacity; c would fit alongside the first batch.
 	b, c := submit(400_000), submit(100_000)
 	ack(0)
-	tickets := make([]*BatchSubmitTicket, 0, 2)
-	for _, future := range []*SubmitFuture{b, c} {
+	tickets := make([]*Ticket, 0, 2)
+	for _, future := range []*submitFuture{b, c} {
 		ticket, err := future.Wait(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -280,14 +280,15 @@ func TestAppendSession_AbortClosesOnSubmitWaitingForCapacity(t *testing.T) {
 		return transport, nil
 	}
 	sessionCtx, abort := context.WithCancel(ctx)
-	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{MaxInflightBatches: 1})
+	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{MaxUnackedBytes: minInflightBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
 
-	submit := func(body string) *SubmitFuture {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte(body)}}})
+	// Each batch takes over half of MaxUnackedBytes, so only one fits.
+	submit := func(body string) *submitFuture {
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: append([]byte(body), make([]byte, minInflightBytes/2)...)}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -318,14 +319,15 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxInflightBatches: 1})
+	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: minInflightBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
 
-	submit := func(body string) *SubmitFuture {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte(body)}}})
+	// Each batch takes over half of MaxUnackedBytes, so only one fits.
+	submit := func(body string) *submitFuture {
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: append([]byte(body), make([]byte, minInflightBytes/2)...)}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -384,12 +386,12 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 }
 
 func TestSubmitFutureCanceledWaitKeepsSettledResult(t *testing.T) {
-	ticketCh := make(chan *BatchSubmitTicket, 1)
-	future := &SubmitFuture{ticketCh: ticketCh, errCh: make(chan error, 1)}
+	ticketCh := make(chan *Ticket, 1)
+	future := &submitFuture{ticketCh: ticketCh, errCh: make(chan error, 1)}
 	future.state.Store(submitSettled)
 
 	// ctx has ended while the session is still queuing the batch.
-	want := &BatchSubmitTicket{}
+	want := &Ticket{}
 	time.AfterFunc(50*time.Millisecond, func() { ticketCh <- want })
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -417,7 +419,7 @@ func newFreshRequestSession(t *testing.T, ctx context.Context, retryCfg *RetryCo
 	}
 
 	return session, func(seq uint64, advise bool) *transportAppendSession {
-		future, err := session.Submit(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -732,7 +734,7 @@ func TestTicketsReturnTheSameOutcomeToEveryAwait(t *testing.T) {
 	batchCh := make(chan *inflightResult, 1)
 	batchCh <- &inflightResult{ack: ack}
 	close(batchCh)
-	batch := &BatchSubmitTicket{ackCh: batchCh}
+	batch := &Ticket{ackCh: batchCh}
 	recordCh := make(chan *producerOutcome, 1)
 	recordCh <- &producerOutcome{indexedAck: &IndexedAppendAck{batchAck: ack}}
 	close(recordCh)
@@ -783,7 +785,7 @@ func TestTicketCanceledAwaitLeavesOutcomeForLaterAwaits(t *testing.T) {
 
 	t.Run("batch", func(t *testing.T) {
 		ch := make(chan *inflightResult, 1)
-		ticket := &BatchSubmitTicket{ackCh: ch}
+		ticket := &Ticket{ackCh: ch}
 		check(t, func(ctx context.Context) error { _, err := ticket.Ack(ctx); return err },
 			func() { ch <- &inflightResult{err: want}; close(ch) })
 	})

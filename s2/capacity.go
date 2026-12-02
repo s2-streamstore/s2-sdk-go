@@ -11,17 +11,12 @@ type capacityTracker struct {
 	mu       sync.Mutex
 	cond     *sync.Cond
 	maxBytes int64
-	maxItems int
 	curBytes int64
-	curItems int
 	closed   bool
 }
 
-func newCapacityTracker(maxBytes int64, maxItems int) *capacityTracker {
-	ct := &capacityTracker{
-		maxBytes: maxBytes,
-		maxItems: maxItems,
-	}
+func newCapacityTracker(maxBytes int64) *capacityTracker {
+	ct := &capacityTracker{maxBytes: maxBytes}
 	ct.cond = sync.NewCond(&ct.mu)
 	return ct
 }
@@ -85,9 +80,6 @@ func (c *capacityTracker) tryReserve(ctx context.Context, bytes int64) (bool, er
 	if c.maxBytes > 0 && bytes > c.maxBytes {
 		return false, newValidationError(fmt.Sprintf("batch size %d exceeds max inflight bytes %d", bytes, c.maxBytes))
 	}
-	if c.maxItems != 0 && c.maxItems < 1 {
-		return false, newValidationError(fmt.Sprintf("max inflight batches must be at least 1, got %d", c.maxItems))
-	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -106,9 +98,6 @@ func (c *capacityTracker) tryReserve(ctx context.Context, bytes int64) (bool, er
 
 func (c *capacityTracker) reserveLocked(bytes int64) {
 	c.curBytes += bytes
-	if c.maxItems > 0 {
-		c.curItems++
-	}
 }
 
 func (c *capacityTracker) release(bytes int64) {
@@ -118,9 +107,6 @@ func (c *capacityTracker) release(bytes int64) {
 		if c.curBytes < 0 {
 			c.curBytes = 0
 		}
-	}
-	if c.maxItems > 0 && c.curItems > 0 {
-		c.curItems--
 	}
 	c.mu.Unlock()
 	c.cond.Broadcast()
@@ -139,11 +125,5 @@ func (c *capacityTracker) Close() {
 }
 
 func (c *capacityTracker) hasCapacity(bytes int64) bool {
-	if c.maxBytes > 0 && c.curBytes+bytes > c.maxBytes {
-		return false
-	}
-	if c.maxItems > 0 && c.curItems >= c.maxItems {
-		return false
-	}
-	return true
+	return c.maxBytes <= 0 || c.curBytes+bytes <= c.maxBytes
 }

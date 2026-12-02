@@ -24,7 +24,6 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
-					MaxInflightBatches: 8,
 					RetryConfig: &s2.RetryConfig{
 						MaxAttempts:       1,
 						AppendRetryPolicy: policy,
@@ -39,7 +38,7 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 				// can hold, including multiple records and headers per batch.
 				const batches = 64
 				const recordsPerBatch = 3
-				tickets := make([]*s2.BatchSubmitTicket, 0, batches)
+				tickets := make([]*s2.Ticket, 0, batches)
 				acks := make([]*s2.AppendAck, batches)
 				bodies := make([][]byte, 0, batches*recordsPerBatch)
 				for i := range batches {
@@ -49,11 +48,7 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 						records[j] = s2.AppendRecord{Body: body, Headers: []s2.Header{s2.NewHeader("kind", "lifecycle")}}
 						bodies = append(bodies, body)
 					}
-					future, err := session.Submit(&s2.AppendInput{Records: records})
-					if err != nil {
-						t.Fatal(err)
-					}
-					ticket, err := future.Wait(ctx)
+					ticket, err := session.Submit(ctx, &s2.AppendInput{Records: records})
 					if err != nil {
 						t.Fatal(err)
 					}

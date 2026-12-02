@@ -57,7 +57,7 @@ func ExampleStreamClient_AppendSession() {
 	}
 	defer session.Close()
 
-	fut, err := session.Submit(&s2.AppendInput{
+	ticket, err := session.Submit(ctx, &s2.AppendInput{
 		Records: []s2.AppendRecord{
 			{Body: []byte("hello")},
 			{Body: []byte("world")},
@@ -65,11 +65,6 @@ func ExampleStreamClient_AppendSession() {
 	})
 	if err != nil {
 		log.Fatalf("submit: %v", err)
-	}
-
-	ticket, err := fut.Wait(ctx)
-	if err != nil {
-		log.Fatalf("enqueue: %v", err)
 	}
 
 	ack, err := ticket.Ack(ctx)
@@ -129,7 +124,7 @@ func ExampleProducer() {
 	time.Sleep(time.Second)
 }
 
-func ExampleBatchSubmitTicket_Ack() {
+func ExampleTicket_Ack() {
 	client, err := s2.New("your-access-token", nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
@@ -145,7 +140,7 @@ func ExampleBatchSubmitTicket_Ack() {
 	}
 	defer session.Close()
 
-	fut, err := session.Submit(&s2.AppendInput{
+	ticket, err := session.Submit(ctx, &s2.AppendInput{
 		Records: []s2.AppendRecord{
 			{Body: []byte("first")},
 			{Body: []byte("second")},
@@ -153,11 +148,6 @@ func ExampleBatchSubmitTicket_Ack() {
 	})
 	if err != nil {
 		log.Fatalf("submit append: %v", err)
-	}
-
-	ticket, err := fut.Wait(ctx)
-	if err != nil {
-		log.Fatalf("enqueue failed: %v", err)
 	}
 
 	ack, err := ticket.Ack(ctx)

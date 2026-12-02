@@ -153,14 +153,9 @@ Append Session (pipelining)
 	}
 	defer session.Close()
 
-	future, err := session.Submit(&s2.AppendInput{
+	ticket, err := session.Submit(ctx, &s2.AppendInput{
 		Records: []s2.AppendRecord{{Body: []byte("hello")}},
 	})
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	ticket, err := future.Wait(ctx)
 	if err != nil {
 		log.Fatal(err)
 	}

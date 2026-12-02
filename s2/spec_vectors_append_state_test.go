@@ -119,7 +119,7 @@ func TestSpecVectorsAppendState(t *testing.T) {
 		defer abort()
 		sessionOpts := &AppendSessionOptions{RetryConfig: retry}
 		if c.MaxUnackedBytes != nil {
-			sessionOpts.MaxInflightBytes = *c.MaxUnackedBytes
+			sessionOpts.MaxUnackedBytes = *c.MaxUnackedBytes
 		}
 		session, err := stream.AppendSession(ctx, sessionOpts)
 		if err != nil {
@@ -208,7 +208,7 @@ type appendOutcome struct {
 type sessionTarget struct{ session *AppendSession }
 
 func (s *sessionTarget) submit(ctx context.Context, input *AppendInput) (func(context.Context) (appendOutcome, error), error) {
-	future, err := s.session.Submit(input)
+	future, err := s.session.submitAsync(input)
 	if err != nil {
 		return nil, err
 	}

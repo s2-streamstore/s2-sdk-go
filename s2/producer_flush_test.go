@@ -15,13 +15,13 @@ const flushTestTimeout = 5 * time.Second
 
 type controlledAppendCall struct {
 	input    *AppendInput
-	ticketCh chan *BatchSubmitTicket
+	ticketCh chan *Ticket
 	errCh    chan error
 	ackCh    chan *inflightResult
 }
 
 func (c *controlledAppendCall) accept() {
-	c.ticketCh <- &BatchSubmitTicket{ackCh: c.ackCh}
+	c.ticketCh <- &Ticket{ackCh: c.ackCh}
 }
 
 func (c *controlledAppendCall) reject(err error) {
@@ -41,15 +41,15 @@ func newControlledAppendSession() *controlledAppendSession {
 	return &controlledAppendSession{calls: make(chan *controlledAppendCall, 16)}
 }
 
-func (s *controlledAppendSession) Submit(input *AppendInput) (*SubmitFuture, error) {
+func (s *controlledAppendSession) submitAsync(input *AppendInput) (*submitFuture, error) {
 	call := &controlledAppendCall{
 		input:    input,
-		ticketCh: make(chan *BatchSubmitTicket, 1),
+		ticketCh: make(chan *Ticket, 1),
 		errCh:    make(chan error, 1),
 		ackCh:    make(chan *inflightResult, 1),
 	}
 	s.calls <- call
-	return &SubmitFuture{ticketCh: call.ticketCh, errCh: call.errCh}, nil
+	return &submitFuture{ticketCh: call.ticketCh, errCh: call.errCh}, nil
 }
 
 func (s *controlledAppendSession) Close() error { return nil }

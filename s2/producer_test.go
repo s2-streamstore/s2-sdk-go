@@ -204,7 +204,7 @@ type blockingSubmitSession struct {
 	mu          sync.Mutex
 }
 
-func (s *blockingSubmitSession) Submit(input *AppendInput) (*SubmitFuture, error) {
+func (s *blockingSubmitSession) submitAsync(input *AppendInput) (*submitFuture, error) {
 	s.mu.Lock()
 	s.inFlight++
 	if s.inFlight > s.maxInFlight {
@@ -232,14 +232,14 @@ func (s *blockingSubmitSession) Submit(input *AppendInput) (*SubmitFuture, error
 		Tail:  StreamPosition{SeqNum: start + uint64(batchSize)},
 	}
 
-	ticketCh := make(chan *BatchSubmitTicket, 1)
+	ticketCh := make(chan *Ticket, 1)
 	errCh := make(chan error, 1)
 	ackCh := make(chan *inflightResult, 1)
-	ticketCh <- &BatchSubmitTicket{ackCh: ackCh}
+	ticketCh <- &Ticket{ackCh: ackCh}
 	ackCh <- &inflightResult{ack: ack}
 	close(ackCh)
 
-	return &SubmitFuture{ticketCh: ticketCh, errCh: errCh}, nil
+	return &submitFuture{ticketCh: ticketCh, errCh: errCh}, nil
 }
 
 func (s *blockingSubmitSession) Close() error {
@@ -309,7 +309,7 @@ type delayedAckSession struct {
 	nextSeq uint64
 }
 
-func (s *delayedAckSession) Submit(input *AppendInput) (*SubmitFuture, error) {
+func (s *delayedAckSession) submitAsync(input *AppendInput) (*submitFuture, error) {
 	batchSize := len(input.Records)
 	start := s.nextSeq
 	s.nextSeq += uint64(batchSize)
@@ -320,10 +320,10 @@ func (s *delayedAckSession) Submit(input *AppendInput) (*SubmitFuture, error) {
 		Tail:  StreamPosition{SeqNum: start + uint64(batchSize)},
 	}
 
-	ticketCh := make(chan *BatchSubmitTicket, 1)
+	ticketCh := make(chan *Ticket, 1)
 	errCh := make(chan error, 1)
 	ackCh := make(chan *inflightResult, 1)
-	ticketCh <- &BatchSubmitTicket{ackCh: ackCh}
+	ticketCh <- &Ticket{ackCh: ackCh}
 
 	go func() {
 		<-s.ackGate
@@ -331,7 +331,7 @@ func (s *delayedAckSession) Submit(input *AppendInput) (*SubmitFuture, error) {
 		close(ackCh)
 	}()
 
-	return &SubmitFuture{ticketCh: ticketCh, errCh: errCh}, nil
+	return &submitFuture{ticketCh: ticketCh, errCh: errCh}, nil
 }
 
 func (s *delayedAckSession) Close() error {
@@ -346,14 +346,14 @@ type delayedAcceptanceSession struct {
 	nextSeq uint64
 }
 
-func (s *delayedAcceptanceSession) Submit(input *AppendInput) (*SubmitFuture, error) {
+func (s *delayedAcceptanceSession) submitAsync(input *AppendInput) (*submitFuture, error) {
 	s.submits.Add(1)
 	select {
 	case s.started <- struct{}{}:
 	default:
 	}
 
-	ticketCh := make(chan *BatchSubmitTicket, 1)
+	ticketCh := make(chan *Ticket, 1)
 	errCh := make(chan error, 1)
 
 	go func() {
@@ -366,7 +366,7 @@ func (s *delayedAcceptanceSession) Submit(input *AppendInput) (*SubmitFuture, er
 		s.seqMu.Unlock()
 
 		ackCh := make(chan *inflightResult, 1)
-		ticketCh <- &BatchSubmitTicket{ackCh: ackCh}
+		ticketCh <- &Ticket{ackCh: ackCh}
 		ackCh <- &inflightResult{
 			ack: &AppendAck{
 				Start: StreamPosition{SeqNum: start},
@@ -377,7 +377,7 @@ func (s *delayedAcceptanceSession) Submit(input *AppendInput) (*SubmitFuture, er
 		close(ackCh)
 	}()
 
-	return &SubmitFuture{ticketCh: ticketCh, errCh: errCh}, nil
+	return &submitFuture{ticketCh: ticketCh, errCh: errCh}, nil
 }
 
 func (s *delayedAcceptanceSession) Close() error {

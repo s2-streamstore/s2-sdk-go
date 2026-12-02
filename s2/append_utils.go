@@ -14,10 +14,9 @@ const (
 	minInflightBytes        = 1 * 1024 * 1024 // 1 MiB
 )
 
-// Represents a pending batch submission to an [AppendSession].
-// Call [SubmitFuture.Wait] to block until the batch is accepted.
-type SubmitFuture struct {
-	ticketCh <-chan *BatchSubmitTicket
+// submitFuture is a batch waiting for capacity in submit order.
+type submitFuture struct {
+	ticketCh <-chan *Ticket
 	errCh    <-chan error
 	// state decides whether a canceled Wait or the session settles the batch.
 	state      atomic.Int32
@@ -29,7 +28,7 @@ type SubmitFuture struct {
 	op            opScope
 }
 
-func (f *SubmitFuture) withdrawnCh() chan struct{} {
+func (f *submitFuture) withdrawnCh() chan struct{} {
 	f.withdrawnOnce.Do(func() { f.withdrawn = make(chan struct{}) })
 	return f.withdrawn
 }
@@ -40,13 +39,11 @@ const (
 	submitWithdrawn
 )
 
-// Blocks until the batch is accepted by the [AppendSession] and returns
-// a [BatchSubmitTicket] that can be used to wait for the append acknowledgment.
-//
-// If ctx ends first, the batch is withdrawn and never appended, and every
-// Wait returns an [AbortedError] wrapping ctx's error. If the session already
-// settled the batch, Wait returns that result instead.
-func (f *SubmitFuture) Wait(ctx context.Context) (*BatchSubmitTicket, error) {
+// Wait blocks until the batch is accepted and returns its ticket. If ctx ends
+// first, the batch is withdrawn and never appended, and Wait returns an
+// [AbortedError] wrapping ctx's error, unless the session already settled the
+// batch.
+func (f *submitFuture) Wait(ctx context.Context) (*Ticket, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -79,16 +76,18 @@ func (f *SubmitFuture) Wait(ctx context.Context) (*BatchSubmitTicket, error) {
 	}
 }
 
-// Resolves with the [AppendAck] once the batch is durable.
-type BatchSubmitTicket struct {
+// Ticket is an accepted batch's handle. Its Ack method waits for the batch's
+// outcome (spec A6).
+type Ticket struct {
 	ackCh   <-chan *inflightResult
 	outcome ticketOutcome[inflightResult]
 	op      opScope
 }
 
-// Resolves [BatchSubmitTicket] with the [AppendAck] once the batch is durable.
-// Every call returns the same outcome.
-func (t *BatchSubmitTicket) Ack(ctx context.Context) (*AppendAck, error) {
+// Ack waits until the batch is durable and returns its [AppendAck], or the
+// error that ended it. Every call returns the same outcome. Canceling ctx
+// stops only this wait.
+func (t *Ticket) Ack(ctx context.Context) (*AppendAck, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -202,10 +201,10 @@ func applyAppendSessionDefaults(opts *AppendSessionOptions, baseRetry *RetryConf
 		opts = &clone
 	}
 
-	if opts.MaxInflightBytes == 0 {
-		opts.MaxInflightBytes = defaultMaxInflightBytes
-	} else if opts.MaxInflightBytes < minInflightBytes {
-		return nil, newValidationError(fmt.Sprintf("maxInflightBytes must be at least %d", minInflightBytes))
+	if opts.MaxUnackedBytes == 0 {
+		opts.MaxUnackedBytes = defaultMaxInflightBytes
+	} else if opts.MaxUnackedBytes < minInflightBytes {
+		return nil, newValidationError(fmt.Sprintf("MaxUnackedBytes must be at least %d", minInflightBytes))
 	}
 
 	if baseRetry == nil {

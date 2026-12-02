@@ -641,10 +641,9 @@ type BatchingOptions struct {
 }
 
 type AppendSessionOptions struct {
-	// Aggregate size of records, to allow in-flight before applying backpressure (default: 5 MiB).
-	MaxInflightBytes uint64
-	// Maximum number of batches allowed in-flight before applying backpressure.
-	MaxInflightBatches uint32
+	// Metered bytes of accepted batches that may await acks before Submit
+	// waits for capacity. Defaults to 5 MiB; must be at least 1 MiB.
+	MaxUnackedBytes uint64
 	// Retry configuration for this session. Fields left unset keep the
 	// client's values.
 	RetryConfig *RetryConfig

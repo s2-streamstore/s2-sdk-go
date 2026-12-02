@@ -54,8 +54,12 @@ type AppendSession struct {
 	// failure is the session's failure, returned by Close (spec A8a, A9).
 	failure error
 
-	lastAckedPosition *AppendAck
+	// stateMu guards the A9 state the accessors read.
 	stateMu           sync.RWMutex
+	lastAckedPosition *AppendAck
+	unackedBytes      uint64
+	unackedBatches    uint64
+	ackedBatches      uint64
 
 	// submitTail is closed once the most recent submission has been queued
 	// or has failed; each submission waits on its predecessor's.
@@ -92,7 +96,7 @@ func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOpt
 	session := &AppendSession{
 		streamClient:  s,
 		options:       opts,
-		capacity:      newCapacityTracker(int64(opts.MaxInflightBytes), int(opts.MaxInflightBatches)),
+		capacity:      newCapacityTracker(int64(opts.MaxUnackedBytes)),
 		sessionRefs:   make(map[*transportAppendSession]int),
 		op:            op,
 		parentCtx:     ctx,
@@ -109,12 +113,12 @@ func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOpt
 	return session, nil
 }
 
-// Submit an append request.
-// Returns a [SubmitFuture] that resolves to a submit ticket once the batch is enqueued (has capacity).
-// Batches are enqueued, and appended, in the order of Submit calls.
-// Call ticket.Wait() to get a [SubmitFuture] for the [AppendAck] once the batch is durable.
-// This method applies backpressure and will block if capacity limits are reached.
-func (r *AppendSession) Submit(input *AppendInput) (*SubmitFuture, error) {
+// Submit waits for capacity, accepts the batch, and returns its [Ticket]
+// (spec A4). Batches are accepted, and appended, in the order of Submit calls,
+// and capacity is granted in that order. Canceling ctx while Submit waits
+// accepts nothing and returns an [AbortedError]. If the session is closing or
+// closed, Submit fails with a [SessionClosedError].
+func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket, error) {
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
 	}
@@ -124,13 +128,26 @@ func (r *AppendSession) Submit(input *AppendInput) (*SubmitFuture, error) {
 		return nil, r.op.fail(err, 0)
 	}
 
+	return r.createSubmitFuture(prepared, size).Wait(ctx)
+}
+
+// submitAsync is Submit without waiting: the batch takes its place in submit
+// order now, and the returned future resolves once it is accepted.
+func (r *AppendSession) submitAsync(input *AppendInput) (*submitFuture, error) {
+	if r.closing.Load() {
+		return nil, r.sessionClosedError()
+	}
+	prepared, size, err := prepareAppendInput(input)
+	if err != nil {
+		return nil, r.op.fail(err, 0)
+	}
 	return r.createSubmitFuture(prepared, size), nil
 }
 
-// submitOwned is Submit for inputs the caller exclusively owns and will not
+// submitOwned is submitAsync for inputs the caller exclusively owns and will not
 // mutate (e.g. batcher output on the Producer path, which is already deep
 // cloned on Add): it validates without the defensive clone.
-func (r *AppendSession) submitOwned(input *AppendInput) (*SubmitFuture, error) {
+func (r *AppendSession) submitOwned(input *AppendInput) (*submitFuture, error) {
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
 	}
@@ -155,11 +172,11 @@ func (r *AppendSession) producerMaxInflightBytes() int64 {
 	return r.capacity.maxBytes
 }
 
-func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *SubmitFuture {
-	ticketCh := make(chan *BatchSubmitTicket, 1)
+func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *submitFuture {
+	ticketCh := make(chan *Ticket, 1)
 	errCh := make(chan error, 1)
 	waitCtx, cancelWait := context.WithCancel(r.pumpCtx)
-	future := &SubmitFuture{ticketCh: ticketCh, errCh: errCh, cancelWait: cancelWait, op: r.op}
+	future := &submitFuture{ticketCh: ticketCh, errCh: errCh, cancelWait: cancelWait, op: r.op}
 
 	// Capacity is granted, and batches are queued, in Submit order: each
 	// submission waits for its predecessor to be queued or to fail.
@@ -205,7 +222,7 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *Subm
 			errCh <- err
 			return
 		}
-		ticketCh <- &BatchSubmitTicket{ackCh: entry.resultCh, op: r.op}
+		ticketCh <- &Ticket{ackCh: entry.resultCh, op: r.op}
 	}()
 
 	return future
@@ -232,6 +249,7 @@ func (r *AppendSession) Close() error {
 		// Fail any entries that raced into the queue between drain completion
 		// and pump exit (Submit that passed the closing check just before Close).
 		r.inflightMu.Lock()
+		r.clearUnacked()
 		for _, entry := range r.inflightQueue {
 			if atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
 				select {
@@ -265,8 +283,38 @@ func (r *AppendSession) Close() error {
 	return r.failure
 }
 
-// Returns the last acknowledged position, if any.
-func (r *AppendSession) LastAckedPosition() *AppendAck {
+// IsOpen reports whether the session accepts new batches: true until Close
+// is called or the session fails or is aborted (spec A9).
+func (r *AppendSession) IsOpen() bool {
+	return !r.closing.Load()
+}
+
+// UnackedBytes returns the metered bytes of accepted batches that await an
+// outcome, which count against MaxUnackedBytes. It is 0 once the session
+// closes.
+func (r *AppendSession) UnackedBytes() uint64 {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	return r.unackedBytes
+}
+
+// UnackedBatches returns the number of accepted batches that await an
+// outcome. It is 0 once the session closes.
+func (r *AppendSession) UnackedBatches() uint64 {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	return r.unackedBatches
+}
+
+// AckedBatches returns the number of batches acknowledged so far.
+func (r *AppendSession) AckedBatches() uint64 {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	return r.ackedBatches
+}
+
+// LastAck returns the most recent ack, or nil before the first one.
+func (r *AppendSession) LastAck() *AppendAck {
 	r.stateMu.RLock()
 	defer r.stateMu.RUnlock()
 	if r.lastAckedPosition == nil {
@@ -274,6 +322,14 @@ func (r *AppendSession) LastAckedPosition() *AppendAck {
 	}
 	cp := *r.lastAckedPosition
 	return &cp
+}
+
+// clearUnacked zeroes the unacked counts as the session closes, before any
+// pending batch or Close settles (spec A9).
+func (r *AppendSession) clearUnacked() {
+	r.stateMu.Lock()
+	r.unackedBytes, r.unackedBatches = 0, 0
+	r.stateMu.Unlock()
 }
 
 // Adds a capacity-reserved entry to the inflight queue unless shutdown has already started.
@@ -294,6 +350,10 @@ func (r *AppendSession) enqueueReservedEntry(input *AppendInput, size int64) (*i
 		return nil, r.sessionClosedError()
 	}
 	r.inflightQueue = append(r.inflightQueue, entry)
+	r.stateMu.Lock()
+	r.unackedBytes += uint64(size)
+	r.unackedBatches++
+	r.stateMu.Unlock()
 	r.inflightMu.Unlock()
 
 	r.wakeupPump()
@@ -789,6 +849,9 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 	r.stateMu.Lock()
 	r.lastAckedPosition = ack
 	r.currentAttempt = 0
+	r.unackedBytes -= uint64(entry.meteredBytes)
+	r.unackedBatches--
+	r.ackedBatches++
 	r.stateMu.Unlock()
 	r.inflightMu.Unlock()
 
@@ -1072,6 +1135,10 @@ func (r *AppendSession) failAllInflight(err error) {
 }
 
 func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSession {
+	// The session stops accepting work and holds nothing before any batch
+	// settles (spec A9).
+	r.closing.Store(true)
+	r.clearUnacked()
 	// Nothing awaiting an outcome means nothing was lost, so the close is clean.
 	var failure error
 	if len(r.inflightQueue) > 0 {
