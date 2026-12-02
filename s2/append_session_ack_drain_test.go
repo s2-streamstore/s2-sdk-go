@@ -128,6 +128,7 @@ func TestAppendSession_ReadAcksDrainsBeforeError(t *testing.T) {
 	}
 }
 
+// spec: r1 A6a, E5
 func TestAppendSession_PreservesUncertaintyForUnresolvedBatches(t *testing.T) {
 	session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
 		AppendRetryPolicy: AppendRetryPolicyAll,
@@ -171,9 +172,13 @@ func TestAppendSession_PreservesUncertaintyForUnresolvedBatches(t *testing.T) {
 			t.Fatalf("batch %d reported as side-effect free", i)
 		}
 	}
+	// The unsent batch was not appended, so it fails with SessionClosedError
+	// carrying the session's failure (spec A6a).
 	result := <-unsent.resultCh
-	if result == nil || result.err != final {
-		t.Fatalf("unsent batch: expected plain final error, got %+v", result)
+	var closed *SessionClosedError
+	var indefinite *IndefiniteAppendError
+	if result == nil || !errors.As(result.err, &closed) || !errors.As(closed.Failure(), &indefinite) || indefinite.FinalAttemptError() != final {
+		t.Fatalf("unsent batch: expected SessionClosedError carrying the wrapped final error, got %+v", result)
 	}
 }
 
@@ -272,6 +277,7 @@ func newAppendAckDrainSession(t *testing.T, retryCfg *RetryConfig, count int) (*
 	return session, transport, entries
 }
 
+// spec: r1 A6a, E5
 func TestAppendSession_MaxAttemptsKeepsFinalErrorReachable(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -313,6 +319,15 @@ func TestAppendSession_MaxAttemptsKeepsFinalErrorReachable(t *testing.T) {
 				inner := result.err
 				if indefinite != nil {
 					inner = indefinite.FinalAttemptError()
+				}
+				// After a definite error, only the oldest batch gets the
+				// error. Later batches fail with SessionClosedError (spec A6a).
+				var closed *SessionClosedError
+				if !tc.wantIndefinite && i > 0 {
+					if !errors.As(result.err, &closed) {
+						t.Fatalf("batch %d: expected SessionClosedError, got %v", i, result.err)
+					}
+					inner = closed.Failure()
 				}
 				var s2Err *ServerError
 				if !errors.As(inner, &s2Err) || s2Err != final {
