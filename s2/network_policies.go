@@ -36,6 +36,9 @@ func (n *NetworkPoliciesClient) list(ctx context.Context, op opScope, args ListN
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := validateListFilters("network policy", args.Prefix, args.StartAfter, networkPolicySlugFilterProblem); err != nil {
+		return nil, op.fail(err, 0)
+	}
 	path := "/network-policies" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
 	return withRetries(ctx, op, n.client.retryConfig, n.client.logger, func(ctx context.Context) (*ListNetworkPoliciesResponse, error) {

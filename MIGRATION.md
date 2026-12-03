@@ -263,6 +263,7 @@ If the records are already in a slice, `s2.BatchIter(slices.Values(records), opt
 - `ListAll(ctx, args)` replaces `Iter`, and returns an `iter.Seq2` you range over. `BasinsIterator`, `StreamsIterator`, `AccessTokenIterator` and `NetworkPolicyIterator` are gone.
 - `ListAll` takes its own args, such as `ListAllBasinsArgs`, with `Prefix` and `StartAfter` but no `Limit`. `IncludeDeleted` moves from `ListBasinsArgs` and `ListStreamsArgs` to `ListAllBasinsArgs` and `ListAllStreamsArgs`.
 - `ListAll` yields a `*ProtocolError` and stops if the server returns a page that does not move past the `StartAfter` sent for it.
+- `List` and `ListAll` fail with `*ValidationError`, before any request, if `Prefix` or `StartAfter` could not be part of a valid name. For example, a basin prefix must be at most 48 bytes and use only lowercase letters, numbers, and hyphens, starting with a letter or number.
 
 #### Before
 ```go
