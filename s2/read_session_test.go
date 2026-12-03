@@ -39,6 +39,7 @@ func newFrameServedStreamClient(rt http.RoundTripper) *StreamClient {
 	}
 }
 
+// spec: r1 R6a
 func TestReadSessionDeliversRecordsInOrderAcrossBatches(t *testing.T) {
 	var body bytes.Buffer
 	body.Write(buildReadBatchFrame(t, []*pb.SequencedRecord{
@@ -122,7 +123,7 @@ func (b *failingReadBody) Close() error {
 
 // Close from another goroutine interrupts a Next blocked on the network.
 //
-// spec: r1 R9b
+// spec: r1 R6c, R9b
 func TestReadSessionCloseInterruptsBlockedNext(t *testing.T) {
 	started := make(chan struct{})
 	body := newFailingReadBody(nil, make(chan struct{}))
@@ -223,6 +224,7 @@ func TestReadSessionFatalErrorEndsIteration(t *testing.T) {
 	}
 }
 
+// spec: r1 R6a
 func TestReadSessionHeartbeatMarksCaughtUpWithoutRecords(t *testing.T) {
 	var body bytes.Buffer
 	body.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 5, Timestamp: 99}))
@@ -558,6 +560,7 @@ func TestReadSession_ServerDrainingRespectsProgress(t *testing.T) {
 	})
 }
 
+// spec: r1 R10
 func TestReadSessionResumesBySeqNumAfterResolvingStart(t *testing.T) {
 	var firstBody bytes.Buffer
 	firstBody.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 10, Timestamp: 100}))
@@ -976,6 +979,7 @@ func TestReadSessionTruncatedFrameIsConnectionLost(t *testing.T) {
 	}
 }
 
+// spec: r1 R7d, R9
 func TestReadSessionCloseAfterStopConditionKeepsCleanEnd(t *testing.T) {
 	frame := buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 0, Body: []byte("a")}})
 	streamClient := newFrameServedStreamClient(&staticStatusRoundTripper{status: http.StatusOK, body: frame})
@@ -989,6 +993,9 @@ func TestReadSessionCloseAfterStopConditionKeepsCleanEnd(t *testing.T) {
 
 	// Delivering the final record of a count stop settles the session, so a
 	// later close keeps the clean end (spec R9, R10c).
+	if session.IsOpen() {
+		t.Fatal("expected the session to close on its final record")
+	}
 	if err := session.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -1095,6 +1102,8 @@ func TestReadSessionAbortedByOpeningContext(t *testing.T) {
 }
 
 // Once a session is closed, a later abort has no effect (spec R9).
+//
+// spec: r1 R9
 func TestReadSessionAbortAfterCloseKeepsClose(t *testing.T) {
 	for range 20 {
 		ctx, abort := context.WithCancel(context.Background())

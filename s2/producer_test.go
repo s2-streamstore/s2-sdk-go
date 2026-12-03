@@ -1,12 +1,18 @@
 package s2
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	pb "github.com/s2-streamstore/s2-sdk-go/generated"
+	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
+	"google.golang.org/protobuf/proto"
 )
 
 var producerRecord = AppendRecord{Body: []byte("x")}
@@ -149,6 +155,149 @@ func TestProducerRecordAcks(t *testing.T) {
 	if got := producer.AckedRecords(); got != 3 {
 		t.Fatalf("expected 3 acked records, got %d", got)
 	}
+}
+
+// wireRecorder is an append request that decodes each batch written to it.
+// Writes wait until releaseWrites, so batches accepted meanwhile queue behind
+// the first.
+type wireRecorder struct {
+	release     chan struct{}
+	releaseOnce sync.Once
+	inputs      chan string
+}
+
+func newWireRecorder(t *testing.T) *wireRecorder {
+	w := &wireRecorder{release: make(chan struct{}), inputs: make(chan string, 16)}
+	t.Cleanup(w.releaseWrites)
+	return w
+}
+
+func (w *wireRecorder) releaseWrites() {
+	w.releaseOnce.Do(func() { close(w.release) })
+}
+
+// Write records a batch as its match_seq_num, fencing token, and bodies.
+func (w *wireRecorder) Write(p []byte) (int, error) {
+	<-w.release
+	frame, err := internalframing.NewFrameReader(bytes.NewReader(p)).ReadFrame()
+	if err != nil {
+		return 0, err
+	}
+	payload, err := frame.DecompressedBody()
+	if err != nil {
+		return 0, err
+	}
+	var input pb.AppendInput
+	if err := proto.Unmarshal(payload, &input); err != nil {
+		return 0, err
+	}
+	bodies := make([]string, 0, len(input.Records))
+	for _, record := range input.Records {
+		bodies = append(bodies, string(record.Body))
+	}
+	desc := fmt.Sprint(bodies)
+	if input.MatchSeqNum != nil {
+		desc = fmt.Sprintf("match=%d %s", *input.MatchSeqNum, desc)
+	}
+	if input.FencingToken != nil {
+		desc = fmt.Sprintf("fence=%s %s", *input.FencingToken, desc)
+	}
+	w.inputs <- desc
+	return len(p), nil
+}
+
+func (w *wireRecorder) Close() error { return nil }
+
+// sent returns the next n batches written.
+func (w *wireRecorder) sent(t *testing.T, ctx context.Context, n int) []string {
+	t.Helper()
+	got := make([]string, n)
+	for i := range got {
+		select {
+		case got[i] = <-w.inputs:
+		case <-ctx.Done():
+			t.Fatalf("only %d of %d batches were sent: %v", i, n, got[:i])
+		}
+	}
+	return got
+}
+
+// newRecordedStream returns a stream whose append session writes to w and
+// reads acks from the returned channel.
+func newRecordedStream(w *wireRecorder) (*StreamClient, chan *AppendAck) {
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
+	transport := newTransportSession(stream, w)
+	transport.acksCh = make(chan *AppendAck, 16)
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		return transport, nil
+	}
+	return stream, transport.acksCh
+}
+
+// Batches and records reach the stream in the order they were accepted, and
+// a Producer sets its options on every batch it sends.
+//
+// spec: r1 A3b, A4b
+func TestAppendsAreSentInAcceptanceOrder(t *testing.T) {
+	t.Run("session", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		w := newWireRecorder(t)
+		stream, acks := newRecordedStream(w)
+		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: &RetryConfig{MaxAttempts: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		for _, body := range []string{"a", "b", "c"} {
+			if _, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte(body)}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.releaseWrites()
+		got := w.sent(t, ctx, 3)
+		if want := []string{"[a]", "[b]", "[c]"}; fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("sent %q, want %q", got, want)
+		}
+		for seq := range uint64(3) {
+			acks <- ackRange(seq, 1)
+		}
+	})
+	t.Run("producer", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		w := newWireRecorder(t)
+		stream, acks := newRecordedStream(w)
+		producer, err := stream.Producer(ctx, &ProducerOptions{
+			Linger:          Ptr(time.Hour),
+			MaxBatchRecords: 2,
+			FencingToken:    Ptr("f"),
+			MatchSeqNum:     Uint64(5),
+			RetryConfig:     &RetryConfig{MaxAttempts: 1},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer producer.Close()
+		for i := range 5 {
+			if _, err := producer.Submit(ctx, AppendRecord{Body: []byte(fmt.Sprint(i))}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		flushed := make(chan error, 1)
+		go func() { flushed <- producer.Flush(ctx) }()
+		w.releaseWrites()
+		got := w.sent(t, ctx, 3)
+		if want := []string{"fence=f match=5 [0 1]", "fence=f match=7 [2 3]", "fence=f match=9 [4]"}; fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("sent %q, want %q", got, want)
+		}
+		acks <- ackRange(5, 2)
+		acks <- ackRange(7, 2)
+		acks <- ackRange(9, 1)
+		if err := <-flushed; err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // spec: r1 C11

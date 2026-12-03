@@ -10,6 +10,7 @@ import (
 	"github.com/s2-streamstore/s2-sdk-go/s2"
 )
 
+// spec: r1 A4b
 func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 	lite := newLite(t)
 	for _, policy := range []s2.AppendRetryPolicy{s2.AppendRetryPolicyAll, s2.AppendRetryPolicyNoSideEffects} {

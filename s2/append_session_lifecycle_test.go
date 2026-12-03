@@ -339,7 +339,7 @@ func TestAppendSession_AbortClosesOnSubmitWaitingForCapacity(t *testing.T) {
 	}
 }
 
-// spec: r1 A4a, A4c, T8
+// spec: r1 A3a, A4, A4a, A4c, T8
 func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -824,7 +824,7 @@ func TestTicketCanceledAwaitLeavesOutcomeForLaterAwaits(t *testing.T) {
 // The state accessors follow acceptance, acks, and close, and an abort
 // zeroes the unacked counts.
 //
-// spec: r1 A9
+// spec: r1 A9, A9a, A9b, A9c, A9d
 func TestAppendSessionState(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -55,6 +55,52 @@ func TestUnaryReadWaitExtendsRequestTimeout(t *testing.T) {
 	}
 }
 
+// Read returns the server's batch unchanged, including command records, the
+// tail, and an empty batch.
+//
+// spec: r1 R3
+func TestReadReturnsTheBatchAsSent(t *testing.T) {
+	tail := &pb.StreamPosition{SeqNum: 9, Timestamp: 80}
+	records := []*pb.SequencedRecord{
+		{SeqNum: 7, Timestamp: 70, Headers: []*pb.Header{{Name: []byte("k"), Value: []byte("v")}}, Body: []byte("a")},
+		{SeqNum: 8, Timestamp: 75, Headers: []*pb.Header{{Value: []byte("fence")}}, Body: []byte("token")},
+	}
+	wantRecords := []SequencedRecord{
+		{SeqNum: 7, Timestamp: 70, Headers: []Header{{Name: []byte("k"), Value: []byte("v")}}, Body: []byte("a")},
+		{SeqNum: 8, Timestamp: 75, Headers: []Header{{Value: []byte("fence")}}, Body: []byte("token")},
+	}
+	for _, tc := range []struct {
+		name  string
+		batch *pb.ReadBatch
+		want  *ReadBatch
+	}{
+		{"records and tail", &pb.ReadBatch{Records: records, Tail: tail}, &ReadBatch{Records: wantRecords, Tail: &StreamPosition{SeqNum: 9, Timestamp: 80}}},
+		{"records without tail", &pb.ReadBatch{Records: records}, &ReadBatch{Records: wantRecords}},
+		{"empty with tail", &pb.ReadBatch{Tail: tail}, &ReadBatch{Tail: &StreamPosition{SeqNum: 9, Timestamp: 80}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := proto.Marshal(tc.batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return okResponse(req, bytes.NewReader(body)), nil
+			})
+			stream := newUnaryTestStreamClient(&http.Client{Transport: rt}, 1)
+			got, err := stream.Read(context.Background(), &ReadOptions{SeqNum: Uint64(7)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Records) == 0 {
+				got.Records = nil
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got records %+v and tail %+v, want %+v and %+v", got.Records, got.Tail, tc.want.Records, tc.want.Tail)
+			}
+		})
+	}
+}
+
 func TestUnaryCallRetriesTruncatedResponseBody(t *testing.T) {
 	tests := []struct {
 		name string
