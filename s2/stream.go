@@ -2,7 +2,6 @@ package s2
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -72,13 +71,23 @@ func setStreamConfigHeader(headers http.Header, config *StreamConfig) error {
 		return nil
 	}
 
-	encoded, err := json.Marshal(config)
+	encoded, err := marshalRequestJSON(config, "stream config")
 	if err != nil {
-		return newValidationError(fmt.Sprintf("encode stream config: %v", err))
+		return err
 	}
 
 	headers.Set(s2StreamConfigHeader, string(encoded))
 	return nil
+}
+
+// validateStreamConfig fails if config cannot be sent, so a call fails at
+// once rather than on its first request.
+func validateStreamConfig(config *StreamConfig) error {
+	if config == nil {
+		return nil
+	}
+	_, err := marshalRequestJSON(config, "stream config")
+	return err
 }
 
 func (s *StreamClient) getHTTPClient() *http.Client {

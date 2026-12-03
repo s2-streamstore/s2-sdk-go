@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -22,6 +23,9 @@ type AccountMetricsArgs struct {
 	End *time.Time `json:"end,omitempty"`
 	// Interval to aggregate over for timeseries metric sets.
 	Interval *TimeseriesInterval `json:"interval,omitempty"`
+	// Access token IDs, as a repeated parameter. Between 1 and 50 are required
+	// for the `token-activity` metric set.
+	TokenIDs []AccessTokenID `json:"token_id,omitempty"`
 }
 
 type BasinMetricsArgs struct {
@@ -75,10 +79,17 @@ func (m *MetricsClient) account(ctx context.Context, op opScope, args *AccountMe
 	if args == nil {
 		return nil, newValidationError("account metrics args cannot be nil")
 	}
-	if err := validateMetricsInterval(args.Interval); err != nil {
+	if err := validateMetricSet(args.Set, AccountMetricSetActiveBasins, AccountMetricSetAccountOps, AccountMetricSetEstimatedBillableUsage, AccountMetricSetTokenActivity); err != nil {
 		return nil, err
 	}
-	return m.fetchMetrics(ctx, op, fmt.Sprintf("%s/metrics", m.client.baseURL), string(args.Set), args.Start, args.End, args.Interval)
+	// Token IDs are checked like any other, so a bad one fails before a
+	// request.
+	for _, id := range args.TokenIDs {
+		if err := validateAccessTokenID(id); err != nil {
+			return nil, err
+		}
+	}
+	return m.fetchMetrics(ctx, op, fmt.Sprintf("%s/metrics", m.client.baseURL), string(args.Set), args.Start, args.End, args.Interval, args.TokenIDs)
 }
 
 // Basin returns a basin metric set.
@@ -103,14 +114,11 @@ func (m *MetricsClient) basin(ctx context.Context, op opScope, args *BasinMetric
 	if err := validateBasinName(BasinName(args.Basin)); err != nil {
 		return nil, err
 	}
-	if err := validateMetricsInterval(args.Interval); err != nil {
+	if err := validateMetricSet(args.Set, BasinMetricSetStorage, BasinMetricSetAppendOps, BasinMetricSetReadOps, BasinMetricSetReadThroughput, BasinMetricSetAppendThroughput, BasinMetricSetBasinOps); err != nil {
 		return nil, err
 	}
-	if args.Set == BasinMetricSetStorage && args.Interval != nil && *args.Interval != "" && *args.Interval != TimeseriesIntervalHour {
-		return nil, newValidationError("basin storage metrics only support hour interval")
-	}
 	endpoint := fmt.Sprintf("%s/metrics/%s", m.client.baseURL, url.PathEscape(args.Basin))
-	return m.fetchMetrics(ctx, op, endpoint, string(args.Set), args.Start, args.End, args.Interval)
+	return m.fetchMetrics(ctx, op, endpoint, string(args.Set), args.Start, args.End, args.Interval, nil)
 }
 
 // Stream returns a stream metric set.
@@ -138,24 +146,18 @@ func (m *MetricsClient) stream(ctx context.Context, op opScope, args *StreamMetr
 	if err := validateStreamName(StreamName(args.Stream)); err != nil {
 		return nil, err
 	}
-	if err := validateMetricsInterval(args.Interval); err != nil {
+	if err := validateMetricSet(args.Set, StreamMetricSetStorage); err != nil {
 		return nil, err
-	}
-	if args.Set == StreamMetricSetStorage && args.Interval != nil && *args.Interval != "" && *args.Interval != TimeseriesIntervalMinute {
-		return nil, newValidationError("stream storage metrics only support minute interval")
 	}
 	endpoint := fmt.Sprintf("%s/metrics/%s/%s",
 		m.client.baseURL,
 		url.PathEscape(args.Basin),
 		url.PathEscape(args.Stream),
 	)
-	return m.fetchMetrics(ctx, op, endpoint, string(args.Set), args.Start, args.End, args.Interval)
+	return m.fetchMetrics(ctx, op, endpoint, string(args.Set), args.Start, args.End, args.Interval, nil)
 }
 
-func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint string, set string, start, end *time.Time, interval *TimeseriesInterval) (*MetricSetResponse, error) {
-	if set == "" {
-		return nil, newValidationError("metrics set must be provided")
-	}
+func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint string, set string, start, end *time.Time, interval *TimeseriesInterval, tokenIDs []AccessTokenID) (*MetricSetResponse, error) {
 	// Snapshot query parameters before retries so caller mutations have no effect (spec C10).
 	q := url.Values{}
 	q.Set("set", set)
@@ -174,6 +176,9 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 	}
 	if interval != nil && *interval != "" {
 		q.Set("interval", string(*interval))
+	}
+	for _, id := range tokenIDs {
+		q.Add("token_id", string(id))
 	}
 	rawQuery := q.Encode()
 
@@ -235,14 +240,11 @@ func metricsTimestamp(name string, t time.Time) (uint32, error) {
 	return uint32(secs), nil
 }
 
-func validateMetricsInterval(interval *TimeseriesInterval) error {
-	if interval == nil || *interval == "" {
-		return nil
+// validateMetricSet fails if set is not one of known. Metric sets are only
+// sent, never returned, so they are closed (spec F3).
+func validateMetricSet[S ~string](set S, known ...S) error {
+	if !slices.Contains(known, set) {
+		return newValidationError(fmt.Sprintf("unrecognized metric set %q", set))
 	}
-	switch *interval {
-	case TimeseriesIntervalMinute, TimeseriesIntervalHour, TimeseriesIntervalDay:
-		return nil
-	default:
-		return newValidationError(fmt.Sprintf("invalid metrics interval: %q", *interval))
-	}
+	return nil
 }

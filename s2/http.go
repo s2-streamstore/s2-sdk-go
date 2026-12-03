@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,11 +43,26 @@ func snapshotBody(body interface{}) (interface{}, error) {
 	if body == nil {
 		return nil, nil
 	}
-	data, err := json.Marshal(body)
+	data, err := marshalRequestJSON(body, "request body")
 	if err != nil {
-		return nil, newValidationError(fmt.Sprintf("cannot marshal request body: %v", err))
+		return nil, err
 	}
 	return json.RawMessage(data), nil
+}
+
+// marshalRequestJSON encodes v, part of a request. It fails with a
+// [ValidationError], which explains itself when a field cannot be sent, such
+// as a union of a kind this SDK version does not recognize.
+func marshalRequestJSON(v any, what string) ([]byte, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		var validationErr *ValidationError
+		if errors.As(err, &validationErr) {
+			return nil, validationErr
+		}
+		return nil, newValidationError(fmt.Sprintf("cannot marshal %s: %v", what, err))
+	}
+	return data, nil
 }
 
 func (h *httpClient) request(ctx context.Context, method, path string, body interface{}, result interface{}) error {

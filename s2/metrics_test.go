@@ -169,3 +169,112 @@ func TestMetricSampleJSONRoundTrips(t *testing.T) {
 		t.Fatalf("round trip gave %+v, want %+v", got, want)
 	}
 }
+
+func TestAccountMetricsSendsEachTokenID(t *testing.T) {
+	var query url.Values
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		query = req.URL.Query()
+		return jsonResponse(http.StatusOK, "", `{"values":[{"record":{"name":"token","timestamp":60,"fields":{"outcome":"allowed"}}}]}`), nil
+	})
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  testEndpoints,
+		HTTPClient: &http.Client{Transport: rt},
+	})
+	resp, err := client.Metrics.Account(context.Background(), &AccountMetricsArgs{
+		Set:      AccountMetricSetTokenActivity,
+		TokenIDs: []AccessTokenID{"token-a", "token-b"},
+	})
+	if err != nil {
+		t.Fatalf("account metrics: %v", err)
+	}
+	if got := query["token_id"]; len(got) != 2 || got[0] != "token-a" || got[1] != "token-b" {
+		t.Fatalf("token_id query is %q, want [token-a token-b]", got)
+	}
+	if record := resp.Values[0].Record; record == nil || record.Fields["outcome"] != "allowed" {
+		t.Fatalf("unexpected metrics: %+v", resp.Values)
+	}
+}
+
+// spec: r1 F3
+func TestMetricsRejectUnknownSets(t *testing.T) {
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected request %s", req.URL)
+		return jsonResponse(http.StatusOK, "", `{"values":[]}`), nil
+	})
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  testEndpoints,
+		HTTPClient: &http.Client{Transport: rt},
+	})
+	ctx := context.Background()
+	_, accountErr := client.Metrics.Account(ctx, &AccountMetricsArgs{Set: "some-future-set"})
+	_, basinErr := client.Metrics.Basin(ctx, &BasinMetricsArgs{Basin: "my-basin", Set: "some-future-set"})
+	_, streamErr := client.Metrics.Stream(ctx, &StreamMetricsArgs{Basin: "my-basin", Stream: "s", Set: "some-future-set"})
+	for name, err := range map[string]error{"account": accountErr, "basin": basinErr, "stream": streamErr} {
+		var validationErr *ValidationError
+		if !errors.As(err, &validationErr) {
+			t.Errorf("%s metrics: got %v, want a ValidationError", name, err)
+		}
+	}
+}
+
+// spec: r1 F2
+func TestMetricsSendUnknownIntervalByName(t *testing.T) {
+	var interval string
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		interval = req.URL.Query().Get("interval")
+		return jsonResponse(http.StatusOK, "", `{"values":[]}`), nil
+	})
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  testEndpoints,
+		HTTPClient: &http.Client{Transport: rt},
+	})
+	future := TimeseriesInterval("week")
+	ctx := context.Background()
+	calls := map[string]func() error{
+		"account": func() error {
+			_, err := client.Metrics.Account(ctx, &AccountMetricsArgs{Set: AccountMetricSetAccountOps, Interval: &future})
+			return err
+		},
+		"basin storage": func() error {
+			_, err := client.Metrics.Basin(ctx, &BasinMetricsArgs{Basin: "my-basin", Set: BasinMetricSetStorage, Interval: &future})
+			return err
+		},
+		"stream storage": func() error {
+			_, err := client.Metrics.Stream(ctx, &StreamMetricsArgs{Basin: "my-basin", Stream: "s", Set: StreamMetricSetStorage, Interval: &future})
+			return err
+		},
+	}
+	for name, call := range calls {
+		interval = ""
+		if err := call(); err != nil {
+			t.Fatalf("%s metrics: %v", name, err)
+		}
+		if interval != "week" {
+			t.Fatalf("%s metrics: interval query is %q, want week", name, interval)
+		}
+	}
+}
+
+// spec: r1 D4
+func TestRecordMetricJSONRoundTrips(t *testing.T) {
+	data := `{"name":"r","timestamp":60,"fields":{"k":"v"}}`
+	var record RecordMetric
+	if err := json.Unmarshal([]byte(data), &record); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !record.Timestamp.Equal(time.Unix(60, 0)) {
+		t.Fatalf("timestamp is %v, want 60 seconds after the epoch", record.Timestamp)
+	}
+	out, err := json.Marshal(record)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if string(out) != data {
+		t.Fatalf("marshaled %s, want %s", out, data)
+	}
+	for _, bad := range []string{`{"name":"r","timestamp":-1,"fields":{}}`, `{"name":"r","fields":{}}`} {
+		if err := json.Unmarshal([]byte(bad), &record); err == nil {
+			t.Errorf("unmarshal %s: want an error", bad)
+		}
+	}
+}

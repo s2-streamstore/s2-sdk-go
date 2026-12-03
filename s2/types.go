@@ -67,6 +67,11 @@ const (
 	AccountMetricSetActiveBasins           AccountMetricSet = "active-basins"
 	AccountMetricSetAccountOps             AccountMetricSet = "account-ops"
 	AccountMetricSetEstimatedBillableUsage AccountMetricSet = "estimated-billable-usage"
+	// One RecordMetric per given access token, outcome and source address,
+	// for its most recent use. Covers up to the 10 most recently used
+	// addresses per token and outcome, and leaves out tokens with no recorded
+	// use. May lag by a couple of minutes.
+	AccountMetricSetTokenActivity AccountMetricSet = "token-activity"
 )
 
 const (
@@ -163,6 +168,10 @@ type ResourceSet struct {
 	// Match all resources that start with this prefix.
 	// Use an empty string to match all resource.
 	Prefix *string `json:"prefix,omitempty"`
+	// Wire tag of a kind this SDK version does not recognize, if any. No other
+	// field is set then. Sending a value with Unknown set fails with a
+	// [ValidationError].
+	Unknown string `json:"-"`
 }
 
 // Access permissions at operation group level.
@@ -213,10 +222,12 @@ type LocationInfo struct {
 }
 
 // How the account can reach a location over a private network. Exactly one kind applies.
-// A kind this SDK version does not know leaves every field unset.
 type PrivateNet struct {
 	// AWS PrivateLink.
 	Aws *AwsPrivateNet `json:"aws,omitempty"`
+	// Wire tag of a kind this SDK version does not recognize, if any. No other
+	// field is set then.
+	Unknown string `json:"-"`
 }
 
 type AwsPrivateNet struct {
@@ -276,6 +287,10 @@ type RetentionPolicy struct {
 	Age *uint64 `json:"age,omitempty"`
 	// Retain records unless explicitly trimmed.
 	Infinite *InfiniteRetention `json:"infinite,omitempty"`
+	// Wire tag of a kind this SDK version does not recognize, if any. No other
+	// field is set then. Sending a value with Unknown set fails with a
+	// [ValidationError].
+	Unknown string `json:"-"`
 }
 
 // Retain records unless explicitly trimmed.
@@ -507,9 +522,9 @@ func (s *MetricSample) UnmarshalJSON(data []byte) error {
 	if len(pair) != 2 {
 		return fmt.Errorf("metric sample %s is not a [timestamp, value] pair", data)
 	}
-	secs, err := strconv.ParseUint(string(pair[0]), 10, 32)
+	timestamp, err := decodeMetricTimestamp(pair[0])
 	if err != nil {
-		return fmt.Errorf("metric timestamp %s is not whole Unix seconds from 0 to %d", pair[0], uint32(math.MaxUint32))
+		return err
 	}
 	var value *float64
 	if err := json.Unmarshal(pair[1], &value); err != nil {
@@ -518,7 +533,48 @@ func (s *MetricSample) UnmarshalJSON(data []byte) error {
 	if value == nil {
 		return fmt.Errorf("metric sample %s has no value", data)
 	}
-	*s = MetricSample{Timestamp: time.Unix(int64(secs), 0).UTC(), Value: *value}
+	*s = MetricSample{Timestamp: timestamp, Value: *value}
+	return nil
+}
+
+// decodeMetricTimestamp decodes a metric timestamp in whole Unix epoch
+// seconds.
+func decodeMetricTimestamp(raw json.RawMessage) (time.Time, error) {
+	secs, err := strconv.ParseUint(string(raw), 10, 32)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("metric timestamp %s is not whole Unix seconds from 0 to %d", raw, uint32(math.MaxUint32))
+	}
+	return time.Unix(int64(secs), 0).UTC(), nil
+}
+
+type recordMetricJSON struct {
+	Name      string            `json:"name"`
+	Timestamp json.RawMessage   `json:"timestamp"`
+	Fields    map[string]string `json:"fields"`
+}
+
+// MarshalJSON encodes r with its timestamp in whole Unix epoch seconds, as
+// the API does.
+func (r RecordMetric) MarshalJSON() ([]byte, error) {
+	return json.Marshal(recordMetricJSON{
+		Name:      r.Name,
+		Timestamp: strconv.AppendInt(nil, r.Timestamp.Unix(), 10),
+		Fields:    r.Fields,
+	})
+}
+
+// UnmarshalJSON decodes r from the API, where its timestamp is in whole Unix
+// epoch seconds.
+func (r *RecordMetric) UnmarshalJSON(data []byte) error {
+	var v recordMetricJSON
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	timestamp, err := decodeMetricTimestamp(v.Timestamp)
+	if err != nil {
+		return err
+	}
+	*r = RecordMetric{Name: v.Name, Timestamp: timestamp, Fields: v.Fields}
 	return nil
 }
 
@@ -531,6 +587,21 @@ type Metric struct {
 	Gauge *GaugeMetric `json:"gauge,omitempty"`
 	// Set of string labels.
 	Label *LabelMetric `json:"label,omitempty"`
+	// Named set of string attributes observed at a point in time.
+	Record *RecordMetric `json:"record,omitempty"`
+	// Wire tag of a kind this SDK version does not recognize, if any. No other
+	// field is set then.
+	Unknown string `json:"-"`
+}
+
+// Named set of string attributes observed at a point in time.
+type RecordMetric struct {
+	// Record name.
+	Name string `json:"name"`
+	// Timestamp of the record, in whole seconds.
+	Timestamp time.Time `json:"timestamp"`
+	// Named string attributes of the record.
+	Fields map[string]string `json:"fields"`
 }
 
 type MetricSetResponse struct {
@@ -774,17 +845,23 @@ type NetworkPolicy struct {
 }
 
 // What a token may be used from over the public path. Exactly one kind applies.
-// A kind this SDK version does not know leaves every field unset.
 type PublicNetPolicy struct {
 	// Source addresses that may use the token. Between 1 and 32.
 	Cidrs []string `json:"cidrs,omitempty"`
+	// Wire tag of a kind this SDK version does not recognize, if any. No other
+	// field is set then. Sending a value with Unknown set fails with a
+	// [ValidationError].
+	Unknown string `json:"-"`
 }
 
 // Private networks a token may be used through. Exactly one kind applies.
-// A kind this SDK version does not know leaves every field unset.
 type PrivateNetPolicy struct {
 	// AWS PrivateLink.
 	Aws *AwsPrivateNetPolicy `json:"aws,omitempty"`
+	// Wire tag of a kind this SDK version does not recognize, if any. No other
+	// field is set then. Sending a value with Unknown set fails with a
+	// [ValidationError].
+	Unknown string `json:"-"`
 }
 
 type AwsPrivateNetPolicy struct {

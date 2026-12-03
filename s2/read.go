@@ -95,7 +95,7 @@ func validateReadOptions(opts *ReadOptions) error {
 	if starts > 1 {
 		return newValidationError("set at most one of seq_num, timestamp, and tail_offset")
 	}
-	return nil
+	return validateStreamConfig(opts.StreamConfig)
 }
 
 func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch, error) {
