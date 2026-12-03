@@ -103,6 +103,7 @@ if err != nil {
 - Setting more than one of `SeqNum`, `Timestamp`, and `TailOffset` fails with `*ValidationError`, for `Read` and `ReadSession`. Before, the server rejected the request.
 - If you start at a sequence number without `Clamp`, `NextReadPosition()` returns that number before you read anything, with a `Timestamp` of 0. For other starts it stays nil until the server reports a position.
 - `ReadSession` fails with `*ValidationError` if `Count` or `Bytes` is 0.
+- `ReadOptions.IgnoreCommandRecords` is removed, as reads return each batch as the server sent it. To skip command records, check `record.IsCommandRecord()`.
 - `ReadOptions.RetryPolicy` is new. `ReadRetryPolicyUnbounded` makes `Read` and `ReadSession` ignore `RetryConfig.MaxAttempts` and retry every retryable failure. The default, `ReadRetryPolicyBudgeted`, keeps the old behavior.
 
 #### Before

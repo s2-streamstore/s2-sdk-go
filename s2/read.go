@@ -40,10 +40,6 @@ type ReadOptions struct {
 	// Start reading from the tail if the requested position is beyond it.
 	// Otherwise, a `416 Range Not Satisfiable` response is returned.
 	Clamp *bool `json:"clamp,omitempty"`
-	// Whether to filter out command records from read results.
-	// Filtering is performed client-side.
-	// Defaults to false.
-	IgnoreCommandRecords bool `json:"-"`
 	// Stream configuration to apply if the stream is created on read.
 	// Unset fields inherit the basin's default stream configuration.
 	// Ignored if the stream already exists.
@@ -135,10 +131,8 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 	}
 
 	var streamConfig *StreamConfig
-	ignoreCommandRecords := false
 	if opts != nil {
 		streamConfig = cloneStreamConfigPtr(opts.StreamConfig)
-		ignoreCommandRecords = opts.IgnoreCommandRecords
 	}
 
 	client := s.basinClient.httpClient
@@ -178,10 +172,6 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 
 	if err != nil {
 		return nil, err
-	}
-
-	if ignoreCommandRecords {
-		batch.filterCommandRecords()
 	}
 
 	return batch, nil

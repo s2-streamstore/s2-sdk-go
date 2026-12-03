@@ -281,8 +281,6 @@ func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome
 			continue
 		}
 
-		// Count every record toward limits and the resume cursor, including
-		// command records filtered out of delivery.
 		var meteredBytes uint64
 		for _, record := range batch.Records {
 			meteredBytes += MeteredSequencedRecordBytes(record)
@@ -293,23 +291,8 @@ func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome
 			tail: batch.Tail,
 			end:  StreamPosition{SeqNum: last.SeqNum + 1, Timestamp: last.Timestamp},
 		}
-		if r.baseOpts != nil && r.baseOpts.IgnoreCommandRecords {
-			batch.filterCommandRecords()
-		}
 		fetched.records = batch.Records
 		r.afterBatch()
-
-		if len(fetched.records) == 0 {
-			r.applyBatchEnd(fetched)
-			if r.attempt == nil && r.limitsReached() {
-				r.end(nil)
-				return nil, fetchEnded
-			}
-			if stopWhenCaughtUp && r.IsCaughtUp() {
-				return nil, fetchedCaughtUp
-			}
-			continue
-		}
 		return fetched, fetchedRecords
 	}
 }

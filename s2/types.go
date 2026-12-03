@@ -678,17 +678,6 @@ type ReadBatch struct {
 	Tail *StreamPosition `json:"tail,omitempty"`
 }
 
-// Removes command records from the batch in place.
-func (b *ReadBatch) filterCommandRecords() {
-	filtered := b.Records[:0]
-	for _, r := range b.Records {
-		if !r.IsCommandRecord() {
-			filtered = append(filtered, r)
-		}
-	}
-	b.Records = filtered
-}
-
 // Record to be appended to a stream.
 type AppendRecord struct {
 	// Timestamp for this record.
