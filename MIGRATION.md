@@ -102,6 +102,7 @@ if err != nil {
 - A `416` response no longer changes `NextReadPosition()`, `LastObservedTail()`, or `IsCaughtUp()`. It always ends the session with an error, `*ReadUnwrittenError` when the response includes the tail, even on a request that resumes after a retry. Before, a resumed `416` could end the session with no error.
 - Setting more than one of `SeqNum`, `Timestamp`, and `TailOffset` fails with `*ValidationError`, for `Read` and `ReadSession`. Before, the server rejected the request.
 - If you start at a sequence number without `Clamp`, `NextReadPosition()` returns that number before you read anything, with a `Timestamp` of 0. For other starts it stays nil until the server reports a position.
+- `ReadSession` fails with `*ValidationError` if `Count` or `Bytes` is 0.
 
 #### Before
 ```go
@@ -257,6 +258,60 @@ for batch, err := range batches {
 
 If the records are already in a slice, `s2.BatchIter(slices.Values(records), opts)` needs no channel.
 
+### Listing all basins, streams, access tokens, and network policies
+
+- `ListAll(ctx, args)` replaces `Iter`, and returns an `iter.Seq2` you range over. `BasinsIterator`, `StreamsIterator`, `AccessTokenIterator` and `NetworkPolicyIterator` are gone.
+- `ListAll` takes its own args, such as `ListAllBasinsArgs`, with `Prefix` and `StartAfter` but no `Limit`. `IncludeDeleted` moves from `ListBasinsArgs` and `ListStreamsArgs` to `ListAllBasinsArgs` and `ListAllStreamsArgs`.
+- `ListAll` yields a `*ProtocolError` and stops if the server returns a page that does not move past the `StartAfter` sent for it.
+
+#### Before
+```go
+it := client.Basins.Iter(ctx, &s2.ListBasinsArgs{Prefix: "my-"})
+for it.Next() {
+    fmt.Println(it.Value().Name)
+}
+if err := it.Err(); err != nil {
+    return err
+}
+```
+
+#### After
+```go
+for basin, err := range client.Basins.ListAll(ctx, &s2.ListAllBasinsArgs{Prefix: "my-"}) {
+    if err != nil {
+        return err
+    }
+    fmt.Println(basin.Name)
+}
+```
+
+### Numbers and dates
+
+- `ReadOptions.TailOffset` is a `*uint64` and `ReadOptions.Wait` a `*uint32`. `RetentionPolicy.Age` and `MinAgeSecs` are `*uint64`. Use `s2.Uint64(n)`, `s2.Uint32(n)` or `s2.Ptr`. Check variables for negative values before converting them, since `uint64(x)` turns a negative `x` into a huge number.
+- Appending a batch whose `MatchSeqNum` plus its number of records is past the largest `uint64` fails with `*ValidationError`.
+- Metrics `Start` and `End` are `*time.Time`. Any fraction of a second is dropped, and a time before 1970 or at or after `2106-02-07T06:28:16Z` fails with `*ValidationError`.
+- `MetricSample` has `Timestamp time.Time` and `Value float64` fields, in place of a `[2]float64`. If the server returns a timestamp outside that range, or a sample that is not a timestamp and a value, the metrics call fails with `*ProtocolError`.
+
+#### Before
+```go
+now := time.Now().Unix()
+start := now - 3600
+metrics, err := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{
+    Set: s2.AccountMetricSetAccountOps, Start: &start, End: &now,
+})
+// metrics.Values[0].Accumulation.Values[0][0] is Unix seconds
+```
+
+#### After
+```go
+now := time.Now()
+start := now.Add(-time.Hour)
+metrics, err := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{
+    Set: s2.AccountMetricSetAccountOps, Start: &start, End: &now,
+})
+// metrics.Values[0].Accumulation.Values[0].Timestamp is a time.Time
+```
+
 ## Client Initialization
 
 ### Before
@@ -320,13 +375,11 @@ info, err := client.CreateBasin(ctx, &s2.CreateBasinRequest{
 ### After
 ```go
 // List basins
-iter := client.Basins.Iter(ctx, nil)
-for iter.Next() {
-    basin := iter.Value()
+for basin, err := range client.Basins.ListAll(ctx, nil) {
+    if err != nil {
+        return err
+    }
     // ...
-}
-if err := iter.Err(); err != nil {
-    return err
 }
 
 // Create basin
@@ -351,9 +404,10 @@ info, err := basinClient.CreateStream(ctx, &s2.CreateStreamRequest{
 ### After
 ```go
 // List streams
-iter := basinClient.Streams.Iter(ctx, nil)
-for iter.Next() {
-    stream := iter.Value()
+for stream, err := range basinClient.Streams.ListAll(ctx, nil) {
+    if err != nil {
+        return err
+    }
     // ...
 }
 
