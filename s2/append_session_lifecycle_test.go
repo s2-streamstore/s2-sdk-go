@@ -728,10 +728,11 @@ func TestTicketsReturnTheSameOutcomeToEveryAwait(t *testing.T) {
 	batchCh <- &inflightResult{ack: ack}
 	close(batchCh)
 	batch := &Ticket{ackCh: batchCh}
-	recordCh := make(chan *producerOutcome, 1)
-	recordCh <- &producerOutcome{indexedAck: &IndexedAppendAck{batchAck: ack}}
+	recordAck := &RecordAck{SeqNum: 0, Batch: *ack}
+	recordCh := make(chan *recordOutcome, 1)
+	recordCh <- &recordOutcome{ack: recordAck}
 	close(recordCh)
-	record := &RecordSubmitTicket{ackCh: recordCh}
+	record := &RecordTicket{ackCh: recordCh}
 
 	var wg sync.WaitGroup
 	for range 8 {
@@ -744,7 +745,7 @@ func TestTicketsReturnTheSameOutcomeToEveryAwait(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			if got, err := record.Ack(ctx); err != nil || got.BatchAppendAck() != ack {
+			if got, err := record.Ack(ctx); err != nil || got != recordAck {
 				t.Errorf("record ticket: got ack=%v err=%v", got, err)
 			}
 		}()
@@ -783,10 +784,10 @@ func TestTicketCanceledAwaitLeavesOutcomeForLaterAwaits(t *testing.T) {
 			func() { ch <- &inflightResult{err: want}; close(ch) })
 	})
 	t.Run("record", func(t *testing.T) {
-		ch := make(chan *producerOutcome, 1)
-		ticket := &RecordSubmitTicket{ackCh: ch}
+		ch := make(chan *recordOutcome, 1)
+		ticket := &RecordTicket{ackCh: ch}
 		check(t, func(ctx context.Context) error { _, err := ticket.Ack(ctx); return err },
-			func() { ch <- &producerOutcome{err: want}; close(ch) })
+			func() { ch <- &recordOutcome{err: want}; close(ch) })
 	})
 }
 

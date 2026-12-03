@@ -24,19 +24,13 @@ func main() {
 	}
 
 	stream := basin.Stream("<your-stream>")
-	session, err := stream.AppendSession(ctx, nil)
-
-	if err != nil {
-		log.Fatalf("open append session: %v", err)
-	}
-
-	defer session.Close()
-
-	batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{
-		Linger:     1000 * time.Millisecond,
-		MaxRecords: 100,
+	producer, err := stream.Producer(ctx, &s2.ProducerOptions{
+		Linger:          s2.Ptr(1000 * time.Millisecond),
+		MaxBatchRecords: 100,
 	})
-	producer := s2.NewProducer(ctx, batcher, session)
+	if err != nil {
+		log.Fatalf("open producer: %v", err)
+	}
 
 	defer producer.Close()
 
@@ -48,18 +42,11 @@ func main() {
 		go func(n int) {
 			defer wg.Done()
 
-			fut, err := producer.Submit(s2.AppendRecord{
+			ticket, err := producer.Submit(ctx, s2.AppendRecord{
 				Body: []byte(fmt.Sprintf("batched message #%d", n)),
 			})
 			if err != nil {
 				log.Printf("submit error: %v", err)
-
-				return
-			}
-
-			ticket, err := fut.Wait(ctx)
-			if err != nil {
-				log.Printf("enqueue error: %v", err)
 
 				return
 			}
@@ -70,7 +57,7 @@ func main() {
 
 				return
 			}
-			log.Printf("ack: seqNum=%d", ack.SeqNum())
+			log.Printf("ack: seqNum=%d", ack.SeqNum)
 		}(i + 1)
 
 		time.Sleep(5 * time.Millisecond)

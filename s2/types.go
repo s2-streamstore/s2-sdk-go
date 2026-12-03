@@ -640,6 +640,36 @@ type BatchingOptions struct {
 	ChannelBuffer int
 }
 
+// ProducerOptions configures a [Producer] and the append session it opens.
+type ProducerOptions struct {
+	// How long a batch waits for more records after its first record is
+	// accepted. Defaults to 5ms; 0 sends each batch as soon as it is started.
+	// Must not be negative.
+	Linger *time.Duration
+	// Maximum number of records in a batch. Defaults to 1000; must be 1 to
+	// 1000.
+	MaxBatchRecords int
+	// Maximum metered bytes in a batch. Defaults to 1 MiB; must be 8 bytes to
+	// 1 MiB.
+	MaxBatchBytes uint64
+	// Fencing token set on every batch, if any. At most 36 bytes.
+	FencingToken *string
+	// match_seq_num of the first batch, if any. Each later batch's
+	// match_seq_num follows from the records before it.
+	MatchSeqNum *uint64
+	// Metered bytes of accepted records, including those still waiting in a
+	// batch, that may await acks before Submit waits for capacity. Defaults to
+	// 5 MiB; must be at least 1 MiB and at least twice MaxBatchBytes.
+	MaxUnackedBytes uint64
+	// Retry configuration for the session. Fields left unset keep the
+	// client's values.
+	RetryConfig *RetryConfig
+	// Stream configuration to apply if the stream is created on append.
+	// Unset fields inherit the basin's default stream configuration.
+	// Ignored if the stream already exists.
+	StreamConfig *StreamConfig
+}
+
 type AppendSessionOptions struct {
 	// Metered bytes of accepted batches that may await acks before Submit
 	// waits for capacity. Defaults to 5 MiB; must be at least 1 MiB.

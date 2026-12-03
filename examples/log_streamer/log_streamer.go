@@ -110,32 +110,28 @@ func NewLogStreamer(ctx context.Context, logger *slog.Logger, streamClient *s2.S
 func (ls *LogStreamer) Start() error {
 	ls.logger.Info("starting log streamer")
 
-	session, err := ls.streamClient.AppendSession(ls.ctx, nil)
-	if err != nil {
-		ls.logger.Error("failed to start S2 append session", "error", err)
-
-		return fmt.Errorf("failed to start append session: %w", err)
-	}
-
-	batcher := s2.NewBatcher(ls.ctx, &s2.BatchingOptions{
-		MaxRecords: ls.batchSize,
-		Linger:     ls.lingerTime,
+	producer, err := ls.streamClient.Producer(ls.ctx, &s2.ProducerOptions{
+		MaxBatchRecords: ls.batchSize,
+		Linger:          s2.Ptr(ls.lingerTime),
 	})
-	producer := s2.NewProducer(ls.ctx, batcher, session)
+	if err != nil {
+		ls.logger.Error("failed to start S2 producer", "error", err)
+
+		return fmt.Errorf("failed to start producer: %w", err)
+	}
 
 	ls.wg.Add(1)
 
-	go ls.sendLogs(producer, session)
+	go ls.sendLogs(producer)
 
 	ls.logger.Info("log streamer started successfully")
 
 	return nil
 }
 
-func (ls *LogStreamer) sendLogs(producer *s2.Producer, session *s2.AppendSession) {
+func (ls *LogStreamer) sendLogs(producer *s2.Producer) {
 	defer ls.wg.Done()
 	defer producer.Close()
-	defer session.Close()
 
 	ls.logger.Info("starting log sender goroutine")
 
@@ -162,7 +158,7 @@ func (ls *LogStreamer) sendLogs(producer *s2.Producer, session *s2.AppendSession
 				continue
 			}
 
-			fut, err := producer.Submit(record)
+			ticket, err := producer.Submit(ls.ctx, record)
 			if err != nil {
 				ls.logger.Error("failed to submit log record to producer",
 					"error", err,
@@ -172,14 +168,6 @@ func (ls *LogStreamer) sendLogs(producer *s2.Producer, session *s2.AppendSession
 			}
 
 			go func(msg string) {
-				ticket, err := fut.Wait(ls.ctx)
-				if err != nil {
-					ls.logger.Error("failed to enqueue log record",
-						"error", err,
-						"message", msg)
-
-					return
-				}
 				ack, err := ticket.Ack(ls.ctx)
 				if err != nil {
 					ls.logger.Error("failed to get ack for log record",
@@ -189,7 +177,7 @@ func (ls *LogStreamer) sendLogs(producer *s2.Producer, session *s2.AppendSession
 					return
 				}
 				ls.logger.Debug("received acknowledgment from S2",
-					"seq_num", ack.SeqNum())
+					"seq_num", ack.SeqNum)
 			}(logEntry.Message)
 		}
 	}

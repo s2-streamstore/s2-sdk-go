@@ -182,31 +182,32 @@ Unary Append
 
 # Batching with Producer
 
-Group records based on the amount collected or a linger time:
+Group records into batches by count, size, or a linger time:
 
-	session, _ := stream.AppendSession(ctx, nil)
-	defer session.Close()
-
-	batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{
-		Linger:     100 * time.Millisecond,  // flush after 100ms
-		MaxRecords: 500,                      // or after 500 records
+	producer, _ := stream.Producer(ctx, &s2.ProducerOptions{
+		Linger:          s2.Ptr(100 * time.Millisecond), // send after 100ms
+		MaxBatchRecords: 500,                            // or after 500 records
 	})
-	producer := s2.NewProducer(ctx, batcher, session)
-	defer producer.Close()
 
+	tickets := make([]*s2.RecordTicket, 0, 1000)
 	for i := 0; i < 1000; i++ {
-		future, _ := producer.Submit(s2.AppendRecord{
+		ticket, err := producer.Submit(ctx, s2.AppendRecord{
 			Body: []byte(fmt.Sprintf("record %d", i)),
 		})
-		go func(f *s2.RecordSubmitFuture) {
-			ticket, _ := f.Wait(ctx)
-			ack, err := ticket.Ack(ctx)
-			if err != nil {
-				log.Printf("ack error: %v", err)
-				return
-			}
-			log.Printf("seq: %d", ack.SeqNum())
-		}(future)
+		if err != nil {
+			log.Fatal(err)
+		}
+		tickets = append(tickets, ticket)
+	}
+	for _, ticket := range tickets {
+		ack, err := ticket.Ack(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("seq: %d", ack.SeqNum)
+	}
+	if err := producer.Close(); err != nil {
+		log.Fatal(err)
 	}
 
 # Managing Basins and Streams

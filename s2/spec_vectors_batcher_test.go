@@ -67,7 +67,7 @@ func TestSpecVectorsBatcher(t *testing.T) {
 
 		end := outcomeClean
 		for _, record := range records {
-			if err := batcher.Add(record, nil); err != nil {
+			if err := batcher.Add(record); err != nil {
 				end = openOutcome(err)
 				break
 			}

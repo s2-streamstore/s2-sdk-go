@@ -16,7 +16,6 @@ type Batcher struct {
 	mu              sync.Mutex
 	buffer          []AppendRecord
 	bufferBytes     uint64
-	recordMeta      []recordMeta
 	timer           *time.Timer
 	timerSeq        uint64
 	closed          bool
@@ -35,50 +34,7 @@ type Batcher struct {
 // BatchOutput represents a flushed batch ready for appending.
 type BatchOutput struct {
 	// Input contains the records to append.
-	Input      *AppendInput
-	recordMeta []recordMeta
-	barrier    chan<- error
-}
-
-type recordMeta struct {
-	index    int
-	resultCh chan *producerOutcome
-	permit   *producerPermit
-}
-
-func (m recordMeta) resolve(outcome *producerOutcome) {
-	if m.resultCh == nil {
-		return
-	}
-	select {
-	case m.resultCh <- outcome:
-		close(m.resultCh)
-	default:
-	}
-}
-
-func (b *Batcher) flushForBackpressure() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.closed {
-		return newSessionClosedError(nil)
-	}
-	return b.flushLocked()
-}
-
-func (b *Batcher) shutdownCause() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.closeErr != nil {
-		return b.closeErr
-	}
-	if b.closed || b.closing.Load() {
-		return newSessionClosedError(nil)
-	}
-	if err := b.ctx.Err(); err != nil {
-		return newAbortedError(err)
-	}
-	return newSessionClosedError(nil)
+	Input *AppendInput
 }
 
 func applyBatchingDefaults(opts *BatchingOptions) *BatchingOptions {
@@ -135,11 +91,7 @@ func NewBatcher(ctx context.Context, opts *BatchingOptions) *Batcher {
 }
 
 // Adds a record to the current batch.
-func (b *Batcher) Add(record AppendRecord, resultCh chan *producerOutcome) error {
-	return b.addWithPermit(record, resultCh, nil)
-}
-
-func (b *Batcher) addWithPermit(record AppendRecord, resultCh chan *producerOutcome, permit *producerPermit) error {
+func (b *Batcher) Add(record AppendRecord) error {
 	// Checked before mu, which a flush blocked on a full Batches may hold.
 	if b.closing.Load() {
 		return newSessionClosedError(nil)
@@ -172,13 +124,8 @@ func (b *Batcher) addWithPermit(record AppendRecord, resultCh chan *producerOutc
 		}
 	}
 
-	index := len(b.buffer)
 	b.buffer = append(b.buffer, rec)
 	b.bufferBytes += recordBytes
-
-	if resultCh != nil {
-		b.recordMeta = append(b.recordMeta, recordMeta{index: index, resultCh: resultCh, permit: permit})
-	}
 
 	if len(b.buffer) >= b.opts.MaxRecords || b.bufferBytes >= b.opts.MaxMeteredBytes {
 		return b.flushLocked()
@@ -238,45 +185,12 @@ func (b *Batcher) takeBatchLocked() *BatchOutput {
 		FencingToken: b.opts.FencingToken,
 	}
 
-	meta := b.recordMeta
-	b.recordMeta = nil
-
-	return &BatchOutput{Input: input, recordMeta: meta}
+	return &BatchOutput{Input: input}
 }
 
 func (b *Batcher) send(output *BatchOutput) error {
 	select {
 	case b.batchesCh <- output:
-		return nil
-	case <-b.ctx.Done():
-		err := newAbortedError(b.ctx.Err())
-		releaseProducerPermits(output.recordMeta)
-		for _, m := range output.recordMeta {
-			m.resolve(&producerOutcome{err: err})
-		}
-		return err
-	}
-}
-
-// flushBarrier atomically emits the current partial batch and orders a
-// producer barrier after it. Holding mu across both sends prevents a
-// concurrent Add from landing between the batch and its barrier.
-func (b *Batcher) flushBarrier(barrier chan<- error) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	if b.closed {
-		return newSessionClosedError(nil)
-	}
-	if err := b.flushLocked(); err != nil {
-		return err
-	}
-	if err := b.ctx.Err(); err != nil {
-		return newAbortedError(err)
-	}
-
-	select {
-	case b.batchesCh <- &BatchOutput{barrier: barrier}:
 		return nil
 	case <-b.ctx.Done():
 		return newAbortedError(b.ctx.Err())

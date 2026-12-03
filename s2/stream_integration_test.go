@@ -3464,37 +3464,25 @@ func TestProducer_BytesRoundTrip(t *testing.T) {
 	}
 
 	stream := basin.Stream(streamName)
-	session, err := stream.AppendSession(ctx, nil)
+	producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: 1})
 	if err != nil {
-		t.Fatalf("AppendSession failed: %v", err)
+		t.Fatalf("Producer failed: %v", err)
 	}
-	defer session.Close()
-
-	batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{
-		MaxRecords:    1,
-		Linger:        5 * time.Millisecond,
-		ChannelBuffer: 10,
-	})
-	producer := s2.NewProducer(ctx, batcher, session)
 	defer producer.Close()
 
 	payload := []byte{0x00, 0x01, 0x02, 0xff}
-	future, err := producer.Submit(s2.AppendRecord{Body: payload})
+	ticket, err := producer.Submit(ctx, s2.AppendRecord{Body: payload})
 	if err != nil {
 		t.Fatalf("submit failed: %v", err)
-	}
-	ticket, err := future.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait failed: %v", err)
 	}
 	ack, err := ticket.Ack(ctx)
 	if err != nil {
 		t.Fatalf("ack failed: %v", err)
 	}
-	t.Logf("Appended seq_num=%d", ack.SeqNum())
+	t.Logf("Appended seq_num=%d", ack.SeqNum)
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(ack.SeqNum()),
+		SeqNum: s2.Uint64(ack.SeqNum),
 		Count:  s2.Uint64(1),
 	})
 	if err != nil {
@@ -3522,18 +3510,10 @@ func TestProducer_GaplessReadSession(t *testing.T) {
 	}
 
 	stream := basin.Stream(streamName)
-	session, err := stream.AppendSession(ctx, nil)
+	producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: 4})
 	if err != nil {
-		t.Fatalf("AppendSession failed: %v", err)
+		t.Fatalf("Producer failed: %v", err)
 	}
-	defer session.Close()
-
-	batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{
-		MaxRecords:    4,
-		Linger:        5 * time.Millisecond,
-		ChannelBuffer: 100,
-	})
-	producer := s2.NewProducer(ctx, batcher, session)
 	defer producer.Close()
 
 	const total = 20
@@ -3550,12 +3530,7 @@ func TestProducer_GaplessReadSession(t *testing.T) {
 	appendErrCh := make(chan error, 1)
 	go func() {
 		for i := range total {
-			future, err := producer.Submit(s2.AppendRecord{Body: []byte(fmt.Sprintf("rec-%d", i))})
-			if err != nil {
-				appendErrCh <- err
-				return
-			}
-			ticket, err := future.Wait(ctx)
+			ticket, err := producer.Submit(ctx, s2.AppendRecord{Body: []byte(fmt.Sprintf("rec-%d", i))})
 			if err != nil {
 				appendErrCh <- err
 				return

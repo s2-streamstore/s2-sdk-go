@@ -14,10 +14,10 @@ func TestBatcher_FlushOnMaxRecords(t *testing.T) {
 		ChannelBuffer: 10,
 	})
 
-	if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("a")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
-	if err := batcher.Add(AppendRecord{Body: []byte("b")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("b")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 
@@ -26,7 +26,7 @@ func TestBatcher_FlushOnMaxRecords(t *testing.T) {
 		t.Fatalf("expected 2 records, got %d", got)
 	}
 
-	if err := batcher.Add(AppendRecord{Body: []byte("c")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("c")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 	batcher.Close()
@@ -47,10 +47,10 @@ func TestBatcher_FlushOnMaxBytes(t *testing.T) {
 		ChannelBuffer:   10,
 	})
 
-	if err := batcher.Add(rec, nil); err != nil {
+	if err := batcher.Add(rec); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
-	if err := batcher.Add(rec, nil); err != nil {
+	if err := batcher.Add(rec); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 	batcher.Close()
@@ -71,7 +71,7 @@ func TestBatcher_LingerFlush(t *testing.T) {
 		ChannelBuffer: 10,
 	})
 
-	if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("a")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 
@@ -95,7 +95,7 @@ func TestBatcher_StaleTimerCallbackDoesNotFlushNewBatch(t *testing.T) {
 	})
 	defer batcher.Close()
 
-	if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("a")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 	staleTimerSeq := batcher.timerSeq
@@ -106,7 +106,7 @@ func TestBatcher_StaleTimerCallbackDoesNotFlushNewBatch(t *testing.T) {
 		t.Fatalf("expected first batch to contain record a, got %+v", first.Input.Records)
 	}
 
-	if err := batcher.Add(AppendRecord{Body: []byte("b")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("b")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 	currentTimer := batcher.timer
@@ -145,7 +145,7 @@ func TestBatcher_CloseFlushesRemaining(t *testing.T) {
 		ChannelBuffer: 10,
 	})
 
-	if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("a")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 	batcher.Close()
@@ -162,7 +162,7 @@ func TestBatcher_OversizedRecordRejected(t *testing.T) {
 		MaxMeteredBytes: 10,
 	})
 
-	err := batcher.Add(AppendRecord{Body: make([]byte, 100)}, nil)
+	err := batcher.Add(AppendRecord{Body: make([]byte, 100)})
 	if err == nil {
 		t.Fatalf("expected error for oversized record")
 	}
@@ -177,7 +177,7 @@ func TestBatcher_FencingTokenPropagation(t *testing.T) {
 		Linger:       time.Hour,
 	})
 
-	if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("a")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 	batch := <-batcher.Batches()
@@ -197,13 +197,13 @@ func TestBatcher_MatchSeqNumAutoIncrements(t *testing.T) {
 		ChannelBuffer: 10,
 	})
 
-	if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("a")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
-	if err := batcher.Add(AppendRecord{Body: []byte("b")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("b")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
-	if err := batcher.Add(AppendRecord{Body: []byte("c")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("c")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 	batcher.Close()
@@ -245,10 +245,10 @@ func TestBatcher_PipeToAppendSession(t *testing.T) {
 	})
 	session := &fakeAppendSession{}
 
-	if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("a")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
-	if err := batcher.Add(AppendRecord{Body: []byte("b")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("b")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 	first := <-batcher.Batches()
@@ -256,7 +256,7 @@ func TestBatcher_PipeToAppendSession(t *testing.T) {
 		t.Fatalf("expected first match_seq_num=7, got %v", first.Input.MatchSeqNum)
 	}
 
-	if err := batcher.Add(AppendRecord{Body: []byte("c")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("c")}); err != nil {
 		t.Fatalf("add failed: %v", err)
 	}
 	batcher.Close()
@@ -292,45 +292,6 @@ func TestBatcher_PipeToAppendSession(t *testing.T) {
 	}
 }
 
-// flushLocked must resolve pending result channels with the context error
-// when its send to batchesCh loses the select to b.ctx.Done(); otherwise
-// callers waiting on the per-record outcome would block forever.
-func TestBatcher_FlushOnCtxCancelResolvesPending(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	batcher := NewBatcher(ctx, &BatchingOptions{
-		MaxRecords:    10,
-		Linger:        time.Hour,
-		ChannelBuffer: 1,
-	})
-
-	if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
-		t.Fatalf("add 1: %v", err)
-	}
-	batcher.Flush()
-
-	resultCh := make(chan *producerOutcome, 1)
-	if err := batcher.Add(AppendRecord{Body: []byte("b")}, resultCh); err != nil {
-		t.Fatalf("add 2: %v", err)
-	}
-
-	cancel()
-	batcher.Flush()
-
-	select {
-	case outcome, ok := <-resultCh:
-		if !ok {
-			t.Fatal("resultCh closed without payload")
-		}
-		if outcome == nil || !isAborted(outcome.err, context.Canceled) {
-			t.Fatalf("resultCh got %+v, want AbortedError", outcome)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("resultCh never resolved on ctx cancellation; flushLocked dropped the batch")
-	}
-}
-
 // flushLocked must not advance the match sequence number when its send to
 // batchesCh loses the select to b.ctx.Done(): the batch was never enqueued, so
 // advancing would leave the client ahead of the server and trigger
@@ -348,7 +309,7 @@ func TestBatcher_FlushOnCtxCancelDoesNotAdvanceSeqNum(t *testing.T) {
 	})
 
 	// First batch fills the single-slot channel; nobody drains it.
-	if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("a")}); err != nil {
 		t.Fatalf("add 1: %v", err)
 	}
 	batcher.Flush()
@@ -358,7 +319,7 @@ func TestBatcher_FlushOnCtxCancelDoesNotAdvanceSeqNum(t *testing.T) {
 
 	// Second batch cannot be enqueued (channel full) and the context is done,
 	// so the send loses the select and the batch is dropped.
-	if err := batcher.Add(AppendRecord{Body: []byte("b")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("b")}); err != nil {
 		t.Fatalf("add 2: %v", err)
 	}
 	cancel()
@@ -381,12 +342,12 @@ func TestBatcher_AddReportsRecordsDroppedOnCancel(t *testing.T) {
 		Linger:        time.Hour,
 		ChannelBuffer: 1,
 	})
-	if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
+	if err := batcher.Add(AppendRecord{Body: []byte("a")}); err != nil {
 		t.Fatalf("add 1: %v", err)
 	}
 
 	addErr := make(chan error, 1)
-	go func() { addErr <- batcher.Add(AppendRecord{Body: []byte("b")}, nil) }()
+	go func() { addErr <- batcher.Add(AppendRecord{Body: []byte("b")}) }()
 
 	// Let the second Add block on the full channel before canceling.
 	time.Sleep(50 * time.Millisecond)
@@ -427,11 +388,11 @@ func TestBatcher_CloseWaitsForConsumerWithoutBlockingOthers(t *testing.T) {
 				Linger:        tc.linger,
 				ChannelBuffer: 1,
 			})
-			if err := batcher.Add(AppendRecord{Body: []byte("a")}, nil); err != nil {
+			if err := batcher.Add(AppendRecord{Body: []byte("a")}); err != nil {
 				t.Fatalf("add a: %v", err)
 			}
 			batcher.Flush()
-			if err := batcher.Add(AppendRecord{Body: []byte("b")}, nil); err != nil {
+			if err := batcher.Add(AppendRecord{Body: []byte("b")}); err != nil {
 				t.Fatalf("add b: %v", err)
 			}
 			time.Sleep(tc.wait)
@@ -445,7 +406,7 @@ func TestBatcher_CloseWaitsForConsumerWithoutBlockingOthers(t *testing.T) {
 			added := make(chan error, 1)
 			go func() {
 				time.Sleep(20 * time.Millisecond)
-				added <- batcher.Add(AppendRecord{Body: []byte("c")}, nil)
+				added <- batcher.Add(AppendRecord{Body: []byte("c")})
 			}()
 			select {
 			case err := <-added:

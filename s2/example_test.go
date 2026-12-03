@@ -85,43 +85,34 @@ func ExampleProducer() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	session, err := stream.AppendSession(ctx, nil)
-	if err != nil {
-		log.Fatalf("open append session: %v", err)
-	}
-	defer session.Close()
-
-	batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{
-		Linger:     100 * time.Millisecond,
-		MaxRecords: 500,
+	producer, err := stream.Producer(ctx, &s2.ProducerOptions{
+		Linger:          s2.Ptr(100 * time.Millisecond),
+		MaxBatchRecords: 500,
 	})
-	producer := s2.NewProducer(ctx, batcher, session)
-	defer producer.Close()
+	if err != nil {
+		log.Fatalf("open producer: %v", err)
+	}
 
+	tickets := make([]*s2.RecordTicket, 0, 100)
 	for i := range 100 {
-		fut, err := producer.Submit(s2.AppendRecord{
+		ticket, err := producer.Submit(ctx, s2.AppendRecord{
 			Body: []byte(fmt.Sprintf("record %d", i)),
 		})
 		if err != nil {
 			log.Fatalf("producer submit: %v", err)
 		}
-
-		go func(f *s2.RecordSubmitFuture) {
-			ticket, err := f.Wait(ctx)
-			if err != nil {
-				log.Printf("enqueue error: %v", err)
-				return
-			}
-			ack, err := ticket.Ack(ctx)
-			if err != nil {
-				log.Printf("ack error: %v", err)
-				return
-			}
-			fmt.Printf("ack: seqNum=%d\n", ack.SeqNum())
-		}(fut)
+		tickets = append(tickets, ticket)
 	}
-
-	time.Sleep(time.Second)
+	for _, ticket := range tickets {
+		ack, err := ticket.Ack(ctx)
+		if err != nil {
+			log.Fatalf("ack error: %v", err)
+		}
+		fmt.Printf("ack: seqNum=%d\n", ack.SeqNum)
+	}
+	if err := producer.Close(); err != nil {
+		log.Fatalf("close producer: %v", err)
+	}
 }
 
 func ExampleTicket_Ack() {

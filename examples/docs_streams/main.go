@@ -85,18 +85,15 @@ func main() {
 
 	{
 		// ANCHOR: producer
-		session, _ := stream.AppendSession(ctx, nil)
-		batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{
-			Linger: 5 * time.Millisecond,
+		producer, _ := stream.Producer(ctx, &s2.ProducerOptions{
+			Linger: s2.Ptr(5 * time.Millisecond),
 		})
-		producer := s2.NewProducer(ctx, batcher, session)
 
 		// Submit individual records
-		fut, _ := producer.Submit(s2.AppendRecord{Body: []byte("my event")})
-		ticket, _ := fut.Wait(ctx)
+		ticket, _ := producer.Submit(ctx, s2.AppendRecord{Body: []byte("my event")})
 		ack, _ := ticket.Ack(ctx)
 
-		fmt.Printf("Record durable at seqNum %d\n", ack.SeqNum())
+		fmt.Printf("Record durable at seqNum %d\n", ack.SeqNum)
 
 		producer.Close()
 		// ANCHOR_END: producer
