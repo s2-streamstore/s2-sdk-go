@@ -8,42 +8,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-type fakeAppendSession struct {
-	nextSeq   uint64
-	submitErr error
-}
-
-func (f *fakeAppendSession) submitAsync(input *AppendInput) (*submitFuture, error) {
-	if f.submitErr != nil {
-		return nil, f.submitErr
-	}
-	batchSize := len(input.Records)
-	start := f.nextSeq
-	f.nextSeq += uint64(batchSize)
-
-	ack := &AppendAck{
-		Start: StreamPosition{SeqNum: start},
-		End:   StreamPosition{SeqNum: start + uint64(batchSize)},
-		Tail:  StreamPosition{SeqNum: start + uint64(batchSize)},
-	}
-
-	ticketCh := make(chan *Ticket, 1)
-	errCh := make(chan error, 1)
-	ackCh := make(chan *inflightResult, 1)
-
-	ticketCh <- &Ticket{ackCh: ackCh}
-	go func() {
-		ackCh <- &inflightResult{ack: ack}
-		close(ackCh)
-	}()
-
-	return &submitFuture{ticketCh: ticketCh, errCh: errCh}, nil
-}
-
-func (f *fakeAppendSession) Close() error {
-	return nil
-}
-
 var testEndpoints = &Endpoints{Account: "http://account.test", Basin: "http://basin.test"}
 
 func newTestClient(t testing.TB, opts *ClientOptions) *Client {

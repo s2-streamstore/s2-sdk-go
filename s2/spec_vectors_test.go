@@ -169,18 +169,6 @@ func newRecordingClient(t testing.TB) (*Client, *requestRecorder) {
 	return client, rec
 }
 
-// catchPanic turns a panic from f into an error that never counts as a
-// ValidationError, since C2 requires construction to return one.
-func catchPanic(f func()) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("panicked: %v", r)
-		}
-	}()
-	f()
-	return nil
-}
-
 // sendOutcome classifies a call that sends a request once its input is valid.
 func sendOutcome(err error, rec *requestRecorder) string {
 	sent := len(rec.take())

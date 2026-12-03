@@ -1,0 +1,188 @@
+package s2
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// nextBatch ranges over batches in the background and returns its first
+// result, failing the test if none arrives in time.
+func nextBatch(t *testing.T, batches func(func(*AppendInput, error) bool)) (*AppendInput, error) {
+	t.Helper()
+	type result struct {
+		batch *AppendInput
+		err   error
+	}
+	got := make(chan result, 1)
+	go func() {
+		for batch, err := range batches {
+			got <- result{batch, err}
+			return
+		}
+		close(got)
+	}()
+	select {
+	case r, ok := <-got:
+		if !ok {
+			t.Fatal("iteration ended without a batch")
+		}
+		return r.batch, r.err
+	case <-time.After(5 * time.Second):
+		t.Fatal("no batch arrived")
+		return nil, nil
+	}
+}
+
+// spec: r1 A5
+func TestBatchLinger(t *testing.T) {
+	linger := 50 * time.Millisecond
+	records := make(chan AppendRecord, 1)
+	records <- AppendRecord{Body: []byte("a")}
+	batches, err := Batch(context.Background(), records, &BatchingOptions{Linger: &linger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	batch, err := nextBatch(t, batches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed < linger {
+		t.Fatalf("batch came after %v, before the %v linger", elapsed, linger)
+	}
+	if len(batch.Records) != 1 {
+		t.Fatalf("got %d records, want 1", len(batch.Records))
+	}
+}
+
+func TestBatchZeroLingerTakesWaitingRecords(t *testing.T) {
+	linger := time.Duration(0)
+	records := make(chan AppendRecord, 3)
+	for range 3 {
+		records <- AppendRecord{Body: []byte("a")}
+	}
+	batches, err := Batch(context.Background(), records, &BatchingOptions{Linger: &linger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := nextBatch(t, batches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Records) != 3 {
+		t.Fatalf("got %d records, want the 3 that were waiting", len(batch.Records))
+	}
+}
+
+// spec: r1 T8
+func TestBatchCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	records := make(chan AppendRecord)
+	linger := time.Hour
+	batches, err := Batch(ctx, records, &BatchingOptions{Linger: &linger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		// The send completes once Batch has read the record into a batch.
+		records <- AppendRecord{Body: []byte("a")}
+		cancel()
+	}()
+	batch, err := nextBatch(t, batches)
+	if batch != nil {
+		t.Fatal("got a batch after cancel, want the partial batch dropped")
+	}
+	var aborted *AbortedError
+	if !errors.As(err, &aborted) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want an AbortedError wrapping context.Canceled", err)
+	}
+	if !strings.HasPrefix(err.Error(), "batch: ") {
+		t.Fatalf("got %q, want it to name the batch operation", err)
+	}
+}
+
+// spec: r1 E7
+func TestBatchingErrorsNameTheOperation(t *testing.T) {
+	invalid := &BatchingOptions{MaxBatchBytes: 7}
+	_, batchErr := Batch(context.Background(), nil, invalid)
+	_, iterErr := BatchIter(nil, invalid)
+	_, accErr := NewBatchAccumulator(invalid)
+	acc, err := NewBatchAccumulator(&BatchingOptions{MaxBatchBytes: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pushErr := acc.Push(AppendRecord{Body: []byte("a")})
+	batches, err := BatchIter(slices.Values([]AppendRecord{{Body: make([]byte, MaxBatchMeteredBytes)}}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recordErr error
+	for _, err := range batches {
+		recordErr = err
+	}
+
+	for _, tc := range []struct {
+		err    error
+		prefix string
+	}{
+		{batchErr, "batch: "},
+		{iterErr, "batch_iter: "},
+		{accErr, "batch_accumulator: "},
+		{pushErr, "batch_accumulator: "},
+		{recordErr, "batch_iter: "},
+	} {
+		var validation *ValidationError
+		if !errors.As(tc.err, &validation) || !strings.HasPrefix(tc.err.Error(), tc.prefix) {
+			t.Errorf("got %v, want a ValidationError starting %q", tc.err, tc.prefix)
+		}
+	}
+}
+
+// spec: r1 A5c
+func TestBatchAccumulator(t *testing.T) {
+	// Two 9-byte records leave 7 bytes, too few for any record.
+	acc, err := NewBatchAccumulator(&BatchingOptions{MaxBatchBytes: 25, MatchSeqNum: Ptr(uint64(5))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	push := func(body string) bool {
+		t.Helper()
+		pushed, err := acc.Push(AppendRecord{Body: []byte(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pushed
+	}
+
+	body := []byte("a")
+	if _, err := acc.Push(AppendRecord{Body: body}); err != nil {
+		t.Fatal(err)
+	}
+	body[0] = 'x'
+	push("b")
+	if !acc.IsFull() || acc.Len() != 2 || acc.MeteredBytes() != 18 {
+		t.Fatalf("got full=%v len=%d bytes=%d, want a full batch of 2 records and 18 bytes", acc.IsFull(), acc.Len(), acc.MeteredBytes())
+	}
+	if push("c") {
+		t.Fatal("pushed a record into a full batch")
+	}
+
+	batch := acc.Take()
+	if len(batch.Records) != 2 || string(batch.Records[0].Body) != "a" || *batch.MatchSeqNum != 5 {
+		t.Fatalf("got %+v, want records a and b at match_seq_num 5", batch)
+	}
+	if acc.Take() != nil {
+		t.Fatal("Take on an empty accumulator returned a batch")
+	}
+
+	push("c")
+	acc.Clear()
+	push("d")
+	if got := *acc.Take().MatchSeqNum; got != 7 {
+		t.Fatalf("got match_seq_num %d after Clear, want 7", got)
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"iter"
+	"slices"
 	"testing"
 	"time"
 )
@@ -35,21 +37,38 @@ type batcherExpect struct {
 	End string `json:"end"`
 }
 
-// spec: r1 A2, A5, A5b, D5
+// spec: r1 A2, A5, A5b, A5c, D5
 func TestSpecVectorsBatcher(t *testing.T) {
+	// A long linger, so a batch completes only by size or input end.
+	linger := time.Minute
+	batchers := []struct {
+		name  string
+		batch func([]AppendRecord, *BatchingOptions) (iter.Seq2[*AppendInput, error], error)
+	}{
+		{"Batch", func(records []AppendRecord, opts *BatchingOptions) (iter.Seq2[*AppendInput, error], error) {
+			ch := make(chan AppendRecord, len(records))
+			for _, record := range records {
+				ch <- record
+			}
+			close(ch)
+			return Batch(context.Background(), ch, opts)
+		}},
+		{"BatchIter", func(records []AppendRecord, opts *BatchingOptions) (iter.Seq2[*AppendInput, error], error) {
+			return BatchIter(slices.Values(records), opts)
+		}},
+	}
 	runVectors(t, "batcher.json", func(t *testing.T, c batcherVector) {
 		if string(c.InputEnd) != `"clean"` {
-			t.Skip("the batcher takes records that are already built, so its input can't fail upstream")
+			t.Skip("Go batching takes records that are already built, so its input can't fail upstream")
 		}
 		want := c.expect(t)
 
-		// A long linger, so a batch completes only by size or input end.
-		opts := &BatchingOptions{Linger: time.Minute, FencingToken: c.Options.FencingToken}
+		opts := &BatchingOptions{Linger: &linger, FencingToken: c.Options.FencingToken}
 		if c.Options.MaxBatchRecords != nil {
-			opts.MaxRecords = *c.Options.MaxBatchRecords
+			opts.MaxBatchRecords = *c.Options.MaxBatchRecords
 		}
 		if c.Options.MaxBatchBytes != nil {
-			opts.MaxMeteredBytes = *c.Options.MaxBatchBytes
+			opts.MaxBatchBytes = *c.Options.MaxBatchBytes
 		}
 		opts.MatchSeqNum = c.Options.MatchSeqNum.optionalUint64(t)
 		// Distinct body bytes let the checks below tell records apart
@@ -60,52 +79,80 @@ func TestSpecVectorsBatcher(t *testing.T) {
 			records[i] = AppendRecord{Body: body, Timestamp: r.Timestamp.optionalUint64(t)}
 		}
 
-		var batcher *Batcher
-		if err := catchPanic(func() { batcher = NewBatcher(context.Background(), opts) }); err != nil {
-			t.Fatalf("NewBatcher: %v", err)
-		}
-
-		end := outcomeClean
-		for _, record := range records {
-			if err := batcher.Add(record); err != nil {
-				end = openOutcome(err)
-				break
-			}
-		}
-		// After an error, the batcher itself must drop the partial batch
-		// (A5b), so Close must not emit it.
-		batcher.Close()
-		var got []*AppendInput
-		for batch := range batcher.Batches() {
-			got = append(got, batch.Input)
-		}
-
-		if end != want.End {
-			t.Errorf("end: got %s, want %s", end, want.End)
-		}
-		if len(got) != len(want.Batches) {
-			t.Fatalf("got %d batches, want %d", len(got), len(want.Batches))
-		}
-		for i, batch := range got {
-			wantBatch := want.Batches[i]
-			if len(batch.Records) != len(wantBatch.Records) {
-				t.Errorf("batch %d: got %d records, want records %v", i, len(batch.Records), wantBatch.Records)
-				continue
-			}
-			for j, index := range wantBatch.Records {
-				gotRecord, wantRecord := batch.Records[j], records[index]
-				if !bytes.Equal(gotRecord.Body, wantRecord.Body) || fmtUint64(gotRecord.Timestamp) != fmtUint64(wantRecord.Timestamp) || len(gotRecord.Headers) != 0 {
-					t.Errorf("batch %d record %d: does not match input record %d", i, j, index)
+		for _, batcher := range batchers {
+			t.Run(batcher.name, func(t *testing.T) {
+				batches, err := batcher.batch(records, opts)
+				if err != nil {
+					t.Fatalf("%s: %v", batcher.name, err)
 				}
-			}
-			if got, want := fmtUint64(batch.MatchSeqNum), fmtUint64(wantBatch.MatchSeqNum.optionalUint64(t)); got != want {
-				t.Errorf("batch %d: got match_seq_num %s, want %s", i, got, want)
-			}
-			if got, want := fmtToken(batch.FencingToken), fmtToken(wantBatch.FencingToken); got != want {
-				t.Errorf("batch %d: got fencing_token %s, want %s", i, got, want)
-			}
+				end := outcomeClean
+				var got []*AppendInput
+				for batch, err := range batches {
+					if err != nil {
+						end = openOutcome(err)
+						break
+					}
+					got = append(got, batch)
+				}
+				checkBatches(t, records, got, end, want)
+			})
 		}
 	})
+}
+
+func checkBatches(t *testing.T, records []AppendRecord, got []*AppendInput, end string, want batcherExpect) {
+	t.Helper()
+	if end != want.End {
+		t.Errorf("end: got %s, want %s", end, want.End)
+	}
+	if len(got) != len(want.Batches) {
+		t.Fatalf("got %d batches, want %d", len(got), len(want.Batches))
+	}
+	for i, batch := range got {
+		wantBatch := want.Batches[i]
+		if len(batch.Records) != len(wantBatch.Records) {
+			t.Errorf("batch %d: got %d records, want records %v", i, len(batch.Records), wantBatch.Records)
+			continue
+		}
+		for j, index := range wantBatch.Records {
+			gotRecord, wantRecord := batch.Records[j], records[index]
+			if !bytes.Equal(gotRecord.Body, wantRecord.Body) || fmtUint64(gotRecord.Timestamp) != fmtUint64(wantRecord.Timestamp) || len(gotRecord.Headers) != 0 {
+				t.Errorf("batch %d record %d: does not match input record %d", i, j, index)
+			}
+		}
+		if got, want := fmtUint64(batch.MatchSeqNum), fmtUint64(wantBatch.MatchSeqNum.optionalUint64(t)); got != want {
+			t.Errorf("batch %d: got match_seq_num %s, want %s", i, got, want)
+		}
+		if got, want := fmtToken(batch.FencingToken), fmtToken(wantBatch.FencingToken); got != want {
+			t.Errorf("batch %d: got fencing_token %s, want %s", i, got, want)
+		}
+	}
+}
+
+// expectBatchingOpens opens every API that batches records with opts, and
+// checks each outcome against want.
+func expectBatchingOpens(t *testing.T, opts BatchingOptions, want string) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := Batch(ctx, nil, &opts)
+	expectOutcome(t, "Batch", openOutcome(err), want)
+	_, err = BatchIter(nil, &opts)
+	expectOutcome(t, "BatchIter", openOutcome(err), want)
+	_, err = NewBatchAccumulator(&opts)
+	expectOutcome(t, "NewBatchAccumulator", openOutcome(err), want)
+
+	client, _ := newRecordingClient(t)
+	producer, err := client.Basin("my-basin").Stream("s").Producer(ctx, &ProducerOptions{
+		Linger:          opts.Linger,
+		MaxBatchRecords: opts.MaxBatchRecords,
+		MaxBatchBytes:   opts.MaxBatchBytes,
+		FencingToken:    opts.FencingToken,
+		MatchSeqNum:     opts.MatchSeqNum,
+	})
+	if producer != nil {
+		_ = producer.Close()
+	}
+	expectOutcome(t, "Producer", openOutcome(err), want)
 }
 
 // expect takes the if_representable branch, since a uint64 represents every

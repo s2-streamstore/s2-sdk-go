@@ -268,6 +268,36 @@ func TestAppendSession_SubmitOrderSurvivesBackpressure(t *testing.T) {
 	}
 }
 
+// spec: r1 C10
+func TestAppendSession_SubmitCopiesInput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	transport := newTransportSession(stream, &signalWriteCloser{signal: make(chan struct{}, 1)})
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		return transport, nil
+	}
+	session, err := stream.AppendSession(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	body := []byte("a")
+	if _, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: body}}}); err != nil {
+		t.Fatal(err)
+	}
+	body[0] = 'x'
+	session.inflightMu.RLock()
+	got := string(session.lastEntry.input.Records[0].Body)
+	session.inflightMu.RUnlock()
+	if got != "a" {
+		t.Fatalf("accepted batch holds %q, want the %q submitted", got, "a")
+	}
+	transport.acksCh <- &AppendAck{End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+}
+
 // spec: r1 A8c
 func TestAppendSession_AbortClosesOnSubmitWaitingForCapacity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

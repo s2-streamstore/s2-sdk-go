@@ -376,26 +376,32 @@ func cloneAppendInput(input *AppendInput) *AppendInput {
 func cloneAppendRecords(records []AppendRecord) []AppendRecord {
 	cloned := make([]AppendRecord, len(records))
 	for i, record := range records {
-		if len(record.Headers) > 0 {
-			cloned[i].Headers = make([]Header, len(record.Headers))
-			for j, h := range record.Headers {
-				cloned[i].Headers[j] = Header{
-					Name:  append([]byte(nil), h.Name...),
-					Value: append([]byte(nil), h.Value...),
-				}
+		cloned[i] = cloneAppendRecord(record)
+	}
+	return cloned
+}
+
+func cloneAppendRecord(record AppendRecord) AppendRecord {
+	var cloned AppendRecord
+	if len(record.Headers) > 0 {
+		cloned.Headers = make([]Header, len(record.Headers))
+		for j, h := range record.Headers {
+			cloned.Headers[j] = Header{
+				Name:  append([]byte(nil), h.Name...),
+				Value: append([]byte(nil), h.Value...),
 			}
 		}
+	}
 
-		if record.Timestamp != nil {
-			ts := *record.Timestamp
-			cloned[i].Timestamp = &ts
-		}
+	if record.Timestamp != nil {
+		ts := *record.Timestamp
+		cloned.Timestamp = &ts
+	}
 
-		if len(record.Body) > 0 {
-			buf := make([]byte, len(record.Body))
-			copy(buf, record.Body)
-			cloned[i].Body = buf
-		}
+	if len(record.Body) > 0 {
+		buf := make([]byte, len(record.Body))
+		copy(buf, record.Body)
+		cloned.Body = buf
 	}
 	return cloned
 }

@@ -625,19 +625,24 @@ type AppendAck struct {
 	Tail StreamPosition `json:"tail"`
 }
 
+// BatchingOptions configures [Batch], [BatchIter], and [BatchAccumulator].
 type BatchingOptions struct {
-	// Duration to wait before flushing a batch (default: 5ms). Must not be negative.
-	Linger time.Duration
-	// Maximum number of records in a batch (default: 1000, max: 1000)
-	MaxRecords int
-	// Maximum batch size in metered bytes (default: 1 MiB, max: 1 MiB)
-	MaxMeteredBytes uint64
-	// Optional sequence number to match for first batch (auto-increments for subsequent batches)
-	MatchSeqNum *uint64
-	// Optional fencing token to enforce (remains static across batches)
+	// How long a batch from [Batch] waits for more records after its first
+	// record arrives. Defaults to 5ms; 0 yields each batch once no more
+	// records are waiting. Must not be negative. [BatchIter] and
+	// [BatchAccumulator] ignore it.
+	Linger *time.Duration
+	// Maximum number of records in a batch. Defaults to 1000; must be 1 to
+	// 1000.
+	MaxBatchRecords int
+	// Maximum metered bytes in a batch. Defaults to 1 MiB; must be 8 bytes to
+	// 1 MiB.
+	MaxBatchBytes uint64
+	// Fencing token set on every batch, if any. At most 36 bytes.
 	FencingToken *string
-	// Buffer size for the internal batches channel (default: 100)
-	ChannelBuffer int
+	// match_seq_num of the first batch, if any. Each later batch's
+	// match_seq_num follows from the records before it.
+	MatchSeqNum *uint64
 }
 
 // ProducerOptions configures a [Producer] and the append session it opens.

@@ -3,17 +3,9 @@ package s2
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"sync"
 	"time"
-)
-
-const (
-	defaultLinger = 5 * time.Millisecond
-	// minBatchBytesRemaining is the smallest record, one with no body or
-	// headers. A batch with less room than this is complete (spec A5).
-	minBatchBytesRemaining = 8
 )
 
 // Producer appends records one at a time. It groups records into batches and
@@ -23,7 +15,7 @@ type Producer struct {
 	// op names the Producer in its errors (spec E7).
 	op      opScope
 	session *AppendSession
-	config  producerConfig
+	config  batchingConfig
 
 	// waitTail is closed once the latest Submit has stopped waiting for
 	// capacity. Each Submit waits on the one before it, so capacity is
@@ -54,13 +46,6 @@ type Producer struct {
 
 	closeOnce sync.Once
 	closeErr  error
-}
-
-type producerConfig struct {
-	linger          time.Duration
-	maxBatchRecords int
-	maxBatchBytes   uint64
-	fencingToken    *string
 }
 
 // producerBatch holds accepted records until they are sent as one batch and
@@ -114,33 +99,10 @@ func (s *StreamClient) Producer(ctx context.Context, opts *ProducerOptions) (*Pr
 	return p, nil
 }
 
-func applyProducerDefaults(opts *ProducerOptions) (producerConfig, *AppendSessionOptions, error) {
-	config := producerConfig{
-		linger:          defaultLinger,
-		maxBatchRecords: MaxBatchRecords,
-		maxBatchBytes:   MaxBatchMeteredBytes,
-		fencingToken:    cloneStringPtr(opts.FencingToken),
-	}
-	if opts.Linger != nil {
-		if *opts.Linger < 0 {
-			return config, nil, newValidationError("Linger must not be negative")
-		}
-		config.linger = *opts.Linger
-	}
-	if opts.MaxBatchRecords < 0 || opts.MaxBatchRecords > MaxBatchRecords {
-		return config, nil, newValidationError(fmt.Sprintf("MaxBatchRecords must be 1 to %d", MaxBatchRecords))
-	}
-	if opts.MaxBatchRecords > 0 {
-		config.maxBatchRecords = opts.MaxBatchRecords
-	}
-	if opts.MaxBatchBytes != 0 {
-		if opts.MaxBatchBytes < minBatchBytesRemaining || opts.MaxBatchBytes > MaxBatchMeteredBytes {
-			return config, nil, newValidationError(fmt.Sprintf("MaxBatchBytes must be %d to %d", minBatchBytesRemaining, MaxBatchMeteredBytes))
-		}
-		config.maxBatchBytes = opts.MaxBatchBytes
-	}
-	if opts.FencingToken != nil && len(*opts.FencingToken) > MaxFencingTokenLength {
-		return config, nil, newValidationError(fmt.Sprintf("fencing token exceeds %d bytes in length", MaxFencingTokenLength))
+func applyProducerDefaults(opts *ProducerOptions) (batchingConfig, *AppendSessionOptions, error) {
+	config, err := newBatchingConfig(opts.Linger, opts.MaxBatchRecords, opts.MaxBatchBytes, opts.FencingToken)
+	if err != nil {
+		return config, nil, err
 	}
 	maxUnackedBytes := opts.MaxUnackedBytes
 	if maxUnackedBytes == 0 {
@@ -172,12 +134,9 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	if !p.IsOpen() {
 		return nil, p.closedError()
 	}
-	size, err := validateAppendInput(&AppendInput{Records: []AppendRecord{record}})
+	size, err := p.config.validateRecord(record)
 	if err != nil {
 		return nil, err
-	}
-	if uint64(size) > p.config.maxBatchBytes {
-		return nil, newValidationError(fmt.Sprintf("record size %d bytes exceeds MaxBatchBytes %d", size, p.config.maxBatchBytes))
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -210,7 +169,7 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 		return nil, err
 	}
 	// Copy only once capacity is held, so waiting Submits hold no copies.
-	record = cloneAppendRecords([]AppendRecord{record})[0]
+	record = cloneAppendRecord(record)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// The session may have failed or been aborted while this Submit waited,
