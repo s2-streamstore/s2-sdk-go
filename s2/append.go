@@ -125,6 +125,9 @@ type transportAppendSession struct {
 	completedElsewhere int
 	// onResponse, if set, runs once the 200 response begins.
 	onResponse func()
+	// resolved, if set, is closed once the request has an outcome: an error
+	// recorded as terminalErr, or a response.
+	resolved chan struct{}
 }
 
 // errAppendHalfClosed reports that an input was not sent because the request
@@ -150,6 +153,7 @@ func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *St
 		errorsCh:     make(chan error, 1),
 		closed:       make(chan struct{}),
 		onResponse:   onResponse,
+		resolved:     make(chan struct{}),
 	}
 
 	if err := session.start(ctx); err != nil {
@@ -206,6 +210,7 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 }
 
 func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *io.PipeWriter) {
+	defer close(p.resolved)
 	resp, err := p.streamClient.getHTTPClient().Do(req)
 	if err != nil && p.isClosed() {
 		// The attempt ended and canceled the request.
@@ -331,6 +336,15 @@ func (p *transportAppendSession) writeFrame(writer io.WriteCloser, frame []byte)
 	_, err := writer.Write(frame)
 	p.finishWrite()
 	if err != nil {
+		// The transport may stop reading the request before Do returns its
+		// error, such as a refused connection. That error explains the
+		// failed write, so wait for it.
+		if p.resolved != nil {
+			select {
+			case <-p.resolved:
+			case <-p.closed:
+			}
+		}
 		if terminalErr := p.terminalError(); terminalErr != nil {
 			return terminalErr
 		}
