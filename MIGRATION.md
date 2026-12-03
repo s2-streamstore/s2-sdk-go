@@ -20,7 +20,7 @@ Every error the SDK returns now implements the `s2.S2Error` interface, and each 
   - `ErrMaxAttemptsExhausted`: a call that runs out of attempts fails with its final attempt's error.
   - `ErrTimeout`: nothing returned it.
   - The package-level `HasNoSideEffects` function: call the method on the error.
-- Canceling a context, or the context a session, Producer or Batcher was opened with, fails with `*AbortedError`. It wraps the context's error, so `errors.Is(err, context.Canceled)` still holds.
+- Canceling a context, or the context a session, Producer or `Batch` was opened with, fails with `*AbortedError`. It wraps the context's error, so `errors.Is(err, context.Canceled)` still holds.
 - Messages now name the operation, basin, stream and attempts, such as `check_tail (basin=b, stream=s) after 3 attempts: ...`. Don't parse them.
 - SDK errors are logged at debug level only.
 
@@ -156,12 +156,11 @@ ack, err := ticket.Ack(ctx)
 ### Producer
 
 - `stream.Producer(ctx, opts)` opens a Producer and the append session it owns. It replaces `NewProducer(ctx, batcher, session)`. `ProducerOptions` holds the batching options, `MaxUnackedBytes`, `RetryConfig`, and `StreamConfig`, and invalid options fail with `*ValidationError`. `MaxUnackedBytes` must be at least twice `MaxBatchBytes`.
-- Batching options are renamed from `BatchingOptions`: `MaxRecords` is now `MaxBatchRecords`, `MaxMeteredBytes` is now `MaxBatchBytes`, and `Linger` is a `*time.Duration`, so that `Ptr(0)` turns linger off. `ChannelBuffer` is gone.
+- Batching options are renamed, in `ProducerOptions` and `BatchingOptions` alike: `MaxRecords` is now `MaxBatchRecords`, `MaxMeteredBytes` is now `MaxBatchBytes`, and `Linger` is a `*time.Duration`, so that `Ptr(time.Duration(0))` turns linger off. `ChannelBuffer` is gone.
 - `Close` closes the session too. Canceling `ctx` aborts both.
 - `Submit` takes a context and returns the ticket directly: `Submit(ctx, record) (*RecordTicket, error)`. `RecordSubmitFuture` is gone, and `RecordSubmitTicket` is now `RecordTicket`.
 - `IndexedAppendAck` is now `RecordAck`, with `SeqNum` and `Batch` fields in place of the `SeqNum()` and `BatchAppendAck()` methods.
 - New accessors report the Producer's state: `IsOpen()`, `UnackedBytes()`, `UnackedRecords()`, `AckedRecords()`, and `LastAck()`.
-- `Batcher.Add` takes only the record.
 
 #### Before
 ```go
@@ -201,6 +200,62 @@ if err != nil {
 ack, err := ticket.Ack(ctx)
 seqNum := ack.SeqNum
 ```
+
+### Batching
+
+- `Batch(ctx, records, opts)` replaces `Batcher`. Send records on a channel, close it at the end of input, and range over the result for batches. Each batch is an `*AppendInput`, and `BatchOutput` is gone.
+- Invalid options fail with `*ValidationError` when `Batch` is called. `NewBatcher` panicked on a negative linger and quietly clamped other values.
+- `Batch` reads no records while you handle a batch, so it needs no `Flush`, `Close` or `ChannelBuffer`. Breaking out of the range stops it.
+- New: `BatchIter` batches an `iter.Seq[AppendRecord]` without linger, and `BatchAccumulator` builds batches one record at a time.
+
+#### Before
+```go
+batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{MaxRecords: 500})
+go func() {
+    for _, record := range records {
+        if err := batcher.Add(record); err != nil {
+            break
+        }
+    }
+    batcher.Close()
+}()
+for batch := range batcher.Batches() {
+    if _, err := session.Submit(ctx, batch.Input); err != nil {
+        return err
+    }
+}
+```
+
+#### After
+```go
+ctx, cancel := context.WithCancel(ctx)
+defer cancel() // stops the sender if we return early
+ch := make(chan s2.AppendRecord)
+go func() {
+    defer close(ch)
+    for _, record := range records {
+        select {
+        case ch <- record:
+        case <-ctx.Done():
+            return
+        }
+    }
+}()
+batches, err := s2.Batch(ctx, ch, &s2.BatchingOptions{MaxBatchRecords: 500})
+if err != nil {
+    return err
+}
+for batch, err := range batches {
+    if err != nil {
+        return err
+    }
+    if _, err := session.Submit(ctx, batch); err != nil {
+        return err
+    }
+}
+```
+
+If the records are already in a slice, `s2.BatchIter(slices.Values(records), opts)` needs no channel.
 
 ## Client Initialization
 
@@ -432,34 +487,33 @@ err = batchSender.Send(s2.AppendRecord{Body: []byte("hello")})
 
 ### After
 
-**Option 1: Using Batcher directly**
+**Option 1: Using Batch directly**
 ```go
-batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{
-    Linger:      5 * time.Millisecond,
-    MatchSeqNum: s2.Ptr(uint64(0)),
-})
-
-// Consume batches concurrently; Batches is closed once the batcher is closed
-// and its final batch has been received.
-done := make(chan struct{})
+ctx, cancel := context.WithCancel(ctx)
+defer cancel() // stops the sender if we return early
+records := make(chan s2.AppendRecord)
 go func() {
-    defer close(done)
-    for batch := range batcher.Batches() {
-        // Send batch.Input to append session
-        if _, err := session.Submit(ctx, batch.Input); err != nil {
-            log.Printf("submit: %v", err)
-        }
+    defer close(records) // ends the input, so the last batch is yielded
+    select {
+    case records <- s2.AppendRecord{Body: []byte("hello")}:
+    case <-ctx.Done():
     }
 }()
 
-// Add records
-err := batcher.Add(s2.AppendRecord{Body: []byte("hello")})
-
-// Flush remaining records, then wait for the consumer to drain them
-batcher.Close()
-<-done
+batches, err := s2.Batch(ctx, records, &s2.BatchingOptions{
+    Linger:      s2.Ptr(5 * time.Millisecond),
+    MatchSeqNum: s2.Ptr(uint64(0)),
+})
 if err != nil {
     return err
+}
+for batch, err := range batches {
+    if err != nil {
+        return err
+    }
+    if _, err := session.Submit(ctx, batch); err != nil {
+        return err
+    }
 }
 ```
 
