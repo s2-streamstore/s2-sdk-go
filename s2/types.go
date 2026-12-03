@@ -735,6 +735,15 @@ type ListAccessTokensArgs struct {
 	Limit *int `json:"limit,omitempty"`
 }
 
+type ListAllAccessTokensArgs struct {
+	// Filter to access tokens whose IDs begin with this prefix.
+	// It must not contain NUL bytes.
+	Prefix string
+	// Filter to access tokens whose IDs lexicographically start after this string.
+	// It must not contain NUL bytes.
+	StartAfter string
+}
+
 type IssueAccessTokenArgs struct {
 	// Access token ID.
 	// It must be unique to the account and between 1 and 96 bytes in length, and must not contain NUL bytes.
@@ -803,6 +812,13 @@ type ListNetworkPoliciesArgs struct {
 	Limit *int `json:"limit,omitempty"`
 }
 
+type ListAllNetworkPoliciesArgs struct {
+	// Filter to policies whose slugs begin with this prefix.
+	Prefix string
+	// Filter to policies whose slugs lexicographically start after this string.
+	StartAfter string
+}
+
 type ListNetworkPoliciesResponse struct {
 	// Matching network policies.
 	NetworkPolicies []NetworkPolicyInfo `json:"network_policies"`
@@ -829,9 +845,15 @@ type ListBasinsArgs struct {
 	StartAfter string `json:"start_after,omitempty"`
 	// Number of results, up to a maximum of 1000.
 	Limit *int `json:"limit,omitempty"`
-	// Include basins that are being deleted (default: false).
-	// Only applies to the Iter method.
-	IncludeDeleted bool `json:"-"`
+}
+
+type ListAllBasinsArgs struct {
+	// Filter to basins whose names begin with this prefix.
+	Prefix string
+	// Filter to basins whose names lexicographically start after this string.
+	StartAfter string
+	// Include basins that are being deleted.
+	IncludeDeleted bool
 }
 
 type CreateBasinArgs struct {
@@ -884,9 +906,17 @@ type ListStreamsArgs struct {
 	StartAfter string `json:"start_after,omitempty"`
 	// Number of results, up to a maximum of 1000.
 	Limit *int `json:"limit,omitempty"`
-	// Include streams that are being deleted (default: false).
-	// Only applies to the Iter method.
-	IncludeDeleted bool `json:"-"`
+}
+
+type ListAllStreamsArgs struct {
+	// Filter to streams whose names begin with this prefix.
+	// It must not contain NUL bytes.
+	Prefix string
+	// Filter to streams whose names lexicographically start after this string.
+	// It must not contain NUL bytes.
+	StartAfter string
+	// Include streams that are being deleted.
+	IncludeDeleted bool
 }
 
 type CreateStreamArgs struct {

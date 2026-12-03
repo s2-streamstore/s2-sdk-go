@@ -8,7 +8,7 @@ import (
 )
 
 // The service pages network policies by slug, while the reference tokens are bound to is `<slug>.<nonce>`.
-func TestNetworkPoliciesIterPagesBySlug(t *testing.T) {
+func TestNetworkPoliciesListAllPagesBySlug(t *testing.T) {
 	var startAfters []string
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		startAfter := req.URL.Query().Get("start_after")
@@ -26,13 +26,12 @@ func TestNetworkPoliciesIterPagesBySlug(t *testing.T) {
 		HTTPClient: &http.Client{Transport: rt, Timeout: time.Second},
 	})
 
-	var policies []NetworkPolicyInfo
-	it := client.NetworkPolicies.Iter(context.Background(), nil)
-	for it.Next() {
-		policies = append(policies, it.Value())
-	}
-	if err := it.Err(); err != nil {
-		t.Fatalf("iterate network policies: %v", err)
+	policies := make([]NetworkPolicyInfo, 0, 2)
+	for policy, err := range client.NetworkPolicies.ListAll(context.Background(), nil) {
+		if err != nil {
+			t.Fatalf("list all network policies: %v", err)
+		}
+		policies = append(policies, policy)
 	}
 
 	if len(startAfters) != 2 || startAfters[1] != "a" {

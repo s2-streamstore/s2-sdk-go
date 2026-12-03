@@ -220,9 +220,11 @@ Basins
 	})
 
 	// List basins
-	iter := client.Basins.Iter(ctx, nil)
-	for iter.Next() {
-		fmt.Println(iter.Value().Name)
+	for basin, err := range client.Basins.ListAll(ctx, nil) {
+		if err != nil {
+			return err
+		}
+		fmt.Println(basin.Name)
 	}
 
 	// Delete a basin
@@ -244,9 +246,11 @@ Streams
 	})
 
 	// List streams
-	iter := basin.Streams.Iter(ctx, nil)
-	for iter.Next() {
-		fmt.Println(iter.Value().Name)
+	for stream, err := range basin.Streams.ListAll(ctx, nil) {
+		if err != nil {
+			return err
+		}
+		fmt.Println(stream.Name)
 	}
 
 	// Delete a stream

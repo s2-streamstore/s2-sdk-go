@@ -33,9 +33,15 @@ func TestNetworkPolicy_RestrictsAccessToken(t *testing.T) {
 		t.Fatalf("Get returned %#v, created %#v", fetched, created)
 	}
 
-	it := client.NetworkPolicies.Iter(ctx, &s2.ListNetworkPoliciesArgs{Prefix: slug})
-	if !it.Next() || it.Value().ID != created.ID {
-		t.Fatalf("Iter did not return the created policy: %v", it.Err())
+	listed := false
+	for policy, err := range client.NetworkPolicies.ListAll(ctx, &s2.ListAllNetworkPoliciesArgs{Prefix: slug}) {
+		if err != nil {
+			t.Fatalf("ListAll error: %v", err)
+		}
+		listed = listed || policy.ID == created.ID
+	}
+	if !listed {
+		t.Fatal("ListAll did not return the created policy")
 	}
 
 	tokenID := uniqueTokenID("policy-token")

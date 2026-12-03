@@ -3,6 +3,7 @@ package s2
 import (
 	"context"
 	"fmt"
+	"iter"
 	"net/url"
 	"regexp"
 	"unicode/utf8"
@@ -17,22 +18,21 @@ type ensureBasinRequest struct {
 	Location *LocationName `json:"location,omitempty"`
 }
 
-// Iterator over basins returned by [BasinsClient.Iter].
-// Use Next to advance, Value to get the current item, and Err to check for errors.
-type BasinsIterator struct {
-	pager *pager[BasinInfo]
-}
-
 // List basins.
 func (b *BasinsClient) List(ctx context.Context, args *ListBasinsArgs) (*ListBasinsResponse, error) {
 	op := accountOp("list_basins", true).on(b.client)
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if args == nil {
 		args = &ListBasinsArgs{}
 	}
+	return b.list(ctx, op, *args, false)
+}
 
+// list makes one list call. With checkOrder, a page that does not advance past
+// args.StartAfter fails with a [ProtocolError].
+func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs, checkOrder bool) (*ListBasinsResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path := "/basins" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
 	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*ListBasinsResponse, error) {
@@ -49,67 +49,36 @@ func (b *BasinsClient) List(ctx context.Context, args *ListBasinsArgs) (*ListBas
 		if err != nil {
 			return nil, err
 		}
+		if checkOrder {
+			if err := checkPageAdvances(result.Basins, args.StartAfter, basinKey); err != nil {
+				return nil, err
+			}
+		}
 
 		return &result, nil
 	})
 }
 
-// Iterate over basins.
-// Limit, when set, is the page size for each underlying List call, not a total cap.
-// Iteration drains all matching basins; break out of the loop to stop early, or use [BasinsClient.List] for a capped single-page result.
-// By default, basins that are being deleted are excluded. Set IncludeDeleted to true to include them.
-func (b *BasinsClient) Iter(ctx context.Context, args *ListBasinsArgs) *BasinsIterator {
-	base := ListBasinsArgs{}
+func basinKey(basin BasinInfo) string { return string(basin.Name) }
+
+// ListAll lists every matching basin, fetching each page only when the range
+// needs it. A page that fails ends iteration with its error. Basins being
+// deleted are left out unless args.IncludeDeleted is set.
+func (b *BasinsClient) ListAll(ctx context.Context, args *ListAllBasinsArgs) iter.Seq2[BasinInfo, error] {
+	op := accountOp("list_all_basins", true).on(b.client)
+	var base ListAllBasinsArgs
 	if args != nil {
 		base = *args
 	}
-	includeDeleted := base.IncludeDeleted
-	fetch := func(ctx context.Context, startAfter string) (*pagedResponse[BasinInfo], error) {
-		params := base
-		params.StartAfter = startAfter
-		resp, err := b.List(ctx, &params)
+	return listAll(base.StartAfter, func(startAfter string) (listPage[BasinInfo], error) {
+		resp, err := b.list(ctx, op, ListBasinsArgs{Prefix: base.Prefix, StartAfter: startAfter}, true)
 		if err != nil {
-			return nil, err
+			return listPage[BasinInfo]{}, err
 		}
-		// Filter out deleted basins unless IncludeDeleted is true.
-		basins := resp.Basins
-		if !includeDeleted {
-			basins = make([]BasinInfo, 0, len(resp.Basins))
-			for _, basin := range resp.Basins {
-				if basin.DeletedAt == nil {
-					basins = append(basins, basin)
-				}
-			}
-		}
-		next := ""
-		if resp.HasMore && len(resp.Basins) > 0 {
-			next = string(resp.Basins[len(resp.Basins)-1].Name)
-		}
-		return &pagedResponse[BasinInfo]{items: basins, nextKey: next}, nil
-	}
-	p := newPager(ctx, fetch)
-	if args != nil {
-		p.startAfter = args.StartAfter
-	}
-	return &BasinsIterator{pager: p}
-}
-
-// Advances the iterator to the next basin.
-// Returns true if there is a next item, false when iteration is complete or an error occurred.
-// Call Err after iteration to check for errors.
-func (it *BasinsIterator) Next() bool {
-	return it.pager.Next()
-}
-
-// Returns the current basin. Only valid after a successful call to Next.
-func (it *BasinsIterator) Value() BasinInfo {
-	return it.pager.Value()
-}
-
-// Returns any error encountered during iteration.
-// Should be called after Next returns false to check if iteration stopped due to an error.
-func (it *BasinsIterator) Err() error {
-	return it.pager.Err()
+		return listPage[BasinInfo]{items: resp.Basins, hasMore: resp.HasMore}, nil
+	}, basinKey, func(basin BasinInfo) bool {
+		return base.IncludeDeleted || basin.DeletedAt == nil
+	})
 }
 
 // Create a basin.

@@ -291,52 +291,6 @@ func TestListBasins_LimitZero(t *testing.T) {
 	t.Logf("Listed %d basins with limit=0", len(resp.Basins))
 }
 
-func TestIterBasins_LimitZero(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	defer cancel()
-	t.Log("Testing: Iter with Limit=0 drains all basins")
-
-	client := testClient(t)
-
-	// Other suites mutate this account, so compare only basins owned by this test.
-	prefix := string(uniqueBasinName("test-iter-zero"))
-	const expectedCount = 3
-	for i := range expectedCount {
-		name := s2.BasinName(fmt.Sprintf("%s-%d", prefix, i))
-		if _, err := client.Basins.Create(ctx, s2.CreateBasinArgs{Basin: name}); err != nil {
-			t.Fatalf("Create failed: %v", err)
-		}
-		defer deleteBasin(ctx, client, name)
-		waitForBasinActive(ctx, t, client, name)
-	}
-
-	iterAll := client.Basins.Iter(ctx, &s2.ListBasinsArgs{Prefix: prefix})
-	allCount := 0
-	for iterAll.Next() {
-		allCount++
-	}
-	if err := iterAll.Err(); err != nil {
-		t.Fatalf("Iter (no limit): %v", err)
-	}
-
-	zero := 0
-	iterZero := client.Basins.Iter(ctx, &s2.ListBasinsArgs{Prefix: prefix, Limit: &zero})
-	zeroCount := 0
-	for iterZero.Next() {
-		zeroCount++
-	}
-	if err := iterZero.Err(); err != nil {
-		t.Fatalf("Iter (Limit=0): %v", err)
-	}
-
-	if allCount != expectedCount {
-		t.Errorf("Iter (no limit) returned %d basins; expected %d", allCount, expectedCount)
-	}
-	if zeroCount != expectedCount {
-		t.Errorf("Iter (Limit=0) returned %d basins; expected %d", zeroCount, expectedCount)
-	}
-}
-
 func TestListBasins_LimitExceeds1000(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
@@ -396,7 +350,7 @@ func TestListBasins_IncludesDeletingBasins(t *testing.T) {
 	t.Log("Basin already fully deleted (not in list)")
 }
 
-func TestListBasins_Iterator(t *testing.T) {
+func TestListAllBasins(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	t.Log("Testing: Iterate over basins")
@@ -415,31 +369,23 @@ func TestListBasins_Iterator(t *testing.T) {
 		waitForBasinActive(ctx, t, client, name)
 	}
 
-	limit := 2
-	iter := client.Basins.Iter(ctx, &s2.ListBasinsArgs{
-		Prefix: prefix,
-		Limit:  &limit,
-	})
-
 	count := 0
-	for iter.Next() {
-		basin := iter.Value()
+	for basin, err := range client.Basins.ListAll(ctx, &s2.ListAllBasinsArgs{Prefix: prefix}) {
+		if err != nil {
+			t.Fatalf("ListAll error: %v", err)
+		}
 		if basin.Name == "" {
 			t.Error("Basin name should not be empty")
 		}
 		count++
 	}
-
-	if err := iter.Err(); err != nil {
-		t.Fatalf("Iterator error: %v", err)
-	}
 	if count != expectedCount {
-		t.Errorf("Iter returned %d basins; expected %d", count, expectedCount)
+		t.Errorf("ListAll returned %d basins; expected %d", count, expectedCount)
 	}
 	t.Logf("Iterated over %d basins", count)
 }
 
-func TestListBasins_IteratorIncludeDeleted(t *testing.T) {
+func TestListAllBasins_IncludeDeleted(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	t.Log("Testing: Iterator includes deleting basins when requested")
@@ -458,23 +404,20 @@ func TestListBasins_IteratorIncludeDeleted(t *testing.T) {
 		t.Fatalf("Delete failed: %v", err)
 	}
 
-	iter := client.Basins.Iter(ctx, &s2.ListBasinsArgs{
+	found := false
+	for basin, err := range client.Basins.ListAll(ctx, &s2.ListAllBasinsArgs{
 		Prefix:         string(basinName),
 		IncludeDeleted: true,
-	})
-
-	found := false
-	for iter.Next() {
-		basin := iter.Value()
+	}) {
+		if err != nil {
+			t.Fatalf("ListAll error: %v", err)
+		}
 		if basin.Name == basinName {
 			found = true
 			if basin.DeletedAt == nil {
 				t.Error("Expected DeletedAt to be set for deleting basin")
 			}
 		}
-	}
-	if err := iter.Err(); err != nil {
-		t.Fatalf("Iterator error: %v", err)
 	}
 	if !found {
 		t.Log("Basin already fully deleted (not returned by iterator)")

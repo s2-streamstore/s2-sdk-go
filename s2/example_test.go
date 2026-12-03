@@ -194,22 +194,18 @@ func ExampleBasinsClient_List() {
 	fmt.Printf("has more: %v\n", resp.HasMore)
 }
 
-func ExampleBasinsClient_Iter() {
+func ExampleBasinsClient_ListAll() {
 	client, err := s2.New("your-access-token", nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
 	ctx := context.Background()
 
-	iter := client.Basins.Iter(ctx, &s2.ListBasinsArgs{
-		Prefix: "my-",
-	})
-	for iter.Next() {
-		basin := iter.Value()
+	for basin, err := range client.Basins.ListAll(ctx, &s2.ListAllBasinsArgs{Prefix: "my-"}) {
+		if err != nil {
+			log.Fatalf("list basins: %v", err)
+		}
 		fmt.Printf("basin: %s (location=%s, created_at=%s)\n", basin.Name, locationName(basin.Location), basin.CreatedAt)
-	}
-	if err := iter.Err(); err != nil {
-		log.Fatalf("list basins: %v", err)
 	}
 }
 
@@ -315,7 +311,7 @@ func ExampleStreamsClient_List() {
 	fmt.Printf("has more: %v\n", resp.HasMore)
 }
 
-func ExampleStreamsClient_Iter() {
+func ExampleStreamsClient_ListAll() {
 	client, err := s2.New("your-access-token", nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
@@ -323,15 +319,11 @@ func ExampleStreamsClient_Iter() {
 	basin := client.Basin("my-basin")
 	ctx := context.Background()
 
-	iter := basin.Streams.Iter(ctx, &s2.ListStreamsArgs{
-		Prefix: "events-",
-	})
-	for iter.Next() {
-		stream := iter.Value()
+	for stream, err := range basin.Streams.ListAll(ctx, &s2.ListAllStreamsArgs{Prefix: "events-"}) {
+		if err != nil {
+			log.Fatalf("list streams: %v", err)
+		}
 		fmt.Printf("stream: %s (created=%s)\n", stream.Name, stream.CreatedAt)
-	}
-	if err := iter.Err(); err != nil {
-		log.Fatalf("list streams: %v", err)
 	}
 }
 
@@ -571,20 +563,18 @@ func ExampleAccessTokensClient_List() {
 	fmt.Printf("has more: %v\n", resp.HasMore)
 }
 
-func ExampleAccessTokensClient_Iter() {
+func ExampleAccessTokensClient_ListAll() {
 	client, err := s2.New("your-access-token", nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
 	ctx := context.Background()
 
-	iter := client.AccessTokens.Iter(ctx, nil)
-	for iter.Next() {
-		token := iter.Value()
+	for token, err := range client.AccessTokens.ListAll(ctx, nil) {
+		if err != nil {
+			log.Fatalf("list tokens: %v", err)
+		}
 		fmt.Printf("token: %s\n", token.ID)
-	}
-	if err := iter.Err(); err != nil {
-		log.Fatalf("list tokens: %v", err)
 	}
 }
 

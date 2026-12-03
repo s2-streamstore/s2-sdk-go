@@ -237,33 +237,26 @@ func TestListStreams_Pagination(t *testing.T) {
 	t.Logf("Page 1: %d streams, Page 2: %d streams", len(resp1.Streams), len(resp2.Streams))
 }
 
-func TestListStreams_Iterator(t *testing.T) {
+func TestListAllStreams(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
 	t.Log("Testing: Iterate over streams")
 
 	basin := getSharedBasin(t)
-	limit := 3
-	iter := basin.Streams.Iter(ctx, &s2.ListStreamsArgs{
-		Limit: &limit,
-	})
-
 	count := 0
-	for iter.Next() {
-		stream := iter.Value()
+	for stream, err := range basin.Streams.ListAll(ctx, nil) {
+		if err != nil {
+			t.Fatalf("ListAll error: %v", err)
+		}
 		if stream.Name == "" {
 			t.Error("Stream name should not be empty")
 		}
 		count++
 	}
-
-	if err := iter.Err(); err != nil {
-		t.Fatalf("Iterator error: %v", err)
-	}
 	t.Logf("Iterated over %d streams", count)
 }
 
-func TestListStreams_IteratorIncludeDeleted(t *testing.T) {
+func TestListAllStreams_IncludeDeleted(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
 	t.Log("Testing: Iterator includes deleting streams when requested")
@@ -281,23 +274,20 @@ func TestListStreams_IteratorIncludeDeleted(t *testing.T) {
 		t.Fatalf("Delete failed: %v", err)
 	}
 
-	iter := basin.Streams.Iter(ctx, &s2.ListStreamsArgs{
+	found := false
+	for stream, err := range basin.Streams.ListAll(ctx, &s2.ListAllStreamsArgs{
 		Prefix:         string(streamName),
 		IncludeDeleted: true,
-	})
-
-	found := false
-	for iter.Next() {
-		stream := iter.Value()
+	}) {
+		if err != nil {
+			t.Fatalf("ListAll error: %v", err)
+		}
 		if stream.Name == streamName {
 			found = true
 			if stream.DeletedAt == nil {
 				t.Errorf("Expected deleted_at to be set for deleting stream")
 			}
 		}
-	}
-	if err := iter.Err(); err != nil {
-		t.Fatalf("Iterator error: %v", err)
 	}
 	if !found {
 		t.Log("Stream already fully deleted (not returned by iterator)")

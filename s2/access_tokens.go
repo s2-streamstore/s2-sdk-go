@@ -3,6 +3,7 @@ package s2
 import (
 	"context"
 	"fmt"
+	"iter"
 	"net/url"
 	"strings"
 )
@@ -11,22 +12,21 @@ type AccessTokensClient struct {
 	client *Client
 }
 
-// Iterator over access tokens returned by [AccessTokensClient.Iter].
-// Use Next to advance, Value to get the current item, and Err to check for errors.
-type AccessTokenIterator struct {
-	pager *pager[AccessTokenInfo]
-}
-
 // List access tokens.
 func (a *AccessTokensClient) List(ctx context.Context, args *ListAccessTokensArgs) (*ListAccessTokensResponse, error) {
 	op := accountOp("list_access_tokens", true).on(a.client)
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if args == nil {
 		args = &ListAccessTokensArgs{}
 	}
+	return a.list(ctx, op, *args, false)
+}
 
+// list makes one list call. With checkOrder, a page that does not advance past
+// args.StartAfter fails with a [ProtocolError].
+func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAccessTokensArgs, checkOrder bool) (*ListAccessTokensResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path := "/access-tokens" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
 	return withRetries(ctx, op, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*ListAccessTokensResponse, error) {
@@ -43,55 +43,33 @@ func (a *AccessTokensClient) List(ctx context.Context, args *ListAccessTokensArg
 		if err != nil {
 			return nil, err
 		}
+		if checkOrder {
+			if err := checkPageAdvances(result.AccessTokens, args.StartAfter, accessTokenKey); err != nil {
+				return nil, err
+			}
+		}
 
 		return &result, nil
 	})
 }
 
-// Iterate over access tokens.
-// Limit, when set, is the page size for each underlying List call, not a total cap.
-// Iteration drains all matching access tokens; break out of the loop to stop early, or use [AccessTokensClient.List] for a capped single-page result.
-func (a *AccessTokensClient) Iter(ctx context.Context, args *ListAccessTokensArgs) *AccessTokenIterator {
-	base := ListAccessTokensArgs{}
+func accessTokenKey(token AccessTokenInfo) string { return string(token.ID) }
+
+// ListAll lists every matching access token, fetching each page only when the
+// range needs it. A page that fails ends iteration with its error.
+func (a *AccessTokensClient) ListAll(ctx context.Context, args *ListAllAccessTokensArgs) iter.Seq2[AccessTokenInfo, error] {
+	op := accountOp("list_all_access_tokens", true).on(a.client)
+	var base ListAllAccessTokensArgs
 	if args != nil {
 		base = *args
 	}
-	fetch := func(ctx context.Context, startAfter string) (*pagedResponse[AccessTokenInfo], error) {
-		params := base
-		params.StartAfter = startAfter
-		resp, err := a.List(ctx, &params)
+	return listAll(base.StartAfter, func(startAfter string) (listPage[AccessTokenInfo], error) {
+		resp, err := a.list(ctx, op, ListAccessTokensArgs{Prefix: base.Prefix, StartAfter: startAfter}, true)
 		if err != nil {
-			return nil, err
+			return listPage[AccessTokenInfo]{}, err
 		}
-		next := ""
-		if resp.HasMore && len(resp.AccessTokens) > 0 {
-			next = string(resp.AccessTokens[len(resp.AccessTokens)-1].ID)
-		}
-		return &pagedResponse[AccessTokenInfo]{items: resp.AccessTokens, nextKey: next}, nil
-	}
-	p := newPager(ctx, fetch)
-	if args != nil {
-		p.startAfter = args.StartAfter
-	}
-	return &AccessTokenIterator{pager: p}
-}
-
-// Advances the iterator to the next access token.
-// Returns true if there is a next item, false when iteration is complete or an error occurred.
-// Call Err after iteration to check for errors.
-func (it *AccessTokenIterator) Next() bool {
-	return it.pager.Next()
-}
-
-// Returns the current access token. Only valid after a successful call to Next.
-func (it *AccessTokenIterator) Value() AccessTokenInfo {
-	return it.pager.Value()
-}
-
-// Returns any error encountered during iteration.
-// Should be called after Next returns false to check if iteration stopped due to an error.
-func (it *AccessTokenIterator) Err() error {
-	return it.pager.Err()
+		return listPage[AccessTokenInfo]{items: resp.AccessTokens, hasMore: resp.HasMore}, nil
+	}, accessTokenKey, keepAll[AccessTokenInfo])
 }
 
 // Issue an access token.

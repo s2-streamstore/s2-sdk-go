@@ -180,19 +180,17 @@ func TestListAccessTokens_Iterator(t *testing.T) {
 	}
 
 	count := 0
-	iter := client.AccessTokens.Iter(ctx, &s2.ListAccessTokensArgs{Prefix: prefix})
-	for iter.Next() {
-		tok := iter.Value()
+	for tok, err := range client.AccessTokens.ListAll(ctx, &s2.ListAllAccessTokensArgs{Prefix: prefix}) {
+		if err != nil {
+			t.Fatalf("ListAll error: %v", err)
+		}
 		if string(tok.ID)[:len(prefix)] != prefix {
 			t.Errorf("Token %s does not have prefix %s", tok.ID, prefix)
 		}
 		count++
 	}
-	if err := iter.Err(); err != nil {
-		t.Fatalf("Iterator error: %v", err)
-	}
 	if count != 3 {
-		t.Errorf("Expected 3 tokens from iterator, got %d", count)
+		t.Errorf("Expected 3 tokens from ListAll, got %d", count)
 	}
 	t.Logf("Iterated through %d tokens", count)
 }
