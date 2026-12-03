@@ -8,6 +8,11 @@ on:
   repository_dispatch:
     types: [s2-specs-update]
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "s2-specs"
 
 concurrency:
   group: ${{ github.workflow }}
@@ -34,6 +39,7 @@ jobs:
       - name: Checkout Repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           submodules: true
 
       - name: Update Submodules
@@ -79,6 +85,7 @@ jobs:
           sign-commits: true
           title: "chore: update s2-specs to ${{ steps.submodules.outputs['s2-specs--latestShortCommitSha'] }}"
           branch: "specs/update-s2-specs"
+          base: main
           delete-branch: true
           body: |
             ## s2-specs Update
