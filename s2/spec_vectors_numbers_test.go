@@ -48,14 +48,10 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			_, err := New("token", opts)
 			expectOutcome(t, "New", openOutcome(err), want)
 		}
-		batcher := func(opts *BatchingOptions) {
-			err := catchPanic(func() { NewBatcher(ctx, opts).Close() })
-			expectOutcome(t, "NewBatcher", openOutcome(err), want)
-		}
 
 		zero := (c.Millis != nil && *c.Millis == "0") || (c.Value != nil && *c.Value == "0")
 		switch c.Field {
-		case "client.connection_timeout", "client.request_timeout", "client.max_attempts":
+		case "client.connection_timeout", "client.request_timeout", "client.max_attempts", "batching.max_batch_records", "batching.max_batch_bytes":
 			if zero {
 				t.Skip("a zero Go option leaves the setting at its default, so zero can't be passed")
 			}
@@ -140,14 +136,15 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			expectOutcome(t, "Producer", openOutcome(err), want)
 
 		case "batching.linger":
-			batcher(&BatchingOptions{Linger: c.Millis.millis(t)})
+			linger := c.Millis.millis(t)
+			expectBatchingOpens(t, BatchingOptions{Linger: &linger}, want)
 		case "batching.max_batch_records":
-			batcher(&BatchingOptions{MaxRecords: int(c.Value.intValue(t, "BatchingOptions.MaxRecords", 64, want == outcomeValid))})
+			expectBatchingOpens(t, BatchingOptions{MaxBatchRecords: int(c.Value.intValue(t, "BatchingOptions.MaxBatchRecords", 64, want == outcomeValid))}, want)
 		case "batching.max_batch_bytes":
-			batcher(&BatchingOptions{MaxMeteredBytes: c.Value.uint64Value(t)})
+			expectBatchingOpens(t, BatchingOptions{MaxBatchBytes: c.Value.uint64Value(t)}, want)
 		case "batching.match_seq_num":
 			v := c.Value.uint64Value(t)
-			batcher(&BatchingOptions{MatchSeqNum: &v})
+			expectBatchingOpens(t, BatchingOptions{MatchSeqNum: &v}, want)
 
 		default:
 			t.Fatalf("unknown field %s", c.Field)

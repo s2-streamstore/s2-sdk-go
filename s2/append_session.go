@@ -124,13 +124,14 @@ func (s *StreamClient) openAppendSession(ctx context.Context, opts *AppendSessio
 // Batches are accepted, and appended, in the order of Submit calls,
 // and capacity is granted in that order. Canceling ctx while Submit waits
 // accepts nothing and returns an [AbortedError]. If the session is closing or
-// closed, Submit fails with a [SessionClosedError].
+// closed, Submit fails with a [SessionClosedError]. Submit copies input once
+// capacity is granted, so input may be reused once Submit returns.
 func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket, error) {
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
 	}
 
-	prepared, size, err := prepareAppendInput(input)
+	size, err := validateAppendInput(input)
 	if err != nil {
 		return nil, r.op.fail(err, 0)
 	}
@@ -142,20 +143,21 @@ func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket
 		return nil, r.op.fail(newAbortedSubmitError(err), 0)
 	}
 
-	return r.createSubmitFuture(prepared, size).Wait(ctx)
+	return r.createSubmitFuture(input, size).Wait(ctx)
 }
 
 // submitAsync is Submit without waiting: the batch takes its place in submit
-// order now, and the returned future resolves once it is accepted.
+// order now, and the returned future resolves once it is accepted. input must
+// not change until then.
 func (r *AppendSession) submitAsync(input *AppendInput) (*submitFuture, error) {
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
 	}
-	prepared, size, err := prepareAppendInput(input)
+	size, err := validateAppendInput(input)
 	if err != nil {
 		return nil, r.op.fail(err, 0)
 	}
-	return r.createSubmitFuture(prepared, size), nil
+	return r.createSubmitFuture(input, size), nil
 }
 
 // sessionClosedError reports a call the closed session won't handle, with
@@ -217,7 +219,9 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *subm
 			return
 		}
 
-		entry, err := r.enqueueReservedEntry(input, size)
+		// Copied only now, so batches waiting for capacity hold no copies.
+		// The submitter still waits, since it has not withdrawn.
+		entry, err := r.enqueueReservedEntry(cloneAppendInput(input), size)
 		if err != nil {
 			r.capacity.release(size)
 			errCh <- err
