@@ -450,6 +450,18 @@ func (r *AppendSession) nextPumpDeadline() time.Time {
 	return deadline
 }
 
+// responseBegan restarts the oldest pending batch's ack timer once a 200
+// response begins. Until then the batch is waiting on the request, not on its
+// ack (spec T7c).
+func (r *AppendSession) responseBegan() {
+	r.inflightMu.Lock()
+	if len(r.inflightQueue) > 0 && !r.inflightQueue[0].attemptStart.IsZero() {
+		r.inflightQueue[0].attemptStart = time.Now()
+	}
+	r.inflightMu.Unlock()
+	r.wakeupPump()
+}
+
 // headTimeoutDeadline is when the oldest unacked batch times out, or zero.
 func (r *AppendSession) headTimeoutDeadline() time.Time {
 	r.inflightMu.RLock()
@@ -620,7 +632,7 @@ func (r *AppendSession) getSession() error {
 	r.stateMu.RLock()
 	attempt := r.currentAttempt + 1
 	r.stateMu.RUnlock()
-	session, err := r.streamClient.createAppendSession(withAttempt(r.pumpCtx, attempt), r.options.StreamConfig)
+	session, err := r.streamClient.createAppendSession(withAttempt(r.pumpCtx, attempt), r.options.StreamConfig, r.responseBegan)
 	if err != nil {
 		logDebug(r.streamClient.logger, "append pump failed to open transport session",
 			"stream", string(r.streamClient.name),

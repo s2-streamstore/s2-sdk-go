@@ -123,6 +123,8 @@ type transportAppendSession struct {
 	// completedElsewhere counts batches sent on this session that were
 	// acknowledged on another session after a retry (protected by AppendSession.inflightMu).
 	completedElsewhere int
+	// onResponse, if set, runs once the 200 response begins.
+	onResponse func()
 }
 
 // errAppendHalfClosed reports that an input was not sent because the request
@@ -134,7 +136,7 @@ var errAppendHalfClosed = errors.New("append request half-closed")
 // retry, so it must not read as the caller-facing SessionClosedError.
 var errAppendRequestClosed = errors.New("append request closed")
 
-func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *StreamConfig) (*transportAppendSession, error) {
+func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *StreamConfig, onResponse func()) (*transportAppendSession, error) {
 	if s.appendSessionFactory != nil {
 		return s.appendSessionFactory(ctx)
 	}
@@ -147,6 +149,7 @@ func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *St
 		acksCh:       make(chan *AppendAck, appendAckChannelBuffer),
 		errorsCh:     make(chan error, 1),
 		closed:       make(chan struct{}),
+		onResponse:   onResponse,
 	}
 
 	if err := session.start(ctx); err != nil {
@@ -248,6 +251,10 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	p.conn = resp
 	p.mu.Unlock()
 
+	// A request closed in the meantime no longer times its batches.
+	if p.onResponse != nil && !p.isClosed() {
+		p.onResponse()
+	}
 	go p.readAcksLoop(resp)
 }
 
