@@ -106,7 +106,7 @@ func (b stalledBody) Read([]byte) (int, error) {
 	return 0, b.ctx.Err()
 }
 
-// spec: r1 T7b
+// spec: r1 T7, T7b
 func TestUnaryRequestTimeoutRetriesThenFailsWithTimeoutError(t *testing.T) {
 	ctx := context.Background()
 	calls := []struct {

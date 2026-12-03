@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "github.com/s2-streamstore/s2-sdk-go/generated"
@@ -1002,6 +1003,7 @@ func TestAppendSession_WriteUnblockedByTerminalErrorUsesServerError(t *testing.T
 	}
 }
 
+// spec: r1 T6
 func TestAppendSession_PersistentDrainExhaustsRetries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -1367,6 +1369,79 @@ func TestAppendSessionUploadStallTimesOutAfterEarlierAck(t *testing.T) {
 	var timeoutErr *TimeoutError
 	if !errors.As(err, &timeoutErr) {
 		t.Fatalf("expected TimeoutError, got %v", err)
+	}
+}
+
+// The ack timer times only the oldest pending batch, from when it became
+// oldest: a batch waiting behind a slow one gets the full timeout once the
+// slow one is acked. A batch that is never acked fails with TimeoutError.
+//
+// spec: r1 T7c
+func TestAppendSessionAckTimerTimesOldestBatch(t *testing.T) {
+	synctest.Test(t, testAppendSessionAckTimerTimesOldestBatch)
+}
+
+func testAppendSessionAckTimerTimesOldestBatch(t *testing.T) {
+	const requestTimeout = 400 * time.Millisecond
+	cfg := &RetryConfig{MaxAttempts: 1, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	stream := newTestStreamClientForAppend(cfg)
+	stream.basinClient.requestTimeout = requestTimeout
+	writes := make(chan struct{}, 3)
+	transport := newTransportSession(stream, &signalWriteCloser{signal: writes})
+	transport.acksCh = make(chan *AppendAck, 3)
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		return transport, nil
+	}
+	session, err := stream.AppendSession(context.Background(), &AppendSessionOptions{RetryConfig: cfg})
+	if err != nil {
+		t.Fatalf("open append session: %v", err)
+	}
+	defer session.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	submit := func() *Ticket {
+		future, err := session.submitAsync(&AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		if err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+		ticket, err := future.Wait(ctx)
+		if err != nil {
+			t.Fatalf("wait for submit: %v", err)
+		}
+		select {
+		case <-writes:
+		case <-ctx.Done():
+			t.Fatal("batch was not sent")
+		}
+		return ticket
+	}
+	ack := func(seqNum uint64) *AppendAck {
+		return &AppendAck{Start: StreamPosition{SeqNum: seqNum}, End: StreamPosition{SeqNum: seqNum + 1}, Tail: StreamPosition{SeqNum: seqNum + 1}}
+	}
+
+	first, second := submit(), submit()
+	// The second batch is acked more than requestTimeout after it was sent,
+	// but less than requestTimeout after it became oldest.
+	time.Sleep(requestTimeout * 5 / 8)
+	transport.acksCh <- ack(0)
+	if _, err := first.Ack(ctx); err != nil {
+		t.Fatalf("first batch: %v", err)
+	}
+	time.Sleep(requestTimeout * 5 / 8)
+	transport.acksCh <- ack(1)
+	if _, err := second.Ack(ctx); err != nil {
+		t.Fatalf("second batch: %v", err)
+	}
+
+	third := submit()
+	sent := time.Now()
+	_, err = third.Ack(ctx)
+	var timeoutErr *TimeoutError
+	if !errors.As(err, &timeoutErr) {
+		t.Fatalf("expected TimeoutError for the unacked batch, got %v", err)
+	}
+	if elapsed := time.Since(sent); elapsed != requestTimeout {
+		t.Fatalf("unacked batch timed out after %v, want its own timeout of %v", elapsed, requestTimeout)
 	}
 }
 

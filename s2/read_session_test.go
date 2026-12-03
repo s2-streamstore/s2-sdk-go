@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -462,6 +463,7 @@ func TestReadSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 	}
 }
 
+// spec: r1 T6
 func TestReadSession_ServerDrainingRespectsProgress(t *testing.T) {
 	t.Run("persistent drain without progress exhausts retries", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -776,6 +778,114 @@ func TestReadSessionHotServerRetiresConnection(t *testing.T) {
 	}
 }
 
+// server_draining on a unary call, and hot_server on a unary call or a
+// session, retire the connection the response came on but still count as a
+// retry: the next request goes on a new connection with s2-attempt 2, even
+// after the session made progress.
+//
+// spec: r1 T6c
+func TestDrainAndHotServerRetireConnectionAndCountAsRetry(t *testing.T) {
+	errorResponse := func(status int, code string) func(*http.Request) *http.Response {
+		return func(req *http.Request) *http.Response {
+			resp := jsonResponse(status, "", `{"code":"`+code+`","message":"move"}`)
+			resp.Request = req
+			return resp
+		}
+	}
+	unaryRead := func(rt http.RoundTripper) error {
+		_, err := newUnaryTestStreamClient(&http.Client{Transport: rt}, 2).Read(context.Background(), &ReadOptions{Count: Uint64(1)})
+		return err
+	}
+	unaryCheckTail := func(rt http.RoundTripper) error {
+		_, err := newUnaryTestStreamClient(&http.Client{Transport: rt}, 2).CheckTail(context.Background())
+		return err
+	}
+	unaryOK := func(req *http.Request) *http.Response {
+		return okResponse(req, strings.NewReader(`{"tail":{"seq_num":1,"timestamp":2}}`))
+	}
+	unaryReadOK := func(req *http.Request) *http.Response { return okResponse(req, bytes.NewReader(nil)) }
+	accountMetrics := func(rt http.RoundTripper) error {
+		client := newTestClient(t, &ClientOptions{
+			Endpoints:   testEndpoints,
+			HTTPClient:  &http.Client{Transport: rt},
+			RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		})
+		_, err := client.Metrics.Account(context.Background(), &AccountMetricsArgs{Set: AccountMetricSetActiveBasins})
+		return err
+	}
+	metricsOK := func(req *http.Request) *http.Response { return okResponse(req, strings.NewReader(`{"values":[]}`)) }
+
+	for _, tc := range []struct {
+		name          string
+		first, second func(*http.Request) *http.Response
+		call          func(http.RoundTripper) error
+	}{
+		{"read/server_draining", errorResponse(http.StatusServiceUnavailable, "server_draining"), unaryReadOK, unaryRead},
+		{"read/hot_server", errorResponse(http.StatusBadGateway, "hot_server"), unaryReadOK, unaryRead},
+		{"check tail/server_draining", errorResponse(http.StatusServiceUnavailable, "server_draining"), unaryOK, unaryCheckTail},
+		{"check tail/hot_server", errorResponse(http.StatusBadGateway, "hot_server"), unaryOK, unaryCheckTail},
+		{"metrics/hot_server", errorResponse(http.StatusBadGateway, "hot_server"), metricsOK, accountMetrics},
+		{
+			"read session/hot_server after a record",
+			func(req *http.Request) *http.Response {
+				body := buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 0}})
+				body = append(body, internalframing.CreateFrameWithStatus(
+					[]byte(`{"code":"hot_server","message":"move"}`), true, internalframing.CompressionNone, http.StatusBadGateway)...)
+				return okResponse(req, bytes.NewReader(body))
+			},
+			func(req *http.Request) *http.Response {
+				return okResponse(req, bytes.NewReader(buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 1}})))
+			},
+			func(rt http.RoundTripper) error {
+				stream := newFrameServedStreamClient(rt)
+				session, err := stream.ReadSession(context.Background(), &ReadOptions{Count: Uint64(2)})
+				if err != nil {
+					return err
+				}
+				defer session.Close()
+				for session.Next() {
+				}
+				return session.Err()
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var dials int
+			var conns []int
+			var attempts []string
+			pool := newSpreadTransport(func() http.RoundTripper {
+				mu.Lock()
+				dials++
+				conn := dials
+				mu.Unlock()
+				return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					mu.Lock()
+					conns = append(conns, conn)
+					attempts = append(attempts, req.Header.Get("s2-attempt"))
+					n := len(conns)
+					mu.Unlock()
+					if n == 1 {
+						return tc.first(req), nil
+					}
+					return tc.second(req), nil
+				})
+			})
+			if err := tc.call(withUserAgent(pool)); err != nil {
+				t.Fatalf("expected the retry to succeed, got %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(conns) != 2 || conns[0] == conns[1] {
+				t.Fatalf("expected the retry on a new connection, got connections %v", conns)
+			}
+			if !slices.Equal(attempts, []string{"1", "2"}) {
+				t.Fatalf("s2-attempt: got %v, want [1 2]", attempts)
+			}
+		})
+	}
+}
+
 // stallRoundTripper stalls until the request context ends, either before
 // headers or while sending a 503 body.
 type stallRoundTripper struct{ stallBody bool }
@@ -797,6 +907,7 @@ func (b ctxBlockedBody) Read([]byte) (int, error) {
 
 func (ctxBlockedBody) Close() error { return nil }
 
+// spec: r1 T7, T7b
 func TestReadSessionRequestTimeoutEndsStalledAttempt(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

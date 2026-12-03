@@ -3,6 +3,7 @@ package s2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -41,6 +42,7 @@ func TestWithRetries_RetryableStatusRetries(t *testing.T) {
 	}
 }
 
+// spec: r1 T1
 func TestWithRetries_NonRetryableStatusStops(t *testing.T) {
 	ctx := context.Background()
 	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
@@ -61,20 +63,24 @@ func TestWithRetries_NonRetryableStatusStops(t *testing.T) {
 	}
 }
 
+// spec: r1 T1
 func TestWithRetries_MaxAttemptsRespected(t *testing.T) {
 	ctx := context.Background()
 	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
 
-	attempts := 0
+	var attemptErrs []error
 	_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
-		attempts++
-		return 0, &ServerError{Status: 503}
+		attemptErr := &ServerError{Status: 503, Message: fmt.Sprintf("attempt %d", len(attemptErrs)+1)}
+		attemptErrs = append(attemptErrs, attemptErr)
+		return 0, attemptErr
 	})
-	if err == nil {
-		t.Fatalf("expected error")
+	if len(attemptErrs) != 2 {
+		t.Fatalf("expected 2 attempts, got %d", len(attemptErrs))
 	}
-	if attempts != 2 {
-		t.Fatalf("expected 2 attempts, got %d", attempts)
+	// Once the budget runs out, the call fails with the last attempt's own
+	// error, not a "retries exhausted" error.
+	if err != attemptErrs[1] {
+		t.Fatalf("expected the last attempt's error %v, got %T %v", attemptErrs[1], err, err)
 	}
 }
 
@@ -384,6 +390,7 @@ func TestWithRetries_NonS2ErrorPropagates(t *testing.T) {
 	}
 }
 
+// spec: r1 T2d
 func TestNonIdempotentCallsRetryOnlyDefiniteErrors(t *testing.T) {
 	calls := []struct {
 		name string
@@ -442,6 +449,94 @@ func TestNonIdempotentCallsRetryOnlyDefiniteErrors(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Reads, state-setting calls, and creates that send a request token are
+// retried even after an error that leaves it unknown whether the request took
+// effect. A create sends the same token on every attempt of one call, and a
+// new token on the next call.
+//
+// spec: r1 T2a, T2b
+func TestIdempotentCallsRetryIndefiniteErrors(t *testing.T) {
+	ctx := context.Background()
+	calls := []struct {
+		name   string
+		create bool
+		body   string
+		call   func(*Client) error
+	}{
+		{"get basin config", false, `{}`, func(c *Client) error {
+			_, err := c.Basins.GetConfig(ctx, "my-basin")
+			return err
+		}},
+		{"check tail", false, `{"tail":{"seq_num":1,"timestamp":2}}`, func(c *Client) error {
+			_, err := c.Basin("my-basin").Stream("s").CheckTail(ctx)
+			return err
+		}},
+		{"ensure basin", false, `{}`, func(c *Client) error {
+			_, err := c.Basins.Ensure(ctx, EnsureBasinArgs{Basin: "my-basin"})
+			return err
+		}},
+		{"ensure stream", false, `{}`, func(c *Client) error {
+			_, err := c.Basin("my-basin").Streams.Ensure(ctx, EnsureStreamArgs{Stream: "s"})
+			return err
+		}},
+		{"reconfigure basin", false, `{}`, func(c *Client) error {
+			_, err := c.Basins.Reconfigure(ctx, ReconfigureBasinArgs{Basin: "my-basin"})
+			return err
+		}},
+		{"reconfigure stream", false, `{}`, func(c *Client) error {
+			_, err := c.Basin("my-basin").Streams.Reconfigure(ctx, ReconfigureStreamArgs{Stream: "s"})
+			return err
+		}},
+		{"delete basin", false, `{}`, func(c *Client) error { return c.Basins.Delete(ctx, "my-basin") }},
+		{"delete stream", false, `{}`, func(c *Client) error { return c.Basin("my-basin").Streams.Delete(ctx, "s") }},
+		{"delete network policy", false, `{}`, func(c *Client) error { return c.NetworkPolicies.Delete(ctx, "policy") }},
+		{"revoke access token", false, `{}`, func(c *Client) error {
+			return c.AccessTokens.Revoke(ctx, RevokeAccessTokenArgs{ID: "token-1"})
+		}},
+		{"set default location", false, `{}`, func(c *Client) error {
+			_, err := c.Locations.SetDefault(ctx, "aws:us-east-1")
+			return err
+		}},
+		{"create basin", true, `{}`, func(c *Client) error {
+			_, err := c.Basins.Create(ctx, CreateBasinArgs{Basin: "my-basin"})
+			return err
+		}},
+		{"create stream", true, `{}`, func(c *Client) error {
+			_, err := c.Basin("my-basin").Streams.Create(ctx, CreateStreamArgs{Stream: "s"})
+			return err
+		}},
+	}
+	for _, call := range calls {
+		t.Run(call.name, func(t *testing.T) {
+			// The first attempt of each call loses its connection after
+			// sending the request; the retry succeeds.
+			var tokens []string
+			client := newTestClient(t, &ClientOptions{
+				Endpoints: testEndpoints,
+				HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					tokens = append(tokens, req.Header.Get("s2-request-token"))
+					if len(tokens)%2 == 1 {
+						return nil, &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+					}
+					return jsonResponse(http.StatusOK, "", call.body), nil
+				})},
+				RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+			})
+			for range 2 {
+				if err := call.call(client); err != nil {
+					t.Fatalf("expected the retry to succeed, got %v after %d attempts", err, len(tokens))
+				}
+			}
+			if len(tokens) != 4 {
+				t.Fatalf("expected 4 attempts over 2 calls, got %d", len(tokens))
+			}
+			if call.create && (tokens[0] == "" || tokens[0] != tokens[1] || tokens[2] != tokens[3] || tokens[0] == tokens[2]) {
+				t.Fatalf("expected one request token per call, reused on its retry, got %q", tokens)
+			}
+		})
 	}
 }
 
