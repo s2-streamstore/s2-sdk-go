@@ -20,8 +20,8 @@ func ExampleStreamClient_ReadSession() {
 	defer cancel()
 
 	session, err := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0), // Start from beginning
-		Wait:   s2.Int32(10), // Wait up to 10s for new records
+		SeqNum: s2.Uint64(0),  // Start from beginning
+		Wait:   s2.Uint32(10), // Wait up to 10s for new records
 	})
 	if err != nil {
 		log.Fatalf("open read session: %v", err)
@@ -282,7 +282,7 @@ func ExampleStreamsClient_Create() {
 		Config: &s2.StreamConfig{
 			StorageClass: s2.Ptr("express"),
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr(int64(86400 * 7)), // 7 days
+				Age: s2.Ptr(uint64(86400 * 7)), // 7 days
 			},
 		},
 	})
@@ -363,7 +363,7 @@ func ExampleStreamsClient_Reconfigure() {
 		Stream: "my-stream",
 		Config: s2.StreamReconfiguration{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr(int64(86400 * 30)),
+				Age: s2.Ptr(uint64(86400 * 30)),
 			},
 		},
 	})
@@ -456,7 +456,7 @@ func ExampleStreamClient_Append_streamConfig() {
 			{Body: []byte("hello world")},
 		},
 		StreamConfig: &s2.StreamConfig{
-			RetentionPolicy: &s2.RetentionPolicy{Age: s2.Int64(3600)},
+			RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)},
 		},
 	})
 	if err != nil {

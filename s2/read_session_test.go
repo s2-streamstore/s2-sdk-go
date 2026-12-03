@@ -53,7 +53,7 @@ func TestReadSessionDeliversRecordsInOrderAcrossBatches(t *testing.T) {
 	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
 	streamClient := newFrameServedStreamClient(rt)
 
-	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0)})
 	if err != nil {
 		t.Fatalf("failed to open read session: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestReadSessionIgnoreCommandRecordsSkipsDelivery(t *testing.T) {
 	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
 	streamClient := newFrameServedStreamClient(rt)
 
-	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: Int32(0), IgnoreCommandRecords: true})
+	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0), IgnoreCommandRecords: true})
 	if err != nil {
 		t.Fatalf("failed to open read session: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestReadSessionCaughtUpAfterFinalRecord(t *testing.T) {
 	}, &pb.StreamPosition{SeqNum: 2, Timestamp: 42}))
 
 	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
-	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0)})
 	if err != nil {
 		t.Fatalf("failed to open read session: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestReadSessionHeartbeatMarksCaughtUpWithoutRecords(t *testing.T) {
 	body.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 5, Timestamp: 99}))
 
 	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
-	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0)})
 	if err != nil {
 		t.Fatalf("failed to open read session: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestReadSessionCaughtUpTailAdvancesAfterFilteredBatch(t *testing.T) {
 	}, &pb.StreamPosition{SeqNum: 2, Timestamp: 20}))
 
 	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
-	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0), IgnoreCommandRecords: true})
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0), IgnoreCommandRecords: true})
 	if err != nil {
 		t.Fatalf("failed to open read session: %v", err)
 	}
@@ -366,7 +366,7 @@ func TestReadSessionCleanEndRetriesWithoutStopOption(t *testing.T) {
 	}{
 		{name: "no stop option", opts: nil, wantCalls: 2, wantErr: true},
 		{name: "count", opts: &ReadOptions{Count: Uint64(10)}, wantCalls: 1},
-		{name: "wait", opts: &ReadOptions{Wait: Int32(5)}, wantCalls: 1},
+		{name: "wait", opts: &ReadOptions{Wait: Uint32(5)}, wantCalls: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -603,7 +603,7 @@ func TestReadSession_ServerDrainingRespectsProgress(t *testing.T) {
 		stream := newFrameServedStreamClient(rt)
 		stream.basinClient.retryConfig.MaxAttempts = 1
 
-		session, err := stream.ReadSession(ctx, &ReadOptions{Wait: Int32(0)})
+		session, err := stream.ReadSession(ctx, &ReadOptions{Wait: Uint32(0)})
 		if err != nil {
 			t.Fatalf("open read session: %v", err)
 		}
@@ -657,7 +657,7 @@ func TestReadSessionResumesBySeqNumAfterResolvingStart(t *testing.T) {
 	session, err := stream.ReadSession(context.Background(), &ReadOptions{
 		Timestamp: Uint64(99),
 		Clamp:     Bool(true),
-		Wait:      Int32(0),
+		Wait:      Uint32(0),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -834,7 +834,7 @@ func TestReadSessionHotServerRetiresConnection(t *testing.T) {
 		})
 	})
 	stream := newFrameServedStreamClient(pool)
-	session, err := stream.ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	session, err := stream.ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -881,7 +881,7 @@ func TestReadSessionRequestTimeoutEndsStalledAttempt(t *testing.T) {
 			streamClient.basinClient.requestTimeout = 50 * time.Millisecond
 			streamClient.basinClient.retryConfig.MaxAttempts = 1
 
-			session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+			session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0)})
 			if err != nil {
 				t.Fatalf("open read session: %v", err)
 			}
@@ -922,7 +922,7 @@ func TestReadSessionTruncatedFrameIsConnectionLost(t *testing.T) {
 	streamClient := newFrameServedStreamClient(&staticStatusRoundTripper{status: http.StatusOK, body: frame[:len(frame)-1]})
 	streamClient.basinClient.retryConfig.MaxAttempts = 1
 
-	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0)})
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
@@ -998,7 +998,7 @@ func TestReadSessionRejectsInvalidBatches(t *testing.T) {
 				valid = heartbeat
 			}
 			rt := &staticStatusRoundTripper{status: http.StatusOK, body: append(append([]byte{}, valid...), tc.invalid...)}
-			session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+			session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0)})
 			if err != nil {
 				t.Fatalf("open read session: %v", err)
 			}
@@ -1101,7 +1101,7 @@ func TestReadSessionReadsOnlyWhenIterated(t *testing.T) {
 		requests.Add(1)
 		return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
 	})
-	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0)})
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
@@ -1125,7 +1125,7 @@ func TestReadSessionUntilCaughtUpStopsAtTailAndStaysOpen(t *testing.T) {
 	body.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 3, Timestamp: 30}))
 	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 3, Timestamp: 30}}, nil))
 	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
-	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Int32(0)})
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0)})
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
@@ -1281,7 +1281,7 @@ func TestReadSessionWaitContinuesOnlyWhenCaughtUp(t *testing.T) {
 			stream := newFrameServedStreamClient(rt)
 			stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Duration(0)), MaxBaseDelay: Ptr(time.Duration(0))}
 			var err error
-			session, err = stream.ReadSession(context.Background(), &ReadOptions{SeqNum: Uint64(0), Wait: Int32(10)})
+			session, err = stream.ReadSession(context.Background(), &ReadOptions{SeqNum: Uint64(0), Wait: Uint32(10)})
 			if err != nil {
 				t.Fatalf("open read session: %v", err)
 			}

@@ -265,13 +265,13 @@ type StreamConfig struct {
 type DeleteOnEmptyConfig struct {
 	// Minimum age in seconds before an empty stream can be deleted.
 	// Set to 0 (default) to disable delete-on-empty (don't delete automatically).
-	MinAgeSecs *int64 `json:"min_age_secs,omitempty"`
+	MinAgeSecs *uint64 `json:"min_age_secs,omitempty"`
 }
 
 type RetentionPolicy struct {
 	// Age in seconds for automatic trimming of records older than this threshold.
 	// This must be set to a value greater than 0 seconds.
-	Age *int64 `json:"age,omitempty"`
+	Age *uint64 `json:"age,omitempty"`
 	// Retain records unless explicitly trimmed.
 	Infinite *InfiniteRetention `json:"infinite,omitempty"`
 }
@@ -397,7 +397,7 @@ func (r StreamReconfiguration) MarshalJSON() ([]byte, error) {
 type DeleteOnEmptyReconfiguration struct {
 	// Minimum age in seconds before an empty stream can be deleted.
 	// Set to 0 to disable delete-on-empty (don't delete automatically).
-	MinAgeSecs *int64 `json:"min_age_secs,omitempty"`
+	MinAgeSecs *uint64 `json:"min_age_secs,omitempty"`
 	// Set to true to clear the min_age_secs field, restoring the server default.
 	// Takes precedence over MinAgeSecs.
 	ClearMinAgeSecs bool `json:"-"`

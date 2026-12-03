@@ -292,6 +292,22 @@ func (n vectorNumber) intValue(t *testing.T, field string, bits int, valid bool)
 	return 0
 }
 
+// uintValue converts for a field the SDK types as an unsigned integer. A value
+// the type can't hold is skipped, unless the spec says it is valid: then the
+// type is too narrow and the case fails.
+func (n vectorNumber) uintValue(t *testing.T, field string, bits int, valid bool) uint64 {
+	t.Helper()
+	v, ok := n.integer()
+	if ok && v.Sign() >= 0 && v.BitLen() <= bits {
+		return v.Uint64()
+	}
+	if ok && valid {
+		t.Fatalf("%s is uint%d and can't hold the valid value %s", field, bits, n)
+	}
+	t.Skipf("%s is not expressible as uint%d", n, bits)
+	return 0
+}
+
 // millis converts a duration in milliseconds.
 func (n vectorNumber) millis(t *testing.T) time.Duration {
 	t.Helper()

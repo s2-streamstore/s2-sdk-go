@@ -559,14 +559,14 @@ func TestCreateBasin_WithFullConfig(t *testing.T) {
 			DefaultStreamConfig: &s2.StreamConfig{
 				StorageClass: &storageClass,
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(int64(86400)),
+					Age: s2.Ptr(uint64(86400)),
 				},
 				Timestamping: &s2.TimestampingConfig{
 					Mode:     &timestampMode,
 					Uncapped: s2.Ptr(false),
 				},
 				DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-					MinAgeSecs: s2.Ptr(int64(3600)),
+					MinAgeSecs: s2.Ptr(uint64(3600)),
 				},
 			},
 		},
@@ -747,7 +747,7 @@ func TestCreateBasin_RetentionPolicyAge(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(int64(86400)),
+					Age: s2.Ptr(uint64(86400)),
 				},
 			},
 		},
@@ -933,7 +933,7 @@ func TestCreateBasin_DeleteOnEmpty(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-					MinAgeSecs: s2.Ptr(int64(3600)),
+					MinAgeSecs: s2.Ptr(uint64(3600)),
 				},
 			},
 		},
@@ -1071,7 +1071,7 @@ func TestCreateBasin_InvalidRetentionAgeZero(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(int64(0)),
+					Age: s2.Ptr(uint64(0)),
 				},
 			},
 		},
@@ -1154,14 +1154,14 @@ func TestGetBasinConfig_VerifyAllFieldsReturned(t *testing.T) {
 			DefaultStreamConfig: &s2.StreamConfig{
 				StorageClass: &storageClass,
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(int64(86400)),
+					Age: s2.Ptr(uint64(86400)),
 				},
 				Timestamping: &s2.TimestampingConfig{
 					Mode:     &timestampMode,
 					Uncapped: s2.Ptr(true),
 				},
 				DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-					MinAgeSecs: s2.Ptr(int64(7200)),
+					MinAgeSecs: s2.Ptr(uint64(7200)),
 				},
 			},
 		},
@@ -1502,7 +1502,7 @@ func TestCreateStreamOnRead_DefaultStreamConfigApplied(t *testing.T) {
 	basinName := uniqueBasinName("test-csord")
 	defer deleteBasin(ctx, client, basinName)
 
-	retentionAge := int64(3600)
+	retentionAge := uint64(3600)
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
@@ -1552,7 +1552,7 @@ func TestCreateStream_InheritsBasinDefaultConfig(t *testing.T) {
 	basinName := uniqueBasinName("test-csdflt")
 	defer deleteBasin(ctx, client, basinName)
 
-	retentionAge := int64(3600)
+	retentionAge := uint64(3600)
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
@@ -1597,7 +1597,7 @@ func TestCreateStreamOnAppend_DefaultStreamConfigApplied(t *testing.T) {
 	basinName := uniqueBasinName("test-csod")
 	defer deleteBasin(ctx, client, basinName)
 
-	retentionAge := int64(3600)
+	retentionAge := uint64(3600)
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
@@ -1730,7 +1730,7 @@ func TestReconfigureBasin_ChangeRetentionToAge(t *testing.T) {
 		Config: s2.BasinReconfiguration{
 			DefaultStreamConfig: &s2.StreamReconfiguration{
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(int64(3600)),
+					Age: s2.Ptr(uint64(3600)),
 				},
 			},
 		},
@@ -1765,7 +1765,7 @@ func TestReconfigureBasin_ChangeRetentionToInfinite(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(int64(86400)),
+					Age: s2.Ptr(uint64(86400)),
 				},
 			},
 		},
@@ -1921,7 +1921,7 @@ func TestReconfigureBasin_ChangeDeleteOnEmpty(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-					MinAgeSecs: s2.Ptr(int64(0)),
+					MinAgeSecs: s2.Ptr(uint64(0)),
 				},
 			},
 		},
@@ -1936,7 +1936,7 @@ func TestReconfigureBasin_ChangeDeleteOnEmpty(t *testing.T) {
 		Config: s2.BasinReconfiguration{
 			DefaultStreamConfig: &s2.StreamReconfiguration{
 				DeleteOnEmpty: &s2.DeleteOnEmptyReconfiguration{
-					MinAgeSecs: s2.Ptr(int64(7200)),
+					MinAgeSecs: s2.Ptr(uint64(7200)),
 				},
 			},
 		},
@@ -1971,7 +1971,7 @@ func TestReconfigureBasin_DisableDeleteOnEmpty(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-					MinAgeSecs: s2.Ptr(int64(3600)),
+					MinAgeSecs: s2.Ptr(uint64(3600)),
 				},
 			},
 		},
@@ -1986,7 +1986,7 @@ func TestReconfigureBasin_DisableDeleteOnEmpty(t *testing.T) {
 		Config: s2.BasinReconfiguration{
 			DefaultStreamConfig: &s2.StreamReconfiguration{
 				DeleteOnEmpty: &s2.DeleteOnEmptyReconfiguration{
-					MinAgeSecs: s2.Ptr(int64(0)),
+					MinAgeSecs: s2.Ptr(uint64(0)),
 				},
 			},
 		},
@@ -2170,7 +2170,7 @@ func TestReconfigureBasin_InvalidRetentionAgeZero(t *testing.T) {
 		Config: s2.BasinReconfiguration{
 			DefaultStreamConfig: &s2.StreamReconfiguration{
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(int64(0)),
+					Age: s2.Ptr(uint64(0)),
 				},
 			},
 		},

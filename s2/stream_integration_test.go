@@ -384,14 +384,14 @@ func TestCreateStream_WithFullConfig(t *testing.T) {
 		Config: &s2.StreamConfig{
 			StorageClass: &storageClass,
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[int64](86400),
+				Age: s2.Ptr[uint64](86400),
 			},
 			Timestamping: &s2.TimestampingConfig{
 				Mode:     &timestampMode,
 				Uncapped: s2.Ptr(true),
 			},
 			DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-				MinAgeSecs: s2.Ptr[int64](3600),
+				MinAgeSecs: s2.Ptr[uint64](3600),
 			},
 		},
 	})
@@ -489,7 +489,7 @@ func TestCreateStream_RetentionPolicyAge(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[int64](86400),
+				Age: s2.Ptr[uint64](86400),
 			},
 		},
 	})
@@ -608,7 +608,7 @@ func TestCreateStream_DeleteOnEmpty(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-				MinAgeSecs: s2.Ptr[int64](3600),
+				MinAgeSecs: s2.Ptr[uint64](3600),
 			},
 		},
 	})
@@ -668,7 +668,7 @@ func TestCreateStream_InvalidRetentionAgeZero(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[int64](0),
+				Age: s2.Ptr[uint64](0),
 			},
 		},
 	})
@@ -863,7 +863,7 @@ func TestReconfigureStream_ChangeRetentionToAge(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[int64](3600),
+				Age: s2.Ptr[uint64](3600),
 			},
 		},
 	})
@@ -893,7 +893,7 @@ func TestReconfigureStream_ChangeRetentionToInfinite(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[int64](86400),
+				Age: s2.Ptr[uint64](86400),
 			},
 		},
 	})
@@ -1642,7 +1642,7 @@ func TestRead_WithClampTrueAndWait(t *testing.T) {
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		SeqNum: s2.Ptr[uint64](999999),
 		Clamp:  s2.Ptr(true),
-		Wait:   s2.Ptr[int32](1),
+		Wait:   s2.Ptr[uint32](1),
 	})
 	if err != nil {
 		t.Fatalf("Read with clamp+wait failed: %v", err)
@@ -1671,7 +1671,7 @@ func TestRead_EmptyStreamWithWait(t *testing.T) {
 	stream := basin.Stream(streamName)
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		SeqNum: s2.Ptr[uint64](0),
-		Wait:   s2.Ptr[int32](1),
+		Wait:   s2.Ptr[uint32](1),
 	})
 	if err != nil {
 		t.Fatalf("Read with wait failed: %v", err)
@@ -2356,7 +2356,7 @@ func TestRead_FromTail(t *testing.T) {
 	}
 
 	_, err = stream.Read(ctx, &s2.ReadOptions{
-		TailOffset: s2.Ptr[int64](0),
+		TailOffset: s2.Ptr[uint64](0),
 	})
 
 	var s2Err *s2.ServerError
@@ -2392,7 +2392,7 @@ func TestRead_WithTailOffset(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		TailOffset: s2.Ptr[int64](3),
+		TailOffset: s2.Ptr[uint64](3),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -2430,7 +2430,7 @@ func TestRead_WithTailOffsetBeyondTail(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		TailOffset: s2.Ptr[int64](10),
+		TailOffset: s2.Ptr[uint64](10),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -2961,7 +2961,7 @@ func TestReconfigureStream_ChangeDeleteOnEmpty(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			DeleteOnEmpty: &s2.DeleteOnEmptyReconfiguration{
-				MinAgeSecs: s2.Ptr[int64](3600),
+				MinAgeSecs: s2.Ptr[uint64](3600),
 			},
 		},
 	})
@@ -2991,7 +2991,7 @@ func TestReconfigureStream_DisableDeleteOnEmpty(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-				MinAgeSecs: s2.Ptr[int64](3600),
+				MinAgeSecs: s2.Ptr[uint64](3600),
 			},
 		},
 	})
@@ -3003,7 +3003,7 @@ func TestReconfigureStream_DisableDeleteOnEmpty(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			DeleteOnEmpty: &s2.DeleteOnEmptyReconfiguration{
-				MinAgeSecs: s2.Ptr[int64](0),
+				MinAgeSecs: s2.Ptr[uint64](0),
 			},
 		},
 	})
@@ -3029,7 +3029,7 @@ func TestReconfigureStream_PartialConfig(t *testing.T) {
 		Config: &s2.StreamConfig{
 			StorageClass: &storageClass,
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[int64](86400),
+				Age: s2.Ptr[uint64](86400),
 			},
 		},
 	})
@@ -3041,7 +3041,7 @@ func TestReconfigureStream_PartialConfig(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[int64](3600),
+				Age: s2.Ptr[uint64](3600),
 			},
 		},
 	})
@@ -3076,7 +3076,7 @@ func TestReconfigureStream_InvalidRetentionAgeZero(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[int64](0),
+				Age: s2.Ptr[uint64](0),
 			},
 		},
 	})
@@ -3520,7 +3520,7 @@ func TestProducer_GaplessReadSession(t *testing.T) {
 	readSession, err := stream.ReadSession(ctx, &s2.ReadOptions{
 		SeqNum: s2.Uint64(0),
 		Count:  s2.Uint64(total),
-		Wait:   s2.Int32(5),
+		Wait:   s2.Uint32(5),
 	})
 	if err != nil {
 		t.Fatalf("ReadSession failed: %v", err)

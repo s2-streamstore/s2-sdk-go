@@ -94,8 +94,8 @@ open sessions and calls, and closes its connections.
 Read session
 
 	session, err := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),   // start from the beginning
-		Wait:   s2.Int32(30),   // wait up to 30s for new records
+		SeqNum: s2.Uint64(0),  // start from the beginning
+		Wait:   s2.Uint32(30), // wait up to 30s for new records
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -238,7 +238,7 @@ Streams
 		Config: &s2.StreamConfig{
 			StorageClass: s2.Ptr("express"),
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr(int64(86400 * 7)),  // keep for 7 days
+				Age: s2.Ptr(uint64(86400 * 7)),  // keep for 7 days
 			},
 		},
 	})

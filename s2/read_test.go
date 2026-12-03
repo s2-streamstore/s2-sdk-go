@@ -45,7 +45,7 @@ func TestUnaryReadWaitExtendsRequestTimeout(t *testing.T) {
 	})
 	stream := newUnaryTestStreamClient(&http.Client{Transport: rt, Timeout: 100 * time.Millisecond}, 1)
 
-	if _, err := stream.Read(context.Background(), &ReadOptions{Wait: Int32(1)}); err != nil {
+	if _, err := stream.Read(context.Background(), &ReadOptions{Wait: Uint32(1)}); err != nil {
 		t.Fatalf("long-poll read failed: %v", err)
 	}
 }
