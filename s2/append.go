@@ -36,6 +36,8 @@ func (p AppendRetryPolicy) isNoSideEffects() bool {
 // Appends one or more records to the stream.
 // All records in a single append call must use the same format (either all string or all bytes).
 // For high-throughput sequential appends, use [AppendSession] instead.
+// Append fails with a [ValidationError] if MatchSeqNum plus the number of
+// records would exceed the largest uint64.
 func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendAck, error) {
 	op := streamOp("append", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
 	if ctx == nil {

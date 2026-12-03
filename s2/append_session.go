@@ -125,7 +125,9 @@ func (s *StreamClient) openAppendSession(ctx context.Context, opts *AppendSessio
 // and capacity is granted in that order. Canceling ctx while Submit waits
 // accepts nothing and returns an [AbortedError]. If the session is closing or
 // closed, Submit fails with a [SessionClosedError]. Submit copies input once
-// capacity is granted, so input may be reused once Submit returns.
+// capacity is granted, so input may be reused once Submit returns. Submit
+// fails with a [ValidationError] if MatchSeqNum plus the number of records
+// would exceed the largest uint64.
 func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket, error) {
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()

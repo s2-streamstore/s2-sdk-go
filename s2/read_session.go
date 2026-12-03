@@ -615,7 +615,8 @@ type ReadSession struct {
 
 // Opens a streaming read session. It sends no request until you call Next or
 // iterate UntilCaughtUp.
-// Call Close when done consuming records.
+// Call Close when done consuming records. A Count or Bytes of 0 fails with a
+// [ValidationError].
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
 	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if err := s.basinClient.invalidNameErr; err != nil {
