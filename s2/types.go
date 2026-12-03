@@ -2,6 +2,9 @@ package s2
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
 	"time"
 )
 
@@ -36,7 +39,6 @@ type TimeseriesInterval string
 type AccountMetricSet string
 type BasinMetricSet string
 type StreamMetricSet string
-type MetricSample [2]float64
 type TimestampingMode string
 
 // Outcome of a create or ensure operation, reported in the `s2-provision-result` response header.
@@ -467,9 +469,7 @@ type GaugeMetric struct {
 	Name string `json:"name"`
 	// Unit of the metric.
 	Unit MetricUnit `json:"unit"`
-	// Timeseries values.
-	// Each element is a tuple of a timestamp in Unix epoch seconds and a data point.
-	// The data point represents the value at the instant of the timestamp.
+	// Timeseries values, each the value at the instant of its timestamp.
 	Values []MetricSample `json:"values"`
 }
 
@@ -480,11 +480,46 @@ type AccumulationMetric struct {
 	Name string `json:"name"`
 	// Unit of the metric.
 	Unit MetricUnit `json:"unit"`
-	// Timeseries values.
-	// Each element is a tuple of a timestamp in Unix epoch seconds and a data point.
-	// The data point represents the accumulated value for the time period starting at the timestamp,
-	// spanning one interval.
+	// Timeseries values, each accumulated over the interval starting at its
+	// timestamp.
 	Values []MetricSample `json:"values"`
+}
+
+// MetricSample is a timeseries data point.
+type MetricSample struct {
+	Timestamp time.Time
+	Value     float64
+}
+
+// MarshalJSON encodes s as the API's [timestamp, value] pair, where the
+// timestamp is in whole Unix epoch seconds.
+func (s MetricSample) MarshalJSON() ([]byte, error) {
+	return json.Marshal([2]any{s.Timestamp.Unix(), s.Value})
+}
+
+// UnmarshalJSON decodes the API's [timestamp, value] pair, where the
+// timestamp is in whole Unix epoch seconds.
+func (s *MetricSample) UnmarshalJSON(data []byte) error {
+	var pair []json.RawMessage
+	if err := json.Unmarshal(data, &pair); err != nil {
+		return err
+	}
+	if len(pair) != 2 {
+		return fmt.Errorf("metric sample %s is not a [timestamp, value] pair", data)
+	}
+	secs, err := strconv.ParseUint(string(pair[0]), 10, 32)
+	if err != nil {
+		return fmt.Errorf("metric timestamp %s is not whole Unix seconds from 0 to %d", pair[0], uint32(math.MaxUint32))
+	}
+	var value *float64
+	if err := json.Unmarshal(pair[1], &value); err != nil {
+		return err
+	}
+	if value == nil {
+		return fmt.Errorf("metric sample %s has no value", data)
+	}
+	*s = MetricSample{Timestamp: time.Unix(int64(secs), 0).UTC(), Value: *value}
+	return nil
 }
 
 type Metric struct {
