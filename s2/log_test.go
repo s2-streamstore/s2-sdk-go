@@ -1,10 +1,15 @@
 package s2
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -96,4 +101,136 @@ func TestSDKLogsAtDebugOnly(t *testing.T) {
 	if loggedErrors == 0 {
 		t.Fatal("expected the failures to be logged at debug level")
 	}
+}
+
+// Without a Logger, the SDK logs nothing, not even through slog's default
+// logger.
+//
+// spec: r1 L1
+func TestSDKLogsNothingWithoutLogger(t *testing.T) {
+	handler := &recordingHandler{}
+	// slog.SetDefault also sends the log package's output to the handler.
+	prevLogger, prevOutput, prevFlags := slog.Default(), log.Writer(), log.Flags()
+	defer func() {
+		slog.SetDefault(prevLogger)
+		log.SetOutput(prevOutput)
+		log.SetFlags(prevFlags)
+	}()
+	slog.SetDefault(slog.New(handler))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	unavailable := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"try later"}`), nil
+	})
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  &http.Client{Transport: unavailable},
+		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+	})
+	client.streamingClient = &http.Client{Transport: unavailable}
+	stream := client.Basin("my-basin").Stream("s")
+	if _, err := stream.CheckTail(ctx); err == nil {
+		t.Fatal("expected check tail to fail")
+	}
+	session, err := stream.ReadSession(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for session.Next() {
+	}
+	_ = session.Close()
+
+	handler.mu.Lock()
+	defer handler.mu.Unlock()
+	for _, r := range handler.records {
+		t.Errorf("logged without a Logger: %s", r.Message)
+	}
+}
+
+// spec: r1 L3
+func TestSecretsStayOutOfLogsAndErrors(t *testing.T) {
+	const (
+		token   = "secret-access-token"
+		keyText = "c2VjcmV0LWtleS1tYXRlcmlhbC0zMi1ieXRlcy1sb25n"
+		body    = "secret-record-body"
+	)
+	key, err := NewEncryptionKey(keyText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	var logsMu sync.Mutex
+	logger := slog.New(slog.NewTextHandler(lockedWriter{w: &logs, mu: &logsMu}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	unavailable := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"try later"}`), nil
+	})
+	client, err := New(token, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  &http.Client{Transport: unavailable},
+		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		Logger:      logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.streamingClient = &http.Client{Transport: unavailable}
+	opts := &StreamOptions{EncryptionKey: &key}
+	stream := client.Basin("my-basin").StreamWithOptions("s", opts)
+	input := &AppendInput{Records: []AppendRecord{{Body: []byte(body), Headers: []Header{NewHeader("h", body)}}}}
+
+	var out strings.Builder
+	_, err = stream.Append(ctx, input)
+	fmt.Fprintln(&out, err)
+	_, err = stream.Read(ctx, nil)
+	fmt.Fprintln(&out, err)
+	readSession, err := stream.ReadSession(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for readSession.Next() {
+	}
+	fmt.Fprintln(&out, readSession.Err())
+	_ = readSession.Close()
+	appendSession, err := stream.AppendSession(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := appendSession.Submit(ctx, input)
+	fmt.Fprintln(&out, err)
+	if ticket != nil {
+		_, err = ticket.Ack(ctx)
+		fmt.Fprintln(&out, err)
+	}
+	fmt.Fprintln(&out, appendSession.Close())
+	for _, verb := range []string{"%v", "%+v", "%#v"} {
+		fmt.Fprintf(&out, verb+"\n", *stream)
+		fmt.Fprintf(&out, verb+"\n", *opts)
+		fmt.Fprintf(&out, verb+"\n", key)
+	}
+
+	logsMu.Lock()
+	defer logsMu.Unlock()
+	if logs.Len() == 0 {
+		t.Fatal("expected the failing calls to log")
+	}
+	for name, text := range map[string]string{"logs": logs.String(), "errors and formatting": out.String()} {
+		for _, secret := range []string{token, keyText, "secret-key-material-32-bytes-long", body} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s contain %q:\n%s", name, secret, text)
+			}
+		}
+	}
+}
+
+type lockedWriter struct {
+	w  io.Writer
+	mu *sync.Mutex
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }

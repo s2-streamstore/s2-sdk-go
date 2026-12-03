@@ -390,7 +390,7 @@ func TestWithRetries_NonS2ErrorPropagates(t *testing.T) {
 	}
 }
 
-// spec: r1 T2d
+// spec: r1 M1, M5, T2d
 func TestNonIdempotentCallsRetryOnlyDefiniteErrors(t *testing.T) {
 	calls := []struct {
 		name string
@@ -431,8 +431,11 @@ func TestNonIdempotentCallsRetryOnlyDefiniteErrors(t *testing.T) {
 			t.Run(call.name+"/"+failure.name, func(t *testing.T) {
 				attempts := 0
 				client := newTestClient(t, &ClientOptions{
-					HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 						attempts++
+						if token := req.Header.Get("s2-request-token"); token != "" {
+							t.Errorf("sent request token %q, want none", token)
+						}
 						if attempts == 1 {
 							return failure.fail()
 						}
@@ -457,7 +460,7 @@ func TestNonIdempotentCallsRetryOnlyDefiniteErrors(t *testing.T) {
 // effect. A create sends the same token on every attempt of one call, and a
 // new token on the next call.
 //
-// spec: r1 T2a, T2b
+// spec: r1 M1, T2a, T2b
 func TestIdempotentCallsRetryIndefiniteErrors(t *testing.T) {
 	ctx := context.Background()
 	calls := []struct {

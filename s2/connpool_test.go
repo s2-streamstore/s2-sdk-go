@@ -1,11 +1,17 @@
 package s2
 
 import (
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 type idleCountingRoundTripper struct {
@@ -24,6 +30,7 @@ func (rt *idleCountingRoundTripper) CloseIdleConnections() {
 	rt.idleCloses.Add(1)
 }
 
+// spec: r1 C13c
 func TestSpreadTransportClosesPoisonedEntryWhenLastSessionEnds(t *testing.T) {
 	rt := &idleCountingRoundTripper{}
 	pool := newSpreadTransport(func() http.RoundTripper { return rt })
@@ -102,4 +109,270 @@ func TestSpreadTransportOpensAConnectionPer50Requests(t *testing.T) {
 	for _, body := range bodies {
 		_ = body.Close()
 	}
+}
+
+// Retiring a connection takes only that connection out of the pool; its
+// siblings for the same host keep serving requests.
+//
+// spec: r1 C13
+func TestSpreadTransportRetiresOnlyTheTargetConnection(t *testing.T) {
+	var transports []*idleCountingRoundTripper
+	pool := newSpreadTransport(func() http.RoundTripper {
+		rt := &idleCountingRoundTripper{}
+		transports = append(transports, rt)
+		return rt
+	})
+	var bodies []io.Closer
+	open := func(host string) *spreadEntry {
+		t.Helper()
+		ctx, capture := capturePoisonHandle(context.Background())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/records", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := pool.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, resp.Body)
+		return capture.handle.Load().entry
+	}
+
+	retired := open("a.test")
+	for range maxSessionsPerConnection - 1 {
+		open("a.test")
+	}
+	sibling := open("a.test")
+	if other := open("b.test"); other == retired || other == sibling {
+		t.Fatal("a request to another host reused a connection of a.test")
+	}
+	if len(transports) != 3 {
+		t.Fatalf("opened %d connections, want 3", len(transports))
+	}
+
+	pool.poison("a.test", retired)
+	if got := open("a.test"); got != sibling {
+		t.Fatal("a request after retiring one connection did not use its sibling")
+	}
+	if len(transports) != 3 {
+		t.Fatalf("retiring one connection opened another; %d connections, want 3", len(transports))
+	}
+	for _, body := range bodies {
+		_ = body.Close()
+	}
+	if transports[0].idleCloses.Load() == 0 {
+		t.Fatal("the retired connection was not closed")
+	}
+	if got := transports[1].idleCloses.Load(); got != 0 {
+		t.Fatalf("the sibling connection was closed %d times", got)
+	}
+}
+
+// pipeH2 serves h2c over net.Pipe so tests can run the SDK's streaming
+// transport inside a synctest bubble, where time is fake.
+type pipeH2 struct {
+	t       *testing.T
+	rt      *http.Transport
+	srv     *http.Server
+	ln      *pipeListener
+	muted   atomic.Bool
+	dials   atomic.Int32
+	closeCh chan struct{} // closed when the client closes its connection
+}
+
+type pipeListener struct {
+	conns  chan net.Conn
+	done   chan struct{}
+	closer sync.Once
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.closer.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+// mutableConn is the server's end. Once muted, it drops what it reads and
+// writes, so the client sees a peer that has gone silent.
+type mutableConn struct {
+	net.Conn
+	muted *atomic.Bool
+}
+
+func (c *mutableConn) Read(p []byte) (int, error) {
+	for {
+		n, err := c.Conn.Read(p)
+		if err != nil || !c.muted.Load() {
+			return n, err
+		}
+	}
+}
+
+func (c *mutableConn) Write(p []byte) (int, error) {
+	if c.muted.Load() {
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
+
+type closeNotifyConn struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *closeNotifyConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// newPipeH2 must be called inside a synctest bubble.
+func newPipeH2(t *testing.T, handler http.HandlerFunc) *pipeH2 {
+	h := &pipeH2{
+		t:       t,
+		ln:      &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})},
+		closeCh: make(chan struct{}),
+	}
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	h.srv = &http.Server{Handler: handler, Protocols: protocols}
+	go func() { _ = h.srv.Serve(h.ln) }()
+
+	h.rt = newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*schemeAwareTransport).h2c
+	h.rt.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		// Every request must share one connection, since the tests check
+		// what one connection does.
+		if h.dials.Add(1) > 1 {
+			return nil, errors.New("unexpected second dial")
+		}
+		client, server := net.Pipe()
+		select {
+		case h.ln.conns <- &mutableConn{Conn: server, muted: &h.muted}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return &closeNotifyConn{Conn: client, closed: h.closeCh}, nil
+	}
+	return h
+}
+
+func (h *pipeH2) get(ctx context.Context) *http.Response {
+	h.t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://pipe/", nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	resp, err := h.rt.RoundTrip(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return resp
+}
+
+func (h *pipeH2) close() {
+	h.rt.CloseIdleConnections()
+	_ = h.srv.Close()
+}
+
+// spec: r1 C13b
+func TestStreamingTransportDropsConnectionWhenPingGoesUnanswered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPipeH2(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		})
+		defer h.close()
+
+		resp := h.get(context.Background())
+		defer resp.Body.Close()
+		synctest.Wait()
+		h.muted.Store(true)
+		start := time.Now()
+		_, err := io.ReadAll(resp.Body)
+		if err == nil {
+			t.Fatal("expected the response body to fail once the peer went silent")
+		}
+		// A PING after 20 s without frames, then 10 s for its ack.
+		if elapsed := time.Since(start); elapsed != 30*time.Second {
+			t.Fatalf("connection dropped after %v, want 30s", elapsed)
+		}
+	})
+}
+
+// spec: r1 C13c
+func TestStreamingTransportClosesConnectionIdleFor90s(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPipeH2(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("ok"))
+		})
+		defer h.close()
+
+		resp := h.get(context.Background())
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		start := time.Now()
+		<-h.closeCh
+		if elapsed := time.Since(start); elapsed != 90*time.Second {
+			t.Fatalf("idle connection closed after %v, want 90s", elapsed)
+		}
+	})
+}
+
+// spec: r1 C13d
+func TestStreamingTransportPausedStreamsDoNotStallOthers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const streamWindow = 4 << 20
+		h := newPipeH2(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Has("small") {
+				_, _ = w.Write([]byte("ok"))
+				return
+			}
+			// Fill the stream's whole receive window, which the client
+			// never reads.
+			_, _ = w.Write(make([]byte, streamWindow))
+			<-r.Context().Done()
+		})
+		defer h.close()
+
+		// Two paused streams hold more than one stream window, so a
+		// connection window sized for a single stream would stall the third
+		// request.
+		var paused []*http.Response
+		for range 2 {
+			paused = append(paused, h.get(context.Background()))
+		}
+		synctest.Wait()
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://pipe/?small", nil)
+		resp, err := h.rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("request alongside paused streams: %v", err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(body) != "ok" {
+			t.Fatalf("got %q, %v, want ok", body, err)
+		}
+		for _, p := range paused {
+			p.Body.Close()
+		}
+	})
 }

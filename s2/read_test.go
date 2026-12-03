@@ -10,9 +10,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	pb "github.com/s2-streamstore/s2-sdk-go/generated"
+	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
+	"google.golang.org/protobuf/proto"
 )
 
 func newUnaryTestStreamClient(client *http.Client, maxAttempts int) *StreamClient {
@@ -338,5 +343,96 @@ func TestUnaryTLSErrorAfterSendIsNotAConnectError(t *testing.T) {
 	var lost *ConnectionLostError
 	if !errors.As(err, &lost) || attempts != 1 {
 		t.Fatalf("expected one attempt failing with ConnectionLostError, got %d attempts and %T: %v", attempts, err, err)
+	}
+}
+
+// Records keep their exact bytes and header order from append through both
+// a unary read and a read session.
+//
+// spec: r1 C5, D1
+func TestRecordsRoundTripUnchangedOnEveryTransport(t *testing.T) {
+	var mu sync.Mutex
+	var stored []*pb.SequencedRecord
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodPost {
+			data, _ := io.ReadAll(req.Body)
+			var input pb.AppendInput
+			if err := proto.Unmarshal(data, &input); err != nil {
+				t.Errorf("decode append: %v", err)
+			}
+			for _, r := range input.Records {
+				stored = append(stored, &pb.SequencedRecord{
+					SeqNum: uint64(len(stored)), Timestamp: r.GetTimestamp(), Headers: r.Headers, Body: r.Body,
+				})
+			}
+			end := &pb.StreamPosition{SeqNum: uint64(len(stored)), Timestamp: 9}
+			ack, _ := proto.Marshal(&pb.AppendAck{Start: &pb.StreamPosition{}, End: end, Tail: end})
+			return okResponse(req, bytes.NewReader(ack)), nil
+		}
+		batch, _ := proto.Marshal(&pb.ReadBatch{Records: stored})
+		if req.Header.Get("Content-Type") == "s2s/proto" {
+			batch = internalframing.CreateFrame(batch, false, internalframing.CompressionNone)
+		}
+		return okResponse(req, bytes.NewReader(batch)), nil
+	})
+	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints, HTTPClient: &http.Client{Transport: rt}})
+	client.streamingClient = &http.Client{Transport: rt}
+	stream := client.Basin("my-basin").Stream("s")
+	ctx := context.Background()
+
+	want := []SequencedRecord{
+		{
+			SeqNum: 0, Timestamp: 7, Body: []byte{0x00, 0xff, 0xfe},
+			Headers: []Header{
+				{Name: []byte("k"), Value: []byte{0xff}},
+				{Name: []byte{0xc3, 0x28}, Value: []byte{}},
+				{Name: []byte("k"), Value: []byte("second")},
+			},
+		},
+		{SeqNum: 1, Timestamp: 8, Headers: []Header{}, Body: []byte{}},
+	}
+	input := &AppendInput{}
+	for _, r := range want {
+		input.Records = append(input.Records, AppendRecord{Timestamp: Uint64(r.Timestamp), Headers: r.Headers, Body: r.Body})
+	}
+	if _, err := stream.Append(ctx, input); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+
+	batch, err := stream.Read(ctx, &ReadOptions{SeqNum: Uint64(0)})
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	assertSameRecords(t, "read", batch.Records, want)
+
+	session, err := stream.ReadSession(ctx, &ReadOptions{SeqNum: Uint64(0), Count: Uint64(uint64(len(want)))})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	var got []SequencedRecord
+	for session.Next() {
+		got = append(got, session.Record())
+	}
+	if err := session.Err(); err != nil {
+		t.Fatalf("read session: %v", err)
+	}
+	_ = session.Close()
+	assertSameRecords(t, "read session", got, want)
+}
+
+func assertSameRecords(t *testing.T, call string, got, want []SequencedRecord) {
+	t.Helper()
+	same := len(got) == len(want)
+	for i := 0; same && i < len(got); i++ {
+		g, w := got[i], want[i]
+		same = g.SeqNum == w.SeqNum && g.Timestamp == w.Timestamp && bytes.Equal(g.Body, w.Body) && len(g.Headers) == len(w.Headers)
+		for j := 0; same && j < len(g.Headers); j++ {
+			same = bytes.Equal(g.Headers[j].Name, w.Headers[j].Name) && bytes.Equal(g.Headers[j].Value, w.Headers[j].Value)
+		}
+	}
+	if !same {
+		t.Fatalf("%s returned %+v, want %+v", call, got, want)
 	}
 }

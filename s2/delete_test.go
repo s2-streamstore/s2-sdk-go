@@ -7,6 +7,7 @@ import (
 	"time"
 )
 
+// spec: r1 M4
 func TestDeleteSucceedsOnOwnNotFoundAfterRetry(t *testing.T) {
 	newClient := func(responses ...*http.Response) *Client {
 		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
