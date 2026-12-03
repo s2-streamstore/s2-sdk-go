@@ -27,6 +27,9 @@ func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsAr
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := validateListFilters("stream", args.Prefix, args.StartAfter, streamNameFilterProblem); err != nil {
+		return nil, op.fail(err, 0)
+	}
 	path := "/streams" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
 	return withRetries(ctx, op, s.basin.retryConfig, s.basin.logger, func(ctx context.Context) (*ListStreamsResponse, error) {

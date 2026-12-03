@@ -27,6 +27,9 @@ func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAcce
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := validateListFilters("access token", args.Prefix, args.StartAfter, accessTokenIDFilterProblem); err != nil {
+		return nil, op.fail(err, 0)
+	}
 	path := "/access-tokens" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
 	return withRetries(ctx, op, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*ListAccessTokensResponse, error) {

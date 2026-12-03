@@ -59,6 +59,9 @@ type MetricsClient struct {
 	client *Client
 }
 
+// Account returns an account metric set.
+// Start and End must be at or after 1970-01-01T00:00:00Z and before
+// 2106-02-07T06:28:16Z, or the call fails with a [ValidationError].
 func (m *MetricsClient) Account(ctx context.Context, args *AccountMetricsArgs) (*MetricSetResponse, error) {
 	op := accountOp("get_account_metrics", true).on(m.client)
 	resp, err := m.account(ctx, op, args)
@@ -78,6 +81,9 @@ func (m *MetricsClient) account(ctx context.Context, op opScope, args *AccountMe
 	return m.fetchMetrics(ctx, op, fmt.Sprintf("%s/metrics", m.client.baseURL), string(args.Set), args.Start, args.End, args.Interval)
 }
 
+// Basin returns a basin metric set.
+// Start and End must be at or after 1970-01-01T00:00:00Z and before
+// 2106-02-07T06:28:16Z, or the call fails with a [ValidationError].
 func (m *MetricsClient) Basin(ctx context.Context, args *BasinMetricsArgs) (*MetricSetResponse, error) {
 	op := accountOp("get_basin_metrics", true).on(m.client)
 	if args != nil {
@@ -107,6 +113,9 @@ func (m *MetricsClient) basin(ctx context.Context, op opScope, args *BasinMetric
 	return m.fetchMetrics(ctx, op, endpoint, string(args.Set), args.Start, args.End, args.Interval)
 }
 
+// Stream returns a stream metric set.
+// Start and End must be at or after 1970-01-01T00:00:00Z and before
+// 2106-02-07T06:28:16Z, or the call fails with a [ValidationError].
 func (m *MetricsClient) Stream(ctx context.Context, args *StreamMetricsArgs) (*MetricSetResponse, error) {
 	op := accountOp("get_stream_metrics", true).on(m.client)
 	if args != nil {

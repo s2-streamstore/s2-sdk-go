@@ -33,6 +33,9 @@ func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := validateListFilters("basin", args.Prefix, args.StartAfter, basinNameFilterProblem); err != nil {
+		return nil, op.fail(err, 0)
+	}
 	path := "/basins" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
 	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*ListBasinsResponse, error) {
