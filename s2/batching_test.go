@@ -105,6 +105,32 @@ func TestBatchCanceledContext(t *testing.T) {
 	}
 }
 
+// spec: r1 T8
+func TestBatchCanceledWhileHandlingBatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The second record does not fit with the first, and fills a batch alone.
+	records := make(chan AppendRecord, 2)
+	records <- AppendRecord{Body: []byte("a")}
+	records <- AppendRecord{Body: make([]byte, 17)}
+	linger := time.Hour
+	batches, err := Batch(ctx, records, &BatchingOptions{Linger: &linger, MaxBatchBytes: 25})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]error, 0, 2)
+	for batch, err := range batches {
+		if batch != nil {
+			cancel()
+		}
+		got = append(got, err)
+	}
+	var aborted *AbortedError
+	if len(got) != 2 || !errors.As(got[1], &aborted) {
+		t.Fatalf("got %v, want one batch then an AbortedError", got)
+	}
+}
+
 // spec: r1 E7
 func TestBatchingErrorsNameTheOperation(t *testing.T) {
 	invalid := &BatchingOptions{MaxBatchBytes: 7}

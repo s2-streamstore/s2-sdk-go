@@ -249,6 +249,8 @@ func Batch(ctx context.Context, records <-chan AppendRecord, opts *BatchingOptio
 		var timer *time.Timer
 		var lingerDone <-chan time.Time
 		defer func() {
+			// The iterator cannot run again, so release what it holds.
+			acc.Clear()
 			if timer != nil {
 				timer.Stop()
 			}
@@ -270,6 +272,11 @@ func Batch(ctx context.Context, records <-chan AppendRecord, opts *BatchingOptio
 			pushed, err := acc.push(record)
 			if err == nil && !pushed {
 				if !emit() {
+					return false
+				}
+				// ctx may have been canceled while the caller handled the batch.
+				if err := ctx.Err(); err != nil {
+					fail(newAbortedError(err))
 					return false
 				}
 				_, err = acc.push(record)
