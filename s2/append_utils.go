@@ -196,6 +196,9 @@ func applyAppendSessionDefaults(opts *AppendSessionOptions, baseRetry *RetryConf
 	if opts == nil {
 		opts = &AppendSessionOptions{}
 	} else {
+		if err := validateStreamConfig(opts.StreamConfig); err != nil {
+			return nil, err
+		}
 		clone := *opts
 		clone.StreamConfig = cloneStreamConfigPtr(opts.StreamConfig)
 		opts = &clone

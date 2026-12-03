@@ -313,6 +313,13 @@ metrics, err := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{
 // metrics.Values[0].Accumulation.Values[0].Timestamp is a time.Time
 ```
 
+### Kinds added by the server later
+
+- `Metric`, `RetentionPolicy`, `ResourceSet`, `PrivateNet`, `PublicNetPolicy` and `PrivateNetPolicy` have an `Unknown` field. When the server returns a kind this SDK version does not recognize, `Unknown` holds its name and no other field is set. Before, every field was left unset.
+- Sending a value with `Unknown` set, such as a stream config read back from the server, fails with `*ValidationError` before any request.
+- A metric set that is not one of the `AccountMetricSet`, `BasinMetricSet` or `StreamMetricSet` constants fails with `*ValidationError`. A `TimeseriesInterval` the SDK does not recognize is sent as given, where before it failed. The basin and stream storage sets no longer check the interval, so the server decides.
+- `Metric.Record` holds the new `RecordMetric`, which the `AccountMetricSetTokenActivity` set returns for the access tokens in `AccountMetricsArgs.TokenIDs`.
+
 ## Client Initialization
 
 ### Before
