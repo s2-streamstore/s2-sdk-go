@@ -217,6 +217,14 @@ func (r *streamReader) maxAttempts() int {
 	return max(cfg.MaxAttempts, 1)
 }
 
+// attemptLimit is the retry budget for logs.
+func (r *streamReader) attemptLimit(unbounded bool) any {
+	if unbounded {
+		return string(ReadRetryPolicyUnbounded)
+	}
+	return r.maxAttempts()
+}
+
 // fetch pulls from the stream until it has records to deliver, the session
 // ends, or, when stopWhenCaughtUp is set, a message leaves it caught up.
 func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome) {
@@ -404,11 +412,12 @@ func (r *streamReader) attemptEnded(err error) {
 	}
 
 	r.attempts++
-	if !isRetryableReadError(r.ctx, err) || r.attempts >= r.maxAttempts() {
+	unbounded := r.baseOpts != nil && r.baseOpts.RetryPolicy == ReadRetryPolicyUnbounded
+	if !isRetryableReadError(r.ctx, err) || (!unbounded && r.attempts >= r.maxAttempts()) {
 		logDebug(r.logger, "s2 read session failed",
 			"stream", string(r.streamClient.name),
 			"consecutive_failures", r.attempts,
-			"max_attempts", r.maxAttempts(),
+			"max_attempts", r.attemptLimit(unbounded),
 			"error", err)
 		r.end(r.op.fail(err, r.attempts))
 		return
@@ -421,7 +430,7 @@ func (r *streamReader) attemptEnded(err error) {
 	logDebug(r.logger, "s2 read session retrying",
 		"stream", string(r.streamClient.name),
 		"consecutive_failures", r.attempts,
-		"max_attempts", r.maxAttempts(),
+		"max_attempts", r.attemptLimit(unbounded),
 		"delay", r.backoff,
 		"error", err)
 }

@@ -48,7 +48,22 @@ type ReadOptions struct {
 	// Unset fields inherit the basin's default stream configuration.
 	// Ignored if the stream already exists.
 	StreamConfig *StreamConfig `json:"-"`
+	// How the read retries failures. Defaults to [ReadRetryPolicyBudgeted].
+	RetryPolicy ReadRetryPolicy `json:"-"`
 }
+
+// Policy for retrying reads.
+type ReadRetryPolicy string
+
+const (
+	// Stop once the client's retry budget, RetryConfig.MaxAttempts, is spent
+	// (default).
+	ReadRetryPolicyBudgeted ReadRetryPolicy = "budgeted"
+	// Ignore RetryConfig.MaxAttempts and retry every retryable failure, with
+	// the client's backoff, until the read succeeds, a failure is not
+	// retryable, ctx is canceled, or the client or session is closed.
+	ReadRetryPolicyUnbounded ReadRetryPolicy = "unbounded"
+)
 
 func buildReadQueryParams(opts *ReadOptions) string {
 	if opts == nil {
@@ -95,6 +110,12 @@ func validateReadOptions(opts *ReadOptions) error {
 	if starts > 1 {
 		return newValidationError("set at most one of seq_num, timestamp, and tail_offset")
 	}
+	// Retry policies are only sent by callers, so they are closed (spec F3).
+	switch opts.RetryPolicy {
+	case "", ReadRetryPolicyBudgeted, ReadRetryPolicyUnbounded:
+	default:
+		return newValidationError(fmt.Sprintf("unknown ReadRetryPolicy %q", opts.RetryPolicy))
+	}
 	return validateStreamConfig(opts.StreamConfig)
 }
 
@@ -128,7 +149,8 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 		client = &extended
 	}
 
-	batch, err := withRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*ReadBatch, error) {
+	unbounded := opts != nil && opts.RetryPolicy == ReadRetryPolicyUnbounded
+	batch, err := withReadRetries(ctx, op, s.basinClient.retryConfig, s.logger, unbounded, func(ctx context.Context) (*ReadBatch, error) {
 		httpClient := &httpClient{
 			client:      client,
 			baseURL:     s.basinClient.baseURL,
