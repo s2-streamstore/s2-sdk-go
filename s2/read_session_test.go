@@ -743,44 +743,6 @@ func TestReadSessionCountExhaustedClosesWithoutNewRequest(t *testing.T) {
 	}
 }
 
-func TestReadSessionHotServerRetiresConnection(t *testing.T) {
-	var dialCount int
-	var connIDs []int
-	pool := newSpreadTransport(func() http.RoundTripper {
-		dialCount++
-		id := dialCount
-		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			connIDs = append(connIDs, id)
-			if len(connIDs) == 1 {
-				return &http.Response{
-					StatusCode: http.StatusBadGateway,
-					Header:     make(http.Header),
-					Body:       io.NopCloser(bytes.NewReader([]byte(`{"code":"hot_server","message":"hot"}`))),
-					Request:    req,
-				}, nil
-			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     make(http.Header),
-				Body:       io.NopCloser(bytes.NewReader(buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 0, Body: []byte("ok")}}))),
-				Request:    req,
-			}, nil
-		})
-	})
-	stream := newFrameServedStreamClient(pool)
-	session, err := stream.ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
-	if !session.Next() || session.Record().SeqNum != 0 {
-		t.Fatalf("expected record 0 after hot_server retry, err=%v", session.Err())
-	}
-	if len(connIDs) != 2 || connIDs[0] == connIDs[1] {
-		t.Fatalf("expected hot_server to retire connection and dial a fresh one, got connIDs=%v", connIDs)
-	}
-}
-
 // server_draining on a unary call, and hot_server on a unary call or a
 // session, retire the connection the response came on but still count as a
 // retry: the next request goes on a new connection with s2-attempt 2, even
@@ -793,6 +755,18 @@ func TestDrainAndHotServerRetireConnectionAndCountAsRetry(t *testing.T) {
 			resp := jsonResponse(status, "", `{"code":"`+code+`","message":"move"}`)
 			resp.Request = req
 			return resp
+		}
+	}
+	readSession := func(count uint64) func(http.RoundTripper) error {
+		return func(rt http.RoundTripper) error {
+			session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Count: Uint64(count)})
+			if err != nil {
+				return err
+			}
+			defer session.Close()
+			for session.Next() {
+			}
+			return session.Err()
 		}
 	}
 	unaryRead := func(rt http.RoundTripper) error {
@@ -839,17 +813,15 @@ func TestDrainAndHotServerRetireConnectionAndCountAsRetry(t *testing.T) {
 			func(req *http.Request) *http.Response {
 				return okResponse(req, bytes.NewReader(buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 1}})))
 			},
-			func(rt http.RoundTripper) error {
-				stream := newFrameServedStreamClient(rt)
-				session, err := stream.ReadSession(context.Background(), &ReadOptions{Count: Uint64(2)})
-				if err != nil {
-					return err
-				}
-				defer session.Close()
-				for session.Next() {
-				}
-				return session.Err()
+			readSession(2),
+		},
+		{
+			"read session/hot_server on open",
+			errorResponse(http.StatusBadGateway, "hot_server"),
+			func(req *http.Request) *http.Response {
+				return okResponse(req, bytes.NewReader(buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 0}})))
 			},
+			readSession(1),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

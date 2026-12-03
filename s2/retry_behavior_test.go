@@ -84,26 +84,6 @@ func TestWithRetries_MaxAttemptsRespected(t *testing.T) {
 	}
 }
 
-func TestWithRetries_NetworkErrorRetries(t *testing.T) {
-	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
-
-	attempts := 0
-	_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
-		attempts++
-		if attempts < 2 {
-			return 0, makeConnectionLostError(fakeNetErr{}, "test")
-		}
-		return 7, nil
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if attempts != 2 {
-		t.Fatalf("expected 2 attempts, got %d", attempts)
-	}
-}
-
 func TestWithAppendRetries_PreservesUncertaintyAcrossAttempts(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

@@ -1351,8 +1351,7 @@ func TestAppendSessionUploadStallTimesOutAfterEarlierAck(t *testing.T) {
 	}
 	first, second := submit(), submit()
 
-	// Acking the first batch late restarts the second batch's timer, so its
-	// deadline falls after the first batch's.
+	// The first batch is acked; the second stays stuck in its upload.
 	<-writer.firstDone
 	time.Sleep(requestTimeout / 2)
 	transport.acksCh <- &AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
