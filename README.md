@@ -68,12 +68,11 @@ The Go SDK provides ergonomic wrappers and utilities to interact with the
            log.Fatal(err)
        }
 
-       basins := client.Basins.Iter(context.Background(), nil)
-       for basins.Next() {
-           fmt.Printf("Basin: %s\n", basins.Value().Name)
-       }
-       if err := basins.Err(); err != nil {
-           log.Fatal(err)
+       for basin, err := range client.Basins.ListAll(context.Background(), nil) {
+           if err != nil {
+               log.Fatal(err)
+           }
+           fmt.Printf("Basin: %s\n", basin.Name)
        }
    }
    ```

@@ -201,7 +201,7 @@ func connectStreamInput(
 	if errors.Is(err, ErrNoCacheEntry) {
 		// No cache entry: use the configured default start position.
 		if inputStartSeqNum == InputStartSeqNumLatest {
-			opts.TailOffset = s2.Int64(0)
+			opts.TailOffset = s2.Uint64(0)
 		} else {
 			opts.SeqNum = s2.Uint64(0)
 		}

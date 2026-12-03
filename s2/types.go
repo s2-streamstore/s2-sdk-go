@@ -2,6 +2,9 @@ package s2
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
 	"time"
 )
 
@@ -36,7 +39,6 @@ type TimeseriesInterval string
 type AccountMetricSet string
 type BasinMetricSet string
 type StreamMetricSet string
-type MetricSample [2]float64
 type TimestampingMode string
 
 // Outcome of a create or ensure operation, reported in the `s2-provision-result` response header.
@@ -265,13 +267,13 @@ type StreamConfig struct {
 type DeleteOnEmptyConfig struct {
 	// Minimum age in seconds before an empty stream can be deleted.
 	// Set to 0 (default) to disable delete-on-empty (don't delete automatically).
-	MinAgeSecs *int64 `json:"min_age_secs,omitempty"`
+	MinAgeSecs *uint64 `json:"min_age_secs,omitempty"`
 }
 
 type RetentionPolicy struct {
 	// Age in seconds for automatic trimming of records older than this threshold.
 	// This must be set to a value greater than 0 seconds.
-	Age *int64 `json:"age,omitempty"`
+	Age *uint64 `json:"age,omitempty"`
 	// Retain records unless explicitly trimmed.
 	Infinite *InfiniteRetention `json:"infinite,omitempty"`
 }
@@ -397,7 +399,7 @@ func (r StreamReconfiguration) MarshalJSON() ([]byte, error) {
 type DeleteOnEmptyReconfiguration struct {
 	// Minimum age in seconds before an empty stream can be deleted.
 	// Set to 0 to disable delete-on-empty (don't delete automatically).
-	MinAgeSecs *int64 `json:"min_age_secs,omitempty"`
+	MinAgeSecs *uint64 `json:"min_age_secs,omitempty"`
 	// Set to true to clear the min_age_secs field, restoring the server default.
 	// Takes precedence over MinAgeSecs.
 	ClearMinAgeSecs bool `json:"-"`
@@ -467,9 +469,7 @@ type GaugeMetric struct {
 	Name string `json:"name"`
 	// Unit of the metric.
 	Unit MetricUnit `json:"unit"`
-	// Timeseries values.
-	// Each element is a tuple of a timestamp in Unix epoch seconds and a data point.
-	// The data point represents the value at the instant of the timestamp.
+	// Timeseries values, each the value at the instant of its timestamp.
 	Values []MetricSample `json:"values"`
 }
 
@@ -480,11 +480,46 @@ type AccumulationMetric struct {
 	Name string `json:"name"`
 	// Unit of the metric.
 	Unit MetricUnit `json:"unit"`
-	// Timeseries values.
-	// Each element is a tuple of a timestamp in Unix epoch seconds and a data point.
-	// The data point represents the accumulated value for the time period starting at the timestamp,
-	// spanning one interval.
+	// Timeseries values, each accumulated over the interval starting at its
+	// timestamp.
 	Values []MetricSample `json:"values"`
+}
+
+// MetricSample is a timeseries data point.
+type MetricSample struct {
+	Timestamp time.Time
+	Value     float64
+}
+
+// MarshalJSON encodes s as the API's [timestamp, value] pair, where the
+// timestamp is in whole Unix epoch seconds.
+func (s MetricSample) MarshalJSON() ([]byte, error) {
+	return json.Marshal([2]any{s.Timestamp.Unix(), s.Value})
+}
+
+// UnmarshalJSON decodes the API's [timestamp, value] pair, where the
+// timestamp is in whole Unix epoch seconds.
+func (s *MetricSample) UnmarshalJSON(data []byte) error {
+	var pair []json.RawMessage
+	if err := json.Unmarshal(data, &pair); err != nil {
+		return err
+	}
+	if len(pair) != 2 {
+		return fmt.Errorf("metric sample %s is not a [timestamp, value] pair", data)
+	}
+	secs, err := strconv.ParseUint(string(pair[0]), 10, 32)
+	if err != nil {
+		return fmt.Errorf("metric timestamp %s is not whole Unix seconds from 0 to %d", pair[0], uint32(math.MaxUint32))
+	}
+	var value *float64
+	if err := json.Unmarshal(pair[1], &value); err != nil {
+		return err
+	}
+	if value == nil {
+		return fmt.Errorf("metric sample %s has no value", data)
+	}
+	*s = MetricSample{Timestamp: time.Unix(int64(secs), 0).UTC(), Value: *value}
+	return nil
 }
 
 type Metric struct {
@@ -700,6 +735,15 @@ type ListAccessTokensArgs struct {
 	Limit *int `json:"limit,omitempty"`
 }
 
+type ListAllAccessTokensArgs struct {
+	// Filter to access tokens whose IDs begin with this prefix.
+	// It must not contain NUL bytes.
+	Prefix string
+	// Filter to access tokens whose IDs lexicographically start after this string.
+	// It must not contain NUL bytes.
+	StartAfter string
+}
+
 type IssueAccessTokenArgs struct {
 	// Access token ID.
 	// It must be unique to the account and between 1 and 96 bytes in length, and must not contain NUL bytes.
@@ -768,6 +812,13 @@ type ListNetworkPoliciesArgs struct {
 	Limit *int `json:"limit,omitempty"`
 }
 
+type ListAllNetworkPoliciesArgs struct {
+	// Filter to policies whose slugs begin with this prefix.
+	Prefix string
+	// Filter to policies whose slugs lexicographically start after this string.
+	StartAfter string
+}
+
 type ListNetworkPoliciesResponse struct {
 	// Matching network policies.
 	NetworkPolicies []NetworkPolicyInfo `json:"network_policies"`
@@ -794,9 +845,15 @@ type ListBasinsArgs struct {
 	StartAfter string `json:"start_after,omitempty"`
 	// Number of results, up to a maximum of 1000.
 	Limit *int `json:"limit,omitempty"`
-	// Include basins that are being deleted (default: false).
-	// Only applies to the Iter method.
-	IncludeDeleted bool `json:"-"`
+}
+
+type ListAllBasinsArgs struct {
+	// Filter to basins whose names begin with this prefix.
+	Prefix string
+	// Filter to basins whose names lexicographically start after this string.
+	StartAfter string
+	// Include basins that are being deleted.
+	IncludeDeleted bool
 }
 
 type CreateBasinArgs struct {
@@ -849,9 +906,17 @@ type ListStreamsArgs struct {
 	StartAfter string `json:"start_after,omitempty"`
 	// Number of results, up to a maximum of 1000.
 	Limit *int `json:"limit,omitempty"`
-	// Include streams that are being deleted (default: false).
-	// Only applies to the Iter method.
-	IncludeDeleted bool `json:"-"`
+}
+
+type ListAllStreamsArgs struct {
+	// Filter to streams whose names begin with this prefix.
+	// It must not contain NUL bytes.
+	Prefix string
+	// Filter to streams whose names lexicographically start after this string.
+	// It must not contain NUL bytes.
+	StartAfter string
+	// Include streams that are being deleted.
+	IncludeDeleted bool
 }
 
 type CreateStreamArgs struct {

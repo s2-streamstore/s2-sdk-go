@@ -108,36 +108,31 @@ func main() {
 	if false {
 		// ANCHOR: pagination
 		// Iterate through all streams with automatic pagination
-		iter := basin.Streams.Iter(ctx, nil)
-		for iter.Next() {
-			stream := iter.Value()
+		for stream, err := range basin.Streams.ListAll(ctx, nil) {
+			if err != nil {
+				log.Fatal(err)
+			}
 			fmt.Println(stream.Name)
-		}
-		if err := iter.Err(); err != nil {
-			log.Fatal(err)
 		}
 		// ANCHOR_END: pagination
 
 		// ANCHOR: pagination-filtering
 		// List streams with a prefix filter
-		iter = basin.Streams.Iter(ctx, &s2.ListStreamsArgs{Prefix: "events/"})
-		for iter.Next() {
-			fmt.Println(iter.Value().Name)
-		}
-		if err := iter.Err(); err != nil {
-			log.Fatal(err)
+		for stream, err := range basin.Streams.ListAll(ctx, &s2.ListAllStreamsArgs{Prefix: "events/"}) {
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println(stream.Name)
 		}
 		// ANCHOR_END: pagination-filtering
 
 		// ANCHOR: pagination-deleted
 		// Include streams that are being deleted
-		iter = basin.Streams.Iter(ctx, &s2.ListStreamsArgs{IncludeDeleted: true})
-		for iter.Next() {
-			stream := iter.Value()
+		for stream, err := range basin.Streams.ListAll(ctx, &s2.ListAllStreamsArgs{IncludeDeleted: true}) {
+			if err != nil {
+				log.Fatal(err)
+			}
 			fmt.Println(stream.Name, stream.DeletedAt)
-		}
-		if err := iter.Err(); err != nil {
-			log.Fatal(err)
 		}
 		// ANCHOR_END: pagination-deleted
 	}

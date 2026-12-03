@@ -9,9 +9,9 @@ import (
 	"github.com/s2-streamstore/s2-sdk-go/s2"
 )
 
-func metricsTimeRange(hoursAgo int64) (*int64, *int64) {
-	now := time.Now().Unix()
-	start := now - (hoursAgo * 3600)
+func metricsTimeRange(hoursAgo int) (*time.Time, *time.Time) {
+	now := time.Now()
+	start := now.Add(-time.Duration(hoursAgo) * time.Hour)
 	return &start, &now
 }
 
@@ -106,8 +106,8 @@ func TestAccountMetrics_AccountOpsWithHourInterval(t *testing.T) {
 	t.Log("Testing: Get account ops with hour interval")
 
 	client := streamTestClient(t)
-	now := time.Now().Unix()
-	start := now - (24 * 3600)
+	now := time.Now()
+	start := now.Add(-24 * time.Hour)
 
 	resp, err := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{
 		Set:      s2.AccountMetricSetAccountOps,
@@ -131,8 +131,8 @@ func TestAccountMetrics_AccountOpsWithDayInterval(t *testing.T) {
 	t.Log("Testing: Get account ops with day interval")
 
 	client := streamTestClient(t)
-	now := time.Now().Unix()
-	start := now - (7 * 24 * 3600)
+	now := time.Now()
+	start := now.Add(-7 * 24 * time.Hour)
 
 	resp, err := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{
 		Set:      s2.AccountMetricSetAccountOps,
@@ -156,7 +156,7 @@ func TestAccountMetrics_MissingStart(t *testing.T) {
 	t.Log("Testing: Account metrics missing start parameter")
 
 	client := streamTestClient(t)
-	now := time.Now().Unix()
+	now := time.Now()
 
 	_, err := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{
 		Set: s2.AccountMetricSetActiveBasins,
@@ -176,7 +176,7 @@ func TestAccountMetrics_MissingEnd(t *testing.T) {
 	t.Log("Testing: Account metrics missing end parameter")
 
 	client := streamTestClient(t)
-	start := time.Now().Unix() - 3600
+	start := time.Now().Add(-time.Hour)
 
 	_, err := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{
 		Set:   s2.AccountMetricSetActiveBasins,
@@ -214,16 +214,16 @@ func TestAccountMetrics_InvalidTimeRange(t *testing.T) {
 	t.Log("Testing: Account metrics invalid time ranges")
 
 	client := streamTestClient(t)
-	now := time.Now().Unix()
+	now := time.Now()
 
 	testCases := []struct {
 		name  string
-		start int64
-		end   int64
+		start time.Time
+		end   time.Time
 	}{
-		{name: "start-after-end", start: now, end: now - 3600},
-		{name: "end-too-far-future", start: now - 3600, end: now + 600},
-		{name: "range-too-large", start: now - 91*24*3600, end: now},
+		{name: "start-after-end", start: now, end: now.Add(-time.Hour)},
+		{name: "end-too-far-future", start: now.Add(-time.Hour), end: now.Add(10 * time.Minute)},
+		{name: "range-too-large", start: now.Add(-91 * 24 * time.Hour), end: now},
 	}
 
 	for _, tc := range testCases {
@@ -261,8 +261,8 @@ func TestAccountMetrics_EmptyTimeRange(t *testing.T) {
 	t.Log("Testing: Account metrics with empty time range (far past)")
 
 	client := streamTestClient(t)
-	start := int64(0)
-	end := int64(3600)
+	start := time.Unix(0, 0)
+	end := time.Unix(3600, 0)
 
 	resp, err := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{
 		Set:   s2.AccountMetricSetActiveBasins,
@@ -441,8 +441,8 @@ func TestBasinMetrics_StorageWithHourInterval(t *testing.T) {
 	t.Log("Testing: Get basin storage with hour interval")
 
 	client := streamTestClient(t)
-	now := time.Now().Unix()
-	start := now - (24 * 3600)
+	now := time.Now()
+	start := now.Add(-24 * time.Hour)
 
 	resp, err := client.Metrics.Basin(ctx, &s2.BasinMetricsArgs{
 		Basin:    string(sharedTestBasinName),
@@ -467,7 +467,7 @@ func TestBasinMetrics_MissingStart(t *testing.T) {
 	t.Log("Testing: Basin metrics missing start parameter")
 
 	client := streamTestClient(t)
-	now := time.Now().Unix()
+	now := time.Now()
 
 	_, err := client.Metrics.Basin(ctx, &s2.BasinMetricsArgs{
 		Basin: string(sharedTestBasinName),
@@ -488,7 +488,7 @@ func TestBasinMetrics_MissingEnd(t *testing.T) {
 	t.Log("Testing: Basin metrics missing end parameter")
 
 	client := streamTestClient(t)
-	start := time.Now().Unix() - 3600
+	start := time.Now().Add(-time.Hour)
 
 	_, err := client.Metrics.Basin(ctx, &s2.BasinMetricsArgs{
 		Basin: string(sharedTestBasinName),
@@ -528,16 +528,16 @@ func TestBasinMetrics_InvalidTimeRange(t *testing.T) {
 	t.Log("Testing: Basin metrics invalid time ranges")
 
 	client := streamTestClient(t)
-	now := time.Now().Unix()
+	now := time.Now()
 
 	testCases := []struct {
 		name  string
-		start int64
-		end   int64
+		start time.Time
+		end   time.Time
 	}{
-		{name: "start-after-end", start: now, end: now - 3600},
-		{name: "end-too-far-future", start: now - 3600, end: now + 600},
-		{name: "range-too-large", start: now - 91*24*3600, end: now},
+		{name: "start-after-end", start: now, end: now.Add(-time.Hour)},
+		{name: "end-too-far-future", start: now.Add(-time.Hour), end: now.Add(10 * time.Minute)},
+		{name: "range-too-large", start: now.Add(-91 * 24 * time.Hour), end: now},
 	}
 
 	for _, tc := range testCases {
@@ -618,8 +618,8 @@ func TestBasinMetrics_EmptyTimeRange(t *testing.T) {
 	t.Log("Testing: Basin metrics with empty time range (far past)")
 
 	client := streamTestClient(t)
-	start := int64(0)
-	end := int64(3600)
+	start := time.Unix(0, 0)
+	end := time.Unix(3600, 0)
 
 	resp, err := client.Metrics.Basin(ctx, &s2.BasinMetricsArgs{
 		Basin: string(sharedTestBasinName),
@@ -730,7 +730,7 @@ func TestStreamMetrics_MissingStart(t *testing.T) {
 		t.Fatalf("Create stream failed: %v", err)
 	}
 
-	now := time.Now().Unix()
+	now := time.Now()
 
 	_, err = client.Metrics.Stream(ctx, &s2.StreamMetricsArgs{
 		Basin:  string(sharedTestBasinName),
@@ -762,7 +762,7 @@ func TestStreamMetrics_MissingEnd(t *testing.T) {
 		t.Fatalf("Create stream failed: %v", err)
 	}
 
-	start := time.Now().Unix() - 3600
+	start := time.Now().Add(-time.Hour)
 
 	_, err = client.Metrics.Stream(ctx, &s2.StreamMetricsArgs{
 		Basin:  string(sharedTestBasinName),
@@ -881,15 +881,15 @@ func TestStreamMetrics_InvalidTimeRange(t *testing.T) {
 		t.Fatalf("Create stream failed: %v", err)
 	}
 
-	now := time.Now().Unix()
+	now := time.Now()
 	testCases := []struct {
 		name  string
-		start int64
-		end   int64
+		start time.Time
+		end   time.Time
 	}{
-		{name: "start-after-end", start: now, end: now - 3600},
-		{name: "end-too-far-future", start: now - 3600, end: now + 600},
-		{name: "range-too-large", start: now - 91*24*3600, end: now},
+		{name: "start-after-end", start: now, end: now.Add(-time.Hour)},
+		{name: "end-too-far-future", start: now.Add(-time.Hour), end: now.Add(10 * time.Minute)},
+		{name: "range-too-large", start: now.Add(-91 * 24 * time.Hour), end: now},
 	}
 
 	for _, tc := range testCases {
@@ -957,8 +957,8 @@ func TestStreamMetrics_EmptyTimeRange(t *testing.T) {
 		t.Fatalf("Create stream failed: %v", err)
 	}
 
-	start := int64(0)
-	end := int64(3600)
+	start := time.Unix(0, 0)
+	end := time.Unix(3600, 0)
 
 	resp, err := client.Metrics.Stream(ctx, &s2.StreamMetricsArgs{
 		Basin:  string(sharedTestBasinName),
@@ -1068,8 +1068,8 @@ func TestAccountMetrics_AllIntervals(t *testing.T) {
 			t.Logf("Testing: Interval %s", tc.name)
 
 			client := streamTestClient(t)
-			now := time.Now().Unix()
-			start := now - (7 * 24 * 3600)
+			now := time.Now()
+			start := now.Add(-7 * 24 * time.Hour)
 
 			resp, err := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{
 				Set:      s2.AccountMetricSetAccountOps,

@@ -20,10 +20,10 @@ func main() {
 	}
 
 	// ANCHOR: metrics
-	now := time.Now().Unix()
-	thirtyDaysAgo := now - 30*24*3600
-	sixHoursAgo := now - 6*3600
-	hourAgo := now - 3600
+	now := time.Now()
+	thirtyDaysAgo := now.Add(-30 * 24 * time.Hour)
+	sixHoursAgo := now.Add(-6 * time.Hour)
+	hourAgo := now.Add(-time.Hour)
 
 	// Account-level: active basins over the last 30 days
 	accountMetrics, _ := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{

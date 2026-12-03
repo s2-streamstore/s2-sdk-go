@@ -3,12 +3,15 @@ package s2
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
 )
@@ -24,7 +27,7 @@ func TestAccountMetricsEstimatedBillableUsage(t *testing.T) {
 		{name: "day", interval: &day},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			start, end := int64(1_700_000_000), int64(1_700_003_600)
+			start, end := time.Unix(1_700_000_000, 0), time.Unix(1_700_003_600, 0)
 			wantInterval := TimeseriesIntervalHour
 			wantQuery := url.Values{
 				"set":   {"estimated-billable-usage"},
@@ -75,7 +78,7 @@ func TestAccountMetricsEstimatedBillableUsage(t *testing.T) {
 				if metric.Name != name || metric.Unit != MetricUnitUSD || metric.Interval != wantInterval {
 					t.Fatalf("unexpected metric: %#v", metric)
 				}
-				if len(metric.Values) != 1 || metric.Values[0] != (MetricSample{float64(start), 0.012345}) {
+				if len(metric.Values) != 1 || !metric.Values[0].Timestamp.Equal(start) || metric.Values[0].Value != 0.012345 {
 					t.Fatalf("unexpected samples: %#v", metric.Values)
 				}
 			}
@@ -125,5 +128,44 @@ func TestMetricsDecompressesResponsesPastFrameLimit(t *testing.T) {
 				t.Fatalf("expected %d samples, got %#v", samples, response.Values)
 			}
 		})
+	}
+}
+
+// spec: r1 D4
+func TestMetricsRejectsMalformedSamples(t *testing.T) {
+	for _, sample := range []string{"[-1,1]", "[4294967296,1]", "[1.5,1]", "[1,null]", "[1,1,1]"} {
+		t.Run(sample, func(t *testing.T) {
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body := `{"values":[{"gauge":{"name":"storage","unit":"bytes","values":[` + sample + `]}}]}`
+				return jsonResponse(http.StatusOK, "", body), nil
+			})
+			client := newTestClient(t, &ClientOptions{
+				Endpoints:  testEndpoints,
+				HTTPClient: &http.Client{Transport: rt},
+			})
+			_, err := client.Metrics.Account(context.Background(), &AccountMetricsArgs{Set: AccountMetricSetActiveBasins})
+			var protocolErr *ProtocolError
+			if !errors.As(err, &protocolErr) {
+				t.Fatalf("got %v, want a ProtocolError", err)
+			}
+		})
+	}
+}
+
+func TestMetricSampleJSONRoundTrips(t *testing.T) {
+	want := []MetricSample{{Timestamp: time.Unix(1700000000, 0).UTC(), Value: 1.5}}
+	data, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if string(data) != "[[1700000000,1.5]]" {
+		t.Fatalf("marshaled %s, want [[1700000000,1.5]]", data)
+	}
+	var got []MetricSample
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(got) != 1 || !got[0].Timestamp.Equal(want[0].Timestamp) || got[0].Value != want[0].Value {
+		t.Fatalf("round trip gave %+v, want %+v", got, want)
 	}
 }

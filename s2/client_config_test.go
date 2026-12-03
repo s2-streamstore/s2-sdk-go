@@ -268,7 +268,7 @@ func TestClientFormattingRedactsAccessToken(t *testing.T) {
 }
 
 func TestCallerInputsAreReadOnce(t *testing.T) {
-	age := int64(100)
+	age := uint64(100)
 	cfg := &StreamConfig{RetentionPolicy: &RetentionPolicy{Age: &age}}
 	var bodies []string
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {

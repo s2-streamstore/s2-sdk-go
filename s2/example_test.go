@@ -20,8 +20,8 @@ func ExampleStreamClient_ReadSession() {
 	defer cancel()
 
 	session, err := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0), // Start from beginning
-		Wait:   s2.Int32(10), // Wait up to 10s for new records
+		SeqNum: s2.Uint64(0),  // Start from beginning
+		Wait:   s2.Uint32(10), // Wait up to 10s for new records
 	})
 	if err != nil {
 		log.Fatalf("open read session: %v", err)
@@ -194,22 +194,18 @@ func ExampleBasinsClient_List() {
 	fmt.Printf("has more: %v\n", resp.HasMore)
 }
 
-func ExampleBasinsClient_Iter() {
+func ExampleBasinsClient_ListAll() {
 	client, err := s2.New("your-access-token", nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
 	ctx := context.Background()
 
-	iter := client.Basins.Iter(ctx, &s2.ListBasinsArgs{
-		Prefix: "my-",
-	})
-	for iter.Next() {
-		basin := iter.Value()
+	for basin, err := range client.Basins.ListAll(ctx, &s2.ListAllBasinsArgs{Prefix: "my-"}) {
+		if err != nil {
+			log.Fatalf("list basins: %v", err)
+		}
 		fmt.Printf("basin: %s (location=%s, created_at=%s)\n", basin.Name, locationName(basin.Location), basin.CreatedAt)
-	}
-	if err := iter.Err(); err != nil {
-		log.Fatalf("list basins: %v", err)
 	}
 }
 
@@ -282,7 +278,7 @@ func ExampleStreamsClient_Create() {
 		Config: &s2.StreamConfig{
 			StorageClass: s2.Ptr("express"),
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr(int64(86400 * 7)), // 7 days
+				Age: s2.Ptr(uint64(86400 * 7)), // 7 days
 			},
 		},
 	})
@@ -315,7 +311,7 @@ func ExampleStreamsClient_List() {
 	fmt.Printf("has more: %v\n", resp.HasMore)
 }
 
-func ExampleStreamsClient_Iter() {
+func ExampleStreamsClient_ListAll() {
 	client, err := s2.New("your-access-token", nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
@@ -323,15 +319,11 @@ func ExampleStreamsClient_Iter() {
 	basin := client.Basin("my-basin")
 	ctx := context.Background()
 
-	iter := basin.Streams.Iter(ctx, &s2.ListStreamsArgs{
-		Prefix: "events-",
-	})
-	for iter.Next() {
-		stream := iter.Value()
+	for stream, err := range basin.Streams.ListAll(ctx, &s2.ListAllStreamsArgs{Prefix: "events-"}) {
+		if err != nil {
+			log.Fatalf("list streams: %v", err)
+		}
 		fmt.Printf("stream: %s (created=%s)\n", stream.Name, stream.CreatedAt)
-	}
-	if err := iter.Err(); err != nil {
-		log.Fatalf("list streams: %v", err)
 	}
 }
 
@@ -363,7 +355,7 @@ func ExampleStreamsClient_Reconfigure() {
 		Stream: "my-stream",
 		Config: s2.StreamReconfiguration{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr(int64(86400 * 30)),
+				Age: s2.Ptr(uint64(86400 * 30)),
 			},
 		},
 	})
@@ -456,7 +448,7 @@ func ExampleStreamClient_Append_streamConfig() {
 			{Body: []byte("hello world")},
 		},
 		StreamConfig: &s2.StreamConfig{
-			RetentionPolicy: &s2.RetentionPolicy{Age: s2.Int64(3600)},
+			RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)},
 		},
 	})
 	if err != nil {
@@ -571,20 +563,18 @@ func ExampleAccessTokensClient_List() {
 	fmt.Printf("has more: %v\n", resp.HasMore)
 }
 
-func ExampleAccessTokensClient_Iter() {
+func ExampleAccessTokensClient_ListAll() {
 	client, err := s2.New("your-access-token", nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
 	ctx := context.Background()
 
-	iter := client.AccessTokens.Iter(ctx, nil)
-	for iter.Next() {
-		token := iter.Value()
+	for token, err := range client.AccessTokens.ListAll(ctx, nil) {
+		if err != nil {
+			log.Fatalf("list tokens: %v", err)
+		}
 		fmt.Printf("token: %s\n", token.ID)
-	}
-	if err := iter.Err(); err != nil {
-		log.Fatalf("list tokens: %v", err)
 	}
 }
 

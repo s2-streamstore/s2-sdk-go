@@ -74,7 +74,7 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			v := c.Value.uint64Value(t)
 			read(&ReadOptions{Timestamp: &v})
 		case "read.start.tail_offset":
-			v := c.Value.intValue(t, "ReadOptions.TailOffset", 64, want == outcomeValid)
+			v := c.Value.uintValue(t, "ReadOptions.TailOffset", 64, want == outcomeValid)
 			read(&ReadOptions{TailOffset: &v})
 		case "read.stop.count":
 			v := c.Value.uint64Value(t)
@@ -86,7 +86,7 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			v := c.Value.uint64Value(t)
 			read(&ReadOptions{Until: &v})
 		case "read.stop.wait":
-			v := int32(c.Millis.wholeSeconds(t).intValue(t, "ReadOptions.Wait", 32, want == outcomeValid))
+			v := uint32(c.Millis.wholeSeconds(t).uintValue(t, "ReadOptions.Wait", 32, want == outcomeValid))
 			read(&ReadOptions{Wait: &v})
 
 		case "read_session.stop.count", "read_session.stop.bytes":
@@ -102,7 +102,7 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			expectOutcome(t, "ReadSession", openOutcome(err), want)
 
 		case "stream_config.retention_age", "stream_config.delete_on_empty.min_age":
-			secs := c.Millis.wholeSeconds(t).intValue(t, "StreamConfig seconds", 64, want == outcomeValid)
+			secs := c.Millis.wholeSeconds(t).uintValue(t, "StreamConfig seconds", 64, want == outcomeValid)
 			config := &StreamConfig{RetentionPolicy: &RetentionPolicy{Age: &secs}}
 			if c.Field == "stream_config.delete_on_empty.min_age" {
 				config = &StreamConfig{DeleteOnEmpty: &DeleteOnEmptyConfig{MinAgeSecs: &secs}}

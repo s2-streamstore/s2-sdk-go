@@ -3,6 +3,7 @@ package s2
 import (
 	"context"
 	"fmt"
+	"iter"
 	"net/url"
 	"strings"
 )
@@ -11,22 +12,21 @@ type StreamsClient struct {
 	basin *BasinClient
 }
 
-// Iterates over streams returned by [StreamsClient.Iter].
-// Use Next to advance, Value to get the current item, and Err to check for errors.
-type StreamsIterator struct {
-	pager *pager[StreamInfo]
-}
-
 // List streams.
 func (s *StreamsClient) List(ctx context.Context, args *ListStreamsArgs) (*ListStreamsResponse, error) {
 	op := basinOp("list_streams", BasinName(s.basin.name), true).on(s.basin.client)
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if args == nil {
 		args = &ListStreamsArgs{}
 	}
+	return s.list(ctx, op, *args, false)
+}
 
+// list makes one list call. With checkOrder, a page that does not advance past
+// args.StartAfter fails with a [ProtocolError].
+func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsArgs, checkOrder bool) (*ListStreamsResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path := "/streams" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
 	return withRetries(ctx, op, s.basin.retryConfig, s.basin.logger, func(ctx context.Context) (*ListStreamsResponse, error) {
@@ -44,67 +44,36 @@ func (s *StreamsClient) List(ctx context.Context, args *ListStreamsArgs) (*ListS
 		if err != nil {
 			return nil, err
 		}
+		if checkOrder {
+			if err := checkPageAdvances(result.Streams, args.StartAfter, streamKey); err != nil {
+				return nil, err
+			}
+		}
 
 		return &result, nil
 	})
 }
 
-// Iterate over streams in a basin.
-// Limit, when set, is the page size for each underlying List call, not a total cap.
-// Iteration drains all matching streams; break out of the loop to stop early, or use [StreamsClient.List] for a capped single-page result.
-// By default, streams that are being deleted are excluded. Set IncludeDeleted to true to include them.
-func (s *StreamsClient) Iter(ctx context.Context, args *ListStreamsArgs) *StreamsIterator {
-	base := ListStreamsArgs{}
+func streamKey(stream StreamInfo) string { return string(stream.Name) }
+
+// ListAll lists every matching stream in the basin, fetching each page only
+// when the range needs it. A page that fails ends iteration with its error.
+// Streams being deleted are left out unless args.IncludeDeleted is set.
+func (s *StreamsClient) ListAll(ctx context.Context, args *ListAllStreamsArgs) iter.Seq2[StreamInfo, error] {
+	op := basinOp("list_all_streams", BasinName(s.basin.name), true).on(s.basin.client)
+	var base ListAllStreamsArgs
 	if args != nil {
 		base = *args
 	}
-	includeDeleted := base.IncludeDeleted
-	fetch := func(ctx context.Context, startAfter string) (*pagedResponse[StreamInfo], error) {
-		params := base
-		params.StartAfter = startAfter
-		resp, err := s.List(ctx, &params)
+	return listAll(base.StartAfter, func(startAfter string) (listPage[StreamInfo], error) {
+		resp, err := s.list(ctx, op, ListStreamsArgs{Prefix: base.Prefix, StartAfter: startAfter}, true)
 		if err != nil {
-			return nil, err
+			return listPage[StreamInfo]{}, err
 		}
-		// Filter out deleted streams unless IncludeDeleted is true.
-		streams := resp.Streams
-		if !includeDeleted {
-			streams = make([]StreamInfo, 0, len(resp.Streams))
-			for _, stream := range resp.Streams {
-				if stream.DeletedAt == nil {
-					streams = append(streams, stream)
-				}
-			}
-		}
-		next := ""
-		if resp.HasMore && len(resp.Streams) > 0 {
-			next = string(resp.Streams[len(resp.Streams)-1].Name)
-		}
-		return &pagedResponse[StreamInfo]{items: streams, nextKey: next}, nil
-	}
-	p := newPager(ctx, fetch)
-	if args != nil {
-		p.startAfter = args.StartAfter
-	}
-	return &StreamsIterator{pager: p}
-}
-
-// Advances the iterator to the next stream.
-// Returns true if there is a next item, false when iteration is complete or an error occurred.
-// Call Err after iteration to check for errors.
-func (it *StreamsIterator) Next() bool {
-	return it.pager.Next()
-}
-
-// Returns the current stream. Only valid after a successful call to Next.
-func (it *StreamsIterator) Value() StreamInfo {
-	return it.pager.Value()
-}
-
-// Returns any error encountered during iteration.
-// Should be called after Next returns false to check if iteration stopped due to an error.
-func (it *StreamsIterator) Err() error {
-	return it.pager.Err()
+		return listPage[StreamInfo]{items: resp.Streams, hasMore: resp.HasMore}, nil
+	}, streamKey, func(stream StreamInfo) bool {
+		return base.IncludeDeleted || stream.DeletedAt == nil
+	})
 }
 
 // Create a stream.

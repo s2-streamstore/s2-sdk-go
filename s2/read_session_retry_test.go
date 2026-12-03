@@ -12,7 +12,7 @@ import (
 func TestReadSessionBuildAttemptOptions_AdjustsLimits(t *testing.T) {
 	baseCount := uint64(10)
 	baseBytes := uint64(100)
-	baseWait := int32(5)
+	baseWait := uint32(5)
 	baseUntil := uint64(1234)
 
 	now := time.Now()
@@ -20,7 +20,7 @@ func TestReadSessionBuildAttemptOptions_AdjustsLimits(t *testing.T) {
 		baseOpts: &ReadOptions{
 			Count: Uint64(baseCount),
 			Bytes: Uint64(baseBytes),
-			Wait:  Int32(baseWait),
+			Wait:  Uint32(baseWait),
 			Until: Uint64(baseUntil),
 		},
 		recordsRead: 4,

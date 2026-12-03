@@ -3,17 +3,12 @@ package s2
 import (
 	"context"
 	"fmt"
+	"iter"
 	"net/url"
 )
 
 type NetworkPoliciesClient struct {
 	client *Client
-}
-
-// Iterator over network policies returned by [NetworkPoliciesClient.Iter].
-// Use Next to advance, Value to get the current item, and Err to check for errors.
-type NetworkPolicyIterator struct {
-	pager *pager[NetworkPolicyInfo]
 }
 
 func (n *NetworkPoliciesClient) http() *httpClient {
@@ -29,13 +24,18 @@ func (n *NetworkPoliciesClient) http() *httpClient {
 // List network policies.
 func (n *NetworkPoliciesClient) List(ctx context.Context, args *ListNetworkPoliciesArgs) (*ListNetworkPoliciesResponse, error) {
 	op := accountOp("list_network_policies", true).on(n.client)
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if args == nil {
 		args = &ListNetworkPoliciesArgs{}
 	}
+	return n.list(ctx, op, *args, false)
+}
 
+// list makes one list call. With checkOrder, a page that does not advance past
+// args.StartAfter fails with a [ProtocolError].
+func (n *NetworkPoliciesClient) list(ctx context.Context, op opScope, args ListNetworkPoliciesArgs, checkOrder bool) (*ListNetworkPoliciesResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path := "/network-policies" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
 	return withRetries(ctx, op, n.client.retryConfig, n.client.logger, func(ctx context.Context) (*ListNetworkPoliciesResponse, error) {
@@ -43,55 +43,33 @@ func (n *NetworkPoliciesClient) List(ctx context.Context, args *ListNetworkPolic
 		if err := n.http().request(ctx, "GET", path, nil, &result); err != nil {
 			return nil, err
 		}
+		if checkOrder {
+			if err := checkPageAdvances(result.NetworkPolicies, args.StartAfter, networkPolicyKey); err != nil {
+				return nil, err
+			}
+		}
 		return &result, nil
 	})
 }
 
-// Iterate over network policies.
-// Limit, when set, is the page size for each underlying List call, not a total cap.
-// Iteration drains all matching network policies; break out of the loop to stop early, or use [NetworkPoliciesClient.List] for a capped single-page result.
-func (n *NetworkPoliciesClient) Iter(ctx context.Context, args *ListNetworkPoliciesArgs) *NetworkPolicyIterator {
-	base := ListNetworkPoliciesArgs{}
+// Policies are listed by slug, not by their full reference.
+func networkPolicyKey(policy NetworkPolicyInfo) string { return policy.Slug }
+
+// ListAll lists every matching network policy, fetching each page only when
+// the range needs it. A page that fails ends iteration with its error.
+func (n *NetworkPoliciesClient) ListAll(ctx context.Context, args *ListAllNetworkPoliciesArgs) iter.Seq2[NetworkPolicyInfo, error] {
+	op := accountOp("list_all_network_policies", true).on(n.client)
+	var base ListAllNetworkPoliciesArgs
 	if args != nil {
 		base = *args
 	}
-	fetch := func(ctx context.Context, startAfter string) (*pagedResponse[NetworkPolicyInfo], error) {
-		params := base
-		params.StartAfter = startAfter
-		resp, err := n.List(ctx, &params)
+	return listAll(base.StartAfter, func(startAfter string) (listPage[NetworkPolicyInfo], error) {
+		resp, err := n.list(ctx, op, ListNetworkPoliciesArgs{Prefix: base.Prefix, StartAfter: startAfter}, true)
 		if err != nil {
-			return nil, err
+			return listPage[NetworkPolicyInfo]{}, err
 		}
-		next := ""
-		if resp.HasMore && len(resp.NetworkPolicies) > 0 {
-			// Policies are listed by slug, not by their full reference.
-			next = resp.NetworkPolicies[len(resp.NetworkPolicies)-1].Slug
-		}
-		return &pagedResponse[NetworkPolicyInfo]{items: resp.NetworkPolicies, nextKey: next}, nil
-	}
-	p := newPager(ctx, fetch)
-	if args != nil {
-		p.startAfter = args.StartAfter
-	}
-	return &NetworkPolicyIterator{pager: p}
-}
-
-// Advances the iterator to the next network policy.
-// Returns true if there is a next item, false when iteration is complete or an error occurred.
-// Call Err after iteration to check for errors.
-func (it *NetworkPolicyIterator) Next() bool {
-	return it.pager.Next()
-}
-
-// Returns the current network policy. Only valid after a successful call to Next.
-func (it *NetworkPolicyIterator) Value() NetworkPolicyInfo {
-	return it.pager.Value()
-}
-
-// Returns any error encountered during iteration.
-// Should be called after Next returns false to check if iteration stopped due to an error.
-func (it *NetworkPolicyIterator) Err() error {
-	return it.pager.Err()
+		return listPage[NetworkPolicyInfo]{items: resp.NetworkPolicies, hasMore: resp.HasMore}, nil
+	}, networkPolicyKey, keepAll[NetworkPolicyInfo])
 }
 
 // Create a network policy.

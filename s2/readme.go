@@ -94,8 +94,8 @@ open sessions and calls, and closes its connections.
 Read session
 
 	session, err := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),   // start from the beginning
-		Wait:   s2.Int32(30),   // wait up to 30s for new records
+		SeqNum: s2.Uint64(0),  // start from the beginning
+		Wait:   s2.Uint32(30), // wait up to 30s for new records
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -220,9 +220,11 @@ Basins
 	})
 
 	// List basins
-	iter := client.Basins.Iter(ctx, nil)
-	for iter.Next() {
-		fmt.Println(iter.Value().Name)
+	for basin, err := range client.Basins.ListAll(ctx, nil) {
+		if err != nil {
+			return err
+		}
+		fmt.Println(basin.Name)
 	}
 
 	// Delete a basin
@@ -238,15 +240,17 @@ Streams
 		Config: &s2.StreamConfig{
 			StorageClass: s2.Ptr("express"),
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr(int64(86400 * 7)),  // keep for 7 days
+				Age: s2.Ptr(uint64(86400 * 7)),  // keep for 7 days
 			},
 		},
 	})
 
 	// List streams
-	iter := basin.Streams.Iter(ctx, nil)
-	for iter.Next() {
-		fmt.Println(iter.Value().Name)
+	for stream, err := range basin.Streams.ListAll(ctx, nil) {
+		if err != nil {
+			return err
+		}
+		fmt.Println(stream.Name)
 	}
 
 	// Delete a stream

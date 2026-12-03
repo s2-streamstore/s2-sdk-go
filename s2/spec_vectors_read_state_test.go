@@ -133,7 +133,7 @@ func (c readStateVector) readOptions(t *testing.T) *ReadOptions {
 		opts.Timestamp = Uint64(v.uint64Value(t))
 	}
 	if v := c.Start.TailOffset; v != nil {
-		opts.TailOffset = Int64(v.intValue(t, "tail_offset", 64, true))
+		opts.TailOffset = Uint64(v.uintValue(t, "tail_offset", 64, true))
 	}
 	if stop := c.Stop; stop != nil {
 		if v := stop.Count; v != nil {
@@ -146,7 +146,7 @@ func (c readStateVector) readOptions(t *testing.T) *ReadOptions {
 			opts.Until = Uint64(v.uint64Value(t))
 		}
 		if v := stop.Wait; v != nil {
-			opts.Wait = Int32(int32(v.intValue(t, "wait", 32, true)))
+			opts.Wait = Uint32(uint32(v.uintValue(t, "wait", 32, true)))
 		}
 	}
 	return opts

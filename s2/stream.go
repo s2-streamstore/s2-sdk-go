@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -344,6 +345,10 @@ func validateAppendInput(input *AppendInput) (int64, error) {
 	}
 	if input.FencingToken != nil && len(*input.FencingToken) > MaxFencingTokenLength {
 		return 0, newValidationError(fmt.Sprintf("fencing token exceeds %d bytes in length", MaxFencingTokenLength))
+	}
+
+	if input.MatchSeqNum != nil && uint64(len(input.Records)) > math.MaxUint64-*input.MatchSeqNum {
+		return 0, newValidationError("match_seq_num plus the number of records exceeds the largest uint64")
 	}
 
 	size := MeteredBatchBytes(input.Records)

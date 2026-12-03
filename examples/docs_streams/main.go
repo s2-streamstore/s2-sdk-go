@@ -135,7 +135,7 @@ func main() {
 	// ANCHOR: read-session-tail-offset
 	// Start reading from 10 records before the current tail
 	tailOffsetSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		TailOffset: s2.Int64(10),
+		TailOffset: s2.Uint64(10),
 	})
 	defer tailOffsetSession.Close()
 
@@ -178,7 +178,7 @@ func main() {
 	// Read all available records, and once reaching the current tail, wait an additional 30 seconds for new ones
 	waitSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
 		SeqNum: s2.Uint64(0),
-		Wait:   s2.Int32(30),
+		Wait:   s2.Uint32(30),
 	})
 	defer waitSession.Close()
 

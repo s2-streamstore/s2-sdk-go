@@ -104,7 +104,7 @@ func TestEnsureAgainstS2Lite(t *testing.T) {
 		t.Fatalf("ensure stream noop result: got %q, want %q", noopStream.Result, s2.ProvisionResultNoop)
 	}
 
-	retentionAge := int64(3600)
+	retentionAge := uint64(3600)
 	updatedStream, err := basin.Streams.Ensure(ctx, s2.EnsureStreamArgs{
 		Stream: streamName,
 		Config: &s2.StreamConfig{

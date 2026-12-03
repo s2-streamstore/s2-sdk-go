@@ -113,6 +113,48 @@
       "spec": "[Storage class](https://s2.dev/docs/storage-classes) for recent writes.",
       "go": "Storage class for recent writes. Discover available values with [LocationsClient.List].",
       "reason": "The Go docs link to the SDK method callers use to discover available storage classes."
+    },
+    {
+      "kind": "doc",
+      "target": "AccountMetricsArgs.Start",
+      "spec": "Start timestamp as Unix epoch seconds, if applicable for the metric set. Time ranges may span at most 90 days.",
+      "go": "Start of the time range, inclusive, if applicable for the metric set. Time ranges may span at most 90 days.",
+      "reason": "The Go field is a time.Time, not Unix epoch seconds."
+    },
+    {
+      "kind": "doc",
+      "target": "AccountMetricsArgs.End",
+      "spec": "End timestamp as Unix epoch seconds, if applicable for the metric set.",
+      "go": "End of the time range, exclusive, if applicable for the metric set.",
+      "reason": "The Go field is a time.Time, not Unix epoch seconds."
+    },
+    {
+      "kind": "doc",
+      "target": "BasinMetricsArgs.Start",
+      "spec": "Start timestamp as Unix epoch seconds, if applicable for the metric set. Time ranges may span at most 90 days.",
+      "go": "Start of the time range, inclusive, if applicable for the metric set. Time ranges may span at most 90 days.",
+      "reason": "The Go field is a time.Time, not Unix epoch seconds."
+    },
+    {
+      "kind": "doc",
+      "target": "BasinMetricsArgs.End",
+      "spec": "End timestamp as Unix epoch seconds, if applicable for the metric set.",
+      "go": "End of the time range, exclusive, if applicable for the metric set.",
+      "reason": "The Go field is a time.Time, not Unix epoch seconds."
+    },
+    {
+      "kind": "doc",
+      "target": "StreamMetricsArgs.Start",
+      "spec": "Start timestamp as Unix epoch seconds, if applicable for the metric set. Time ranges may span at most 90 days.",
+      "go": "Start of the time range, inclusive, if applicable for the metric set. Time ranges may span at most 90 days.",
+      "reason": "The Go field is a time.Time, not Unix epoch seconds."
+    },
+    {
+      "kind": "doc",
+      "target": "StreamMetricsArgs.End",
+      "spec": "End timestamp as Unix epoch seconds, if applicable for metric set.",
+      "go": "End of the time range, exclusive, if applicable for the metric set.",
+      "reason": "The Go field is a time.Time, not Unix epoch seconds."
     }
   ]
 }

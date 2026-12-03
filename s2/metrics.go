@@ -9,16 +9,17 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 )
 
 type AccountMetricsArgs struct {
 	// Metric set to return.
 	Set AccountMetricSet `json:"set"`
-	// Start timestamp as Unix epoch seconds, if applicable for the metric set.
+	// Start of the time range, inclusive, if applicable for the metric set.
 	// Time ranges may span at most 90 days.
-	Start *int64 `json:"start,omitempty"`
-	// End timestamp as Unix epoch seconds, if applicable for the metric set.
-	End *int64 `json:"end,omitempty"`
+	Start *time.Time `json:"start,omitempty"`
+	// End of the time range, exclusive, if applicable for the metric set.
+	End *time.Time `json:"end,omitempty"`
 	// Interval to aggregate over for timeseries metric sets.
 	Interval *TimeseriesInterval `json:"interval,omitempty"`
 }
@@ -28,11 +29,11 @@ type BasinMetricsArgs struct {
 	Basin string `json:"basin"`
 	// Metric set to return.
 	Set BasinMetricSet `json:"set"`
-	// Start timestamp as Unix epoch seconds, if applicable for the metric set.
+	// Start of the time range, inclusive, if applicable for the metric set.
 	// Time ranges may span at most 90 days.
-	Start *int64 `json:"start,omitempty"`
-	// End timestamp as Unix epoch seconds, if applicable for the metric set.
-	End *int64 `json:"end,omitempty"`
+	Start *time.Time `json:"start,omitempty"`
+	// End of the time range, exclusive, if applicable for the metric set.
+	End *time.Time `json:"end,omitempty"`
 	// Interval to aggregate over for timeseries metric sets.
 	Interval *TimeseriesInterval `json:"interval,omitempty"`
 }
@@ -44,11 +45,11 @@ type StreamMetricsArgs struct {
 	Stream string `json:"stream"`
 	// Metric set to return.
 	Set StreamMetricSet `json:"set"`
-	// Start timestamp as Unix epoch seconds, if applicable for the metric set.
+	// Start of the time range, inclusive, if applicable for the metric set.
 	// Time ranges may span at most 90 days.
-	Start *int64 `json:"start,omitempty"`
-	// End timestamp as Unix epoch seconds, if applicable for metric set.
-	End *int64 `json:"end,omitempty"`
+	Start *time.Time `json:"start,omitempty"`
+	// End of the time range, exclusive, if applicable for the metric set.
+	End *time.Time `json:"end,omitempty"`
 	// Interval to aggregate over for timeseries metric sets.
 	Interval *TimeseriesInterval `json:"interval,omitempty"`
 }
@@ -142,25 +143,25 @@ func (m *MetricsClient) stream(ctx context.Context, op opScope, args *StreamMetr
 	return m.fetchMetrics(ctx, op, endpoint, string(args.Set), args.Start, args.End, args.Interval)
 }
 
-func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint string, set string, start, end *int64, interval *TimeseriesInterval) (*MetricSetResponse, error) {
+func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint string, set string, start, end *time.Time, interval *TimeseriesInterval) (*MetricSetResponse, error) {
 	if set == "" {
 		return nil, newValidationError("metrics set must be provided")
 	}
-	if err := validateMetricsTimestamp("start", start); err != nil {
-		return nil, err
-	}
-	if err := validateMetricsTimestamp("end", end); err != nil {
-		return nil, err
-	}
-
 	// Snapshot query parameters before retries so caller mutations have no effect (spec C10).
 	q := url.Values{}
 	q.Set("set", set)
-	if start != nil {
-		q.Set("start", strconv.FormatInt(*start, 10))
-	}
-	if end != nil {
-		q.Set("end", strconv.FormatInt(*end, 10))
+	for _, param := range []struct {
+		name string
+		time *time.Time
+	}{{"start", start}, {"end", end}} {
+		if param.time == nil {
+			continue
+		}
+		secs, err := metricsTimestamp(param.name, *param.time)
+		if err != nil {
+			return nil, err
+		}
+		q.Set(param.name, strconv.FormatUint(uint64(secs), 10))
 	}
 	if interval != nil && *interval != "" {
 		q.Set("interval", string(*interval))
@@ -214,14 +215,15 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 	})
 }
 
-func validateMetricsTimestamp(name string, ts *int64) error {
-	if ts == nil {
-		return nil
+// metricsTimestamp returns t in whole Unix seconds, dropping any fraction of a
+// second.
+func metricsTimestamp(name string, t time.Time) (uint32, error) {
+	secs := t.Unix()
+	if secs < 0 || secs > math.MaxUint32 {
+		return 0, newValidationError(fmt.Sprintf("metrics %s must be at or after %s and before %s", name,
+			time.Unix(0, 0).UTC().Format(time.RFC3339), time.Unix(math.MaxUint32+1, 0).UTC().Format(time.RFC3339)))
 	}
-	if *ts < 0 || *ts > math.MaxUint32 {
-		return newValidationError(fmt.Sprintf("metrics %s timestamp must be between 0 and %d", name, uint64(math.MaxUint32)))
-	}
-	return nil
+	return uint32(secs), nil
 }
 
 func validateMetricsInterval(interval *TimeseriesInterval) error {

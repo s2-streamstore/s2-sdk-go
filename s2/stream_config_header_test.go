@@ -16,8 +16,8 @@ const testStreamConfigHeader = `{"delete_on_empty":{"min_age_secs":300},"retenti
 
 func testStreamConfig() *StreamConfig {
 	return &StreamConfig{
-		RetentionPolicy: &RetentionPolicy{Age: Int64(3600)},
-		DeleteOnEmpty:   &DeleteOnEmptyConfig{MinAgeSecs: Int64(300)},
+		RetentionPolicy: &RetentionPolicy{Age: Uint64(3600)},
+		DeleteOnEmpty:   &DeleteOnEmptyConfig{MinAgeSecs: Uint64(300)},
 	}
 }
 
@@ -166,8 +166,8 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 	for _, operation := range []string{opAppend, opRead, "read session", "append session"} {
 		t.Run(operation, func(t *testing.T) {
 			config := &StreamConfig{
-				DeleteOnEmpty:   &DeleteOnEmptyConfig{MinAgeSecs: Int64(300)},
-				RetentionPolicy: &RetentionPolicy{Age: Int64(3600)},
+				DeleteOnEmpty:   &DeleteOnEmptyConfig{MinAgeSecs: Uint64(300)},
+				RetentionPolicy: &RetentionPolicy{Age: Uint64(3600)},
 				StorageClass:    Ptr("express"),
 				Timestamping: &TimestampingConfig{
 					Mode:     Ptr(TimestampingModeClientPrefer),

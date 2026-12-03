@@ -1,0 +1,95 @@
+package s2
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// basinPages serves a basin list page for each start_after and records the
+// start_after of each request.
+func basinPages(t *testing.T, pages map[string]string) (*Client, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var startAfters []string
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		startAfter := req.URL.Query().Get("start_after")
+		mu.Lock()
+		startAfters = append(startAfters, startAfter)
+		mu.Unlock()
+		page, ok := pages[startAfter]
+		if !ok {
+			t.Errorf("unexpected request with start_after %q", startAfter)
+			page = `{"basins":[],"has_more":false}`
+		}
+		return jsonResponse(http.StatusOK, "", page), nil
+	})
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:  testEndpoints,
+		HTTPClient: &http.Client{Transport: rt, Timeout: time.Second},
+	})
+	return client, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), startAfters...)
+	}
+}
+
+// spec: r1 M7, M8
+func TestListAllPagesLazilyPastFilteredItems(t *testing.T) {
+	client, startAfters := basinPages(t, map[string]string{
+		"": `{"has_more":true,"basins":[
+			{"name":"basin-aaa","created_at":"2026-01-01T00:00:00Z"},
+			{"name":"basin-bbb","created_at":"2026-01-01T00:00:00Z","deleted_at":"2026-01-02T00:00:00Z"}]}`,
+		// An empty page ends iteration even though the server says there are more.
+		"basin-bbb": `{"has_more":true,"basins":[]}`,
+	})
+
+	basins := client.Basins.ListAll(context.Background(), nil)
+	if got := startAfters(); len(got) != 0 {
+		t.Fatalf("ListAll fetched %d pages before the range began", len(got))
+	}
+	names := make([]BasinName, 0, 1)
+	for basin, err := range basins {
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, basin.Name)
+	}
+	if len(names) != 1 || names[0] != "basin-aaa" {
+		t.Fatalf("got %v, want only basin-aaa, without the basin being deleted", names)
+	}
+	if got := startAfters(); len(got) != 2 || got[1] != "basin-bbb" {
+		t.Fatalf("pages started after %q, want the second after the deleted basin-bbb", got)
+	}
+}
+
+// spec: r1 M7
+func TestListAllFailsOnPageThatDoesNotAdvance(t *testing.T) {
+	client, _ := basinPages(t, map[string]string{
+		"basin-mmm": `{"has_more":true,"basins":[{"name":"basin-mmm","created_at":"2026-01-01T00:00:00Z"}]}`,
+	})
+	var yielded int
+	var gotErr error
+	for _, err := range client.Basins.ListAll(context.Background(), &ListAllBasinsArgs{StartAfter: "basin-mmm"}) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+		// Without the check, the same page repeats forever.
+		if yielded++; yielded > 1 {
+			break
+		}
+	}
+	var protocolErr *ProtocolError
+	if yielded != 0 || !errors.As(gotErr, &protocolErr) {
+		t.Fatalf("got %d basins and %v, want a ProtocolError before any basin", yielded, gotErr)
+	}
+	if !strings.HasPrefix(gotErr.Error(), "list_all_basins") {
+		t.Fatalf("got %q, want it to name list_all_basins", gotErr)
+	}
+}

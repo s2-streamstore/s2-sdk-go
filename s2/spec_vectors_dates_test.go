@@ -34,7 +34,25 @@ func TestSpecVectorsDates(t *testing.T) {
 			expectOutcome(t, "AccessTokens.Issue", sendOutcome(err, rec), want)
 
 		case "metrics.timestamp":
-			t.Errorf("metrics Start and End take int64 seconds; D4 requires time.Time")
+			client, rec := newRecordingClient(t)
+			_, err := client.Metrics.Account(context.Background(), &AccountMetricsArgs{
+				Set: AccountMetricSetActiveBasins, Start: &date, End: &date,
+			})
+			var sent struct {
+				UnixSecs string `json:"unix_secs"`
+			}
+			if json.Unmarshal(c.Expect, &sent) != nil {
+				expectOutcome(t, "Metrics.Account", sendOutcome(err, rec), expectString(t, c.Expect))
+				return
+			}
+			reqs := rec.take()
+			if len(reqs) == 0 {
+				t.Fatalf("Metrics.Account sent no request: %v", err)
+			}
+			query := reqs[0].URL.Query()
+			if query.Get("start") != sent.UnixSecs || query.Get("end") != sent.UnixSecs {
+				t.Errorf("sent start=%s end=%s, want %s", query.Get("start"), query.Get("end"), sent.UnixSecs)
+			}
 
 		default:
 			t.Fatalf("unknown field %s", c.Field)

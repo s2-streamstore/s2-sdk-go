@@ -23,7 +23,7 @@ type ReadOptions struct {
 	// Start from a timestamp.
 	Timestamp *uint64 `json:"timestamp,omitempty"`
 	// Start from number of records before the next sequence number.
-	TailOffset *int64 `json:"tail_offset,omitempty"`
+	TailOffset *uint64 `json:"tail_offset,omitempty"`
 	// Record count limit.
 	// Non-streaming reads are capped by the default limit of 1000 records.
 	Count *uint64 `json:"count,omitempty"`
@@ -34,7 +34,7 @@ type ReadOptions struct {
 	// The default duration is 0 if there is a bound on `count`, `bytes`, or `until`, and otherwise infinite.
 	// Non-streaming reads are always bounded on `count` and `bytes`, so you can achieve long poll semantics by specifying a non-zero duration up to 60 seconds.
 	// In the context of an SSE or S2S streaming read, the duration will bound how much time can elapse between records throughout the lifetime of the session.
-	Wait *int32 `json:"wait,omitempty"`
+	Wait *uint32 `json:"wait,omitempty"`
 	// Exclusive timestamp to read until.
 	Until *uint64 `json:"until,omitempty"`
 	// Start reading from the tail if the requested position is beyond it.
@@ -62,7 +62,7 @@ func buildReadQueryParams(opts *ReadOptions) string {
 		params.Set("timestamp", strconv.FormatUint(*opts.Timestamp, 10))
 	}
 	if opts.TailOffset != nil {
-		params.Set("tail_offset", strconv.FormatInt(*opts.TailOffset, 10))
+		params.Set("tail_offset", strconv.FormatUint(*opts.TailOffset, 10))
 	}
 	if opts.Count != nil {
 		params.Set("count", strconv.FormatUint(*opts.Count, 10))
@@ -71,7 +71,7 @@ func buildReadQueryParams(opts *ReadOptions) string {
 		params.Set("bytes", strconv.FormatUint(*opts.Bytes, 10))
 	}
 	if opts.Wait != nil {
-		params.Set("wait", strconv.FormatInt(int64(*opts.Wait), 10))
+		params.Set("wait", strconv.FormatUint(uint64(*opts.Wait), 10))
 	}
 	if opts.Until != nil {
 		params.Set("until", strconv.FormatUint(*opts.Until, 10))
@@ -94,12 +94,6 @@ func validateReadOptions(opts *ReadOptions) error {
 	}
 	if starts > 1 {
 		return newValidationError("set at most one of seq_num, timestamp, and tail_offset")
-	}
-	if opts.TailOffset != nil && *opts.TailOffset < 0 {
-		return newValidationError("tail_offset must be non-negative")
-	}
-	if opts.Wait != nil && *opts.Wait < 0 {
-		return newValidationError("wait must be non-negative")
 	}
 	return nil
 }
@@ -226,15 +220,14 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 		if r.baseOpts.Wait != nil {
 			waitSecs := *r.baseOpts.Wait
 			if !lastTailAt.IsZero() {
-				elapsed := time.Since(lastTailAt) + plannedDelay
-				elapsedSecs := int32(elapsed / time.Second)
-				if elapsedSecs >= waitSecs {
+				elapsedSecs := uint64(max(time.Since(lastTailAt)+plannedDelay, 0) / time.Second)
+				if elapsedSecs >= uint64(waitSecs) {
 					waitSecs = 0
 				} else {
-					waitSecs = waitSecs - elapsedSecs
+					waitSecs -= uint32(elapsedSecs)
 				}
 			}
-			opts.Wait = Int32(waitSecs)
+			opts.Wait = Uint32(waitSecs)
 		}
 	}
 
