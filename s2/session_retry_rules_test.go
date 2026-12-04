@@ -23,9 +23,10 @@ type scriptedAppendServer struct {
 	// reject answers the first request with this response, if set.
 	reject func() *http.Response
 
-	mu      sync.Mutex
-	arrived []time.Time
-	writer  *io.PipeWriter
+	mu       sync.Mutex
+	arrived  []time.Time
+	contexts []context.Context
+	writer   *io.PipeWriter
 }
 
 func (s *scriptedAppendServer) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -35,6 +36,7 @@ func (s *scriptedAppendServer) RoundTrip(req *http.Request) (*http.Response, err
 	}()
 	s.mu.Lock()
 	s.arrived = append(s.arrived, time.Now())
+	s.contexts = append(s.contexts, req.Context())
 	first := len(s.arrived) == 1
 	s.mu.Unlock()
 	if first && s.reject != nil {

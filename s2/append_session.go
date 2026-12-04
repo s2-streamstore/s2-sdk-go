@@ -43,12 +43,20 @@ type AppendSession struct {
 	pumpCtx       context.Context
 	pumpCancel    context.CancelFunc
 	pumpDone      chan struct{}
+	// pumpOnce starts the pump on the first accepted batch, or marks it as
+	// never started when the session closes unused (spec A3).
+	pumpOnce sync.Once
 
 	readWG sync.WaitGroup
 
 	closing       atomic.Bool
 	closeDone     chan struct{}
 	closeDoneOnce sync.Once
+	// closeHook runs once the session has closed; closeHookMu guards it and
+	// closeSignalled.
+	closeHookMu    sync.Mutex
+	closeHook      func()
+	closeSignalled bool
 
 	closed    bool
 	closedMu  sync.RWMutex
@@ -72,7 +80,14 @@ type AppendSession struct {
 	currentAttempt    int
 	retryAt           time.Time
 	advisedReconnects advisedReconnects
+	// idleSince is when the last pending batch was acked while a request
+	// was open; zero while batches are pending.
+	idleSince time.Time
 }
+
+// appendIdleTimeout is how long an append request stays open with nothing
+// pending (spec A3).
+const appendIdleTimeout = 90 * time.Second
 
 // Creates an append session that guarantees ordering of submissions.
 // Use this to coordinate high-throughput, sequential appends with backpressure.
@@ -115,9 +130,28 @@ func (s *StreamClient) openAppendSession(ctx context.Context, opts *AppendSessio
 		wakeup:        make(chan struct{}, 1),
 	}
 
-	go session.runPump()
+	// Opening starts no goroutine: the pump starts with the first accepted
+	// batch, or when ctx is canceled, to close the session (spec A3, A8c).
+	context.AfterFunc(ctx, session.startPump)
 
 	return session, nil
+}
+
+func (r *AppendSession) startPump() {
+	r.pumpOnce.Do(func() { go r.runPump() })
+}
+
+// afterClose runs f in its own goroutine once the session has closed.
+func (r *AppendSession) afterClose(f func()) {
+	r.closeHookMu.Lock()
+	closed := r.closeSignalled
+	if !closed {
+		r.closeHook = f
+	}
+	r.closeHookMu.Unlock()
+	if closed {
+		go f()
+	}
 }
 
 // Submit waits for capacity, accepts the batch, and returns its [Ticket].
@@ -277,6 +311,14 @@ func (r *AppendSession) Close() error {
 		r.closing.Store(true)
 		r.capacity.Close()
 
+		// A session that accepted nothing never started its pump.
+		r.pumpOnce.Do(func() {
+			r.signalCloseDone()
+			if r.releaseClient != nil {
+				r.releaseClient()
+			}
+			close(r.pumpDone)
+		})
 		r.wakeupPump()
 		<-r.closeDone
 
@@ -392,9 +434,11 @@ func (r *AppendSession) enqueueReservedEntry(input *AppendInput, size int64) (*i
 	r.stateMu.Lock()
 	r.unackedBytes += uint64(size)
 	r.unackedBatches++
+	r.idleSince = time.Time{}
 	r.stateMu.Unlock()
 	r.inflightMu.Unlock()
 
+	r.startPump()
 	r.wakeupPump()
 
 	return entry, nil
@@ -433,15 +477,53 @@ func (r *AppendSession) runPump() {
 
 		r.processInflightQueue()
 		r.checkTimeouts()
+		r.closeIdleRequest()
 		if r.shouldStopPump() {
 			return
 		}
 	}
 }
 
+// closeIdleRequest ends the open request once nothing has been pending for
+// appendIdleTimeout. The next batch opens a new one (spec A3).
+func (r *AppendSession) closeIdleRequest() {
+	r.stateMu.RLock()
+	idleSince := r.idleSince
+	r.stateMu.RUnlock()
+	if idleSince.IsZero() || time.Since(idleSince) < appendIdleTimeout {
+		return
+	}
+	// Only the pump sends batches, so none can start on the request between
+	// this check and taking it out of use.
+	r.inflightMu.RLock()
+	if len(r.inflightQueue) > 0 {
+		r.inflightMu.RUnlock()
+		return
+	}
+	r.sessionMu.Lock()
+	session := r.currentSession
+	r.currentSession = nil
+	r.sessionMu.Unlock()
+	r.inflightMu.RUnlock()
+
+	r.stateMu.Lock()
+	r.idleSince = time.Time{}
+	r.stateMu.Unlock()
+	if session != nil {
+		logDebug(r.streamClient.logger, "append session closing idle request",
+			"stream", string(r.streamClient.name))
+		session.Close()
+	}
+}
+
 func (r *AppendSession) nextPumpDeadline() time.Time {
 	r.stateMu.RLock()
 	deadline := r.retryAt
+	if !r.idleSince.IsZero() {
+		if idleAt := r.idleSince.Add(appendIdleTimeout); deadline.IsZero() || idleAt.Before(deadline) {
+			deadline = idleAt
+		}
+	}
 	r.stateMu.RUnlock()
 
 	if timeoutAt := r.headTimeoutDeadline(); !timeoutAt.IsZero() && (deadline.IsZero() || timeoutAt.Before(deadline)) {
@@ -521,6 +603,13 @@ func (r *AppendSession) shouldStopPump() bool {
 func (r *AppendSession) signalCloseDone() {
 	r.closeDoneOnce.Do(func() {
 		close(r.closeDone)
+		r.closeHookMu.Lock()
+		r.closeSignalled = true
+		hook := r.closeHook
+		r.closeHookMu.Unlock()
+		if hook != nil {
+			go hook()
+		}
 	})
 }
 
@@ -924,6 +1013,9 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 	r.unackedBytes -= uint64(entry.meteredBytes)
 	r.unackedBatches--
 	r.ackedBatches++
+	if len(r.inflightQueue) == 0 {
+		r.idleSince = time.Now()
+	}
 	r.stateMu.Unlock()
 	r.inflightMu.Unlock()
 
