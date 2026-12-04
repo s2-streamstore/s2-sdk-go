@@ -12,12 +12,13 @@ import (
 // (spec C13a).
 const maxSessionsPerConnection = 50
 
-// spreadTransport spreads streaming requests across transports per host.
+// spreadTransport spreads requests across transports per origin (scheme,
+// host, and port).
 type spreadTransport struct {
 	newTransport func() http.RoundTripper
 
-	mu    sync.Mutex
-	hosts map[string][]*spreadEntry
+	mu      sync.Mutex
+	origins map[string][]*spreadEntry
 }
 
 type spreadEntry struct {
@@ -37,15 +38,15 @@ func (e *spreadEntry) release() {
 func newSpreadTransport(newTransport func() http.RoundTripper) *spreadTransport {
 	return &spreadTransport{
 		newTransport: newTransport,
-		hosts:        make(map[string][]*spreadEntry),
+		origins:      make(map[string][]*spreadEntry),
 	}
 }
 
-func (t *spreadTransport) checkout(host string) *spreadEntry {
+func (t *spreadTransport) checkout(origin string) *spreadEntry {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	for _, entry := range t.hosts[host] {
+	for _, entry := range t.origins[origin] {
 		if entry.sessions.Load() < maxSessionsPerConnection {
 			entry.sessions.Add(1)
 			return entry
@@ -53,14 +54,14 @@ func (t *spreadTransport) checkout(host string) *spreadEntry {
 	}
 	entry := &spreadEntry{rt: t.newTransport()}
 	entry.sessions.Add(1)
-	t.hosts[host] = append(t.hosts[host], entry)
+	t.origins[origin] = append(t.origins[origin], entry)
 	return entry
 }
 
 // poison removes the target from the pool while existing sessions keep it alive.
-func (t *spreadTransport) poison(host string, target *spreadEntry) {
+func (t *spreadTransport) poison(origin string, target *spreadEntry) {
 	t.mu.Lock()
-	entries := t.hosts[host]
+	entries := t.origins[origin]
 	kept := entries[:0]
 	removed := false
 	for _, entry := range entries {
@@ -70,7 +71,7 @@ func (t *spreadTransport) poison(host string, target *spreadEntry) {
 			kept = append(kept, entry)
 		}
 	}
-	t.hosts[host] = kept
+	t.origins[origin] = kept
 	t.mu.Unlock()
 
 	if removed {
@@ -80,11 +81,11 @@ func (t *spreadTransport) poison(host string, target *spreadEntry) {
 }
 
 func (t *spreadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	host := req.URL.Host
-	entry := t.checkout(host)
+	origin := req.URL.Scheme + "://" + req.URL.Host
+	entry := t.checkout(origin)
 
 	if capture, ok := req.Context().Value(poisonCaptureKey{}).(*poisonCapture); ok {
-		capture.handle.Store(&poisonHandle{pool: t, host: host, entry: entry})
+		capture.handle.Store(&poisonHandle{pool: t, origin: origin, entry: entry})
 	}
 
 	resp, err := entry.rt.RoundTrip(req)
@@ -100,9 +101,9 @@ func (t *spreadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func (t *spreadTransport) CloseIdleConnections() {
 	t.mu.Lock()
-	entries := make([]*spreadEntry, 0, len(t.hosts))
-	for _, hostEntries := range t.hosts {
-		entries = append(entries, hostEntries...)
+	entries := make([]*spreadEntry, 0, len(t.origins))
+	for _, originEntries := range t.origins {
+		entries = append(entries, originEntries...)
 	}
 	t.mu.Unlock()
 
@@ -119,9 +120,9 @@ func closeIdleConnections(rt http.RoundTripper) {
 
 // poisonHandle identifies the pooled entry that served a streaming response.
 type poisonHandle struct {
-	pool  *spreadTransport
-	host  string
-	entry *spreadEntry
+	pool   *spreadTransport
+	origin string
+	entry  *spreadEntry
 }
 
 type poisonCaptureKey struct{}
@@ -140,7 +141,7 @@ func (c *poisonCapture) poison() {
 		return
 	}
 	if h := c.handle.Load(); h != nil {
-		h.pool.poison(h.host, h.entry)
+		h.pool.poison(h.origin, h.entry)
 	}
 }
 

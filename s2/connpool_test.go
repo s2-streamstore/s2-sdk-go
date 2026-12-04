@@ -150,7 +150,7 @@ func TestSpreadTransportRetiresOnlyTheTargetConnection(t *testing.T) {
 		t.Fatalf("opened %d connections, want 3", len(transports))
 	}
 
-	pool.poison("a.test", retired)
+	pool.poison("https://a.test", retired)
 	if got := open("a.test"); got != sibling {
 		t.Fatal("a request after retiring one connection did not use its sibling")
 	}
@@ -165,6 +165,32 @@ func TestSpreadTransportRetiresOnlyTheTargetConnection(t *testing.T) {
 	}
 	if got := transports[1].idleCloses.Load(); got != 0 {
 		t.Fatalf("the sibling connection was closed %d times", got)
+	}
+}
+
+// Connections are pooled per origin, so http and https requests to the same
+// host and port never share one.
+//
+// spec: r1 C13
+func TestSpreadTransportPoolsPerScheme(t *testing.T) {
+	var transports atomic.Int32
+	pool := newSpreadTransport(func() http.RoundTripper {
+		transports.Add(1)
+		return &idleCountingRoundTripper{}
+	})
+	for _, url := range []string{"https://a.test:8443/records", "http://a.test:8443/records"} {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := pool.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if got := transports.Load(); got != 2 {
+		t.Fatalf("http and https requests to one host and port used %d connections, want 2", got)
 	}
 }
 
