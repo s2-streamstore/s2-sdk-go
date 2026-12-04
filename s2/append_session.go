@@ -158,15 +158,18 @@ func (r *AppendSession) afterClose(f func()) {
 // Batches are accepted, and appended, in the order of Submit calls,
 // and capacity is granted in that order. Canceling ctx while Submit waits
 // accepts nothing and returns an [AbortedError]. If the session is closing or
-// closed, Submit fails with a [SessionClosedError]. Submit copies input once
-// capacity is granted, so input may be reused once Submit returns. Submit
-// fails with a [ValidationError] if MatchSeqNum plus the number of records
-// would exceed the largest uint64.
+// closed, Submit fails with a [SessionClosedError]. Submit copies input when
+// called, so later changes to it have no effect. Submit fails with a
+// [ValidationError] if MatchSeqNum plus the number of records would exceed
+// the largest uint64.
 func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket, error) {
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
 	}
 
+	// Copied before the capacity wait, so the batch that is validated,
+	// counted against capacity, and sent is the one passed in (spec C10).
+	input = cloneAppendInput(input)
 	size, err := validateAppendInput(input)
 	if err != nil {
 		return nil, r.op.fail(err, 0)
@@ -182,9 +185,9 @@ func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket
 	return r.createSubmitFuture(input, size).Wait(ctx)
 }
 
-// submitAsync is Submit without waiting: the batch takes its place in submit
-// order now, and the returned future resolves once it is accepted. input must
-// not change until then.
+// submitAsync is Submit without waiting or copying: the batch takes its place
+// in submit order now, and the returned future resolves once it is accepted.
+// The session keeps input, so the caller must not change it.
 func (r *AppendSession) submitAsync(input *AppendInput) (*submitFuture, error) {
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
@@ -255,9 +258,7 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *subm
 			return
 		}
 
-		// Copied only now, so batches waiting for capacity hold no copies.
-		// The submitter still waits, since it has not withdrawn.
-		entry, err := r.enqueueReservedEntry(cloneAppendInput(input), size)
+		entry, err := r.enqueueReservedEntry(input, size)
 		if err != nil {
 			r.capacity.release(size)
 			errCh <- err

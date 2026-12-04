@@ -140,6 +140,9 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	if !p.IsOpen() {
 		return nil, p.closedError()
 	}
+	// Copied before the capacity wait, so the record that is validated,
+	// counted against capacity, and sent is the one passed in (spec C10).
+	record = cloneAppendRecord(record)
 	size, err := p.config.validateRecord(record)
 	if err != nil {
 		return nil, err
@@ -174,8 +177,6 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	if err := p.reserve(ctx, size); err != nil {
 		return nil, err
 	}
-	// Copy only once capacity is held, so waiting Submits hold no copies.
-	record = cloneAppendRecord(record)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// The session may have failed or been aborted while this Submit waited,
