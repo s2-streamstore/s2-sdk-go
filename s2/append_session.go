@@ -450,13 +450,16 @@ func (r *AppendSession) nextPumpDeadline() time.Time {
 	return deadline
 }
 
-// responseBegan restarts the oldest pending batch's ack timer once a 200
-// response begins. Until then the batch is waiting on the request, not on its
-// ack (spec T7c).
+// responseBegan starts the ack timers of the batches already sent once a 200
+// response begins. Until then they wait on the request, which has its own
+// timeout, not on their acks (spec T7b, T7c).
 func (r *AppendSession) responseBegan() {
+	now := time.Now()
 	r.inflightMu.Lock()
-	if len(r.inflightQueue) > 0 && !r.inflightQueue[0].attemptStart.IsZero() {
-		r.inflightQueue[0].attemptStart = time.Now()
+	for _, entry := range r.inflightQueue {
+		if len(entry.sentOnSessions) > 0 {
+			entry.attemptStart = now
+		}
 	}
 	r.inflightMu.Unlock()
 	r.wakeupPump()
@@ -713,7 +716,7 @@ func (r *AppendSession) submitInflightBatches() {
 		}
 		entry.sentOnSessions = append(entry.sentOnSessions, session)
 		r.sessionRefs[session]++
-		if entry.attemptStart.IsZero() {
+		if entry.attemptStart.IsZero() && !session.awaitingResponse.Load() {
 			entry.attemptStart = time.Now()
 		}
 		r.inflightMu.Unlock()
@@ -1401,7 +1404,7 @@ func (r *AppendSession) checkTimeouts() {
 		"attempt", attempt)
 
 	r.handleClaimedSessionError(session, &TimeoutError{
-		Message: fmt.Sprintf("append request timed out after %v (attempt %d)", elapsed, attempt),
+		Message: fmt.Sprintf("append acknowledgement timed out after %v", elapsed),
 	})
 }
 
