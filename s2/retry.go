@@ -21,8 +21,8 @@ type RetryConfig struct {
 	// Maximum base delay for exponential backoff. Defaults to 1s, and must
 	// not be less than MinBaseDelay.
 	// Note: actual delay with jitter can be up to 2x this value.
-	// A unary call waits longer when the server sends a larger
-	// retry-after-ms, up to 60s.
+	// A retry waits longer when the server sends a larger retry-after-ms,
+	// up to 60s.
 	MaxBaseDelay *time.Duration
 	// Policy for retrying append operations. Defaults to AppendRetryPolicyAll.
 	AppendRetryPolicy AppendRetryPolicy

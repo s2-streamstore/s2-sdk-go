@@ -602,7 +602,7 @@ func (r *AppendSession) handleSessionStartError(err error) {
 	r.currentAttempt++
 	r.stateMu.Unlock()
 
-	r.scheduleRetry()
+	r.scheduleRetry(err)
 }
 
 func (r *AppendSession) getSession() error {
@@ -741,12 +741,12 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 			r.handleSessionError(session, makeConnectionLostError(nil, "append session: response ended before all appends were acknowledged"))
 		}
 	}()
-	adviceHandled := false
 	handedOver := false
 	processAck := func(ack *AppendAck) {
 		r.handleAck(session, ack)
-		if session.ReconnectAdvised() && !adviceHandled {
-			adviceHandled = true
+		// Advice declined during the cooldown is considered again each time
+		// the server repeats it (spec T6a).
+		if !reconnectAccepted && session.holdInputsForReconnect() {
 			if r.acceptReconnectAdvice() {
 				reconnectAccepted = true
 				// Stop sending so the server acknowledges what it accepted.
@@ -1091,12 +1091,6 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 			r.failAllInflight(err)
 			return
 		}
-		if r.hasNonIdempotentSentPipelinedEntries() {
-			logDebug(r.streamClient.logger, "append session cannot retry due to non-idempotent sent pipelined entries under noSideEffects policy",
-				"stream", string(r.streamClient.name))
-			r.failAllInflight(err)
-			return
-		}
 	}
 
 	if isClassified && !classified.IsRetryable() {
@@ -1129,7 +1123,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	}
 	r.resetInflightAttemptStarts()
 
-	r.scheduleRetry()
+	r.scheduleRetry(err)
 }
 
 // markInflightUncertainty remembers, per entry, that an attempt which may have
@@ -1263,14 +1257,14 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	return sessionsToClose
 }
 
-// scheduleRetry backs off without retry-after-ms: S2 throttles a session by
-// pausing admission instead of rejecting it with one.
-func (r *AppendSession) scheduleRetry() {
+// scheduleRetry backs off before the next request, for at least the
+// retry-after-ms delay when err carries one (spec T3).
+func (r *AppendSession) scheduleRetry(err error) {
 	r.stateMu.RLock()
 	attempt := r.currentAttempt
 	r.stateMu.RUnlock()
 
-	delay := calculateRetryBackoff(r.options.RetryConfig, attempt)
+	delay := retryDelay(r.options.RetryConfig, attempt, err)
 
 	logDebug(r.streamClient.logger, "append session scheduling retry",
 		"stream", string(r.streamClient.name),
@@ -1442,27 +1436,6 @@ func (r *AppendSession) canRetryUnderNoSideEffects(failedSession *transportAppen
 		return false
 	}
 	return !failedSession.effectSignalled()
-}
-
-func (r *AppendSession) hasNonIdempotentSentPipelinedEntries() bool {
-	r.inflightMu.RLock()
-	defer r.inflightMu.RUnlock()
-
-	for i := 1; i < len(r.inflightQueue); i++ {
-		entry := r.inflightQueue[i]
-		if entry == nil || isIdempotentEntry(entry) {
-			continue
-		}
-		if len(entry.sentOnSessions) > 0 {
-			return true
-		}
-	}
-
-	return false
-}
-
-func isIdempotentEntry(entry *inflightEntry) bool {
-	return entry != nil && entry.input != nil && entry.input.MatchSeqNum != nil
 }
 
 // sentOnUnsettledLocked reports whether entry was sent on a request whose

@@ -83,13 +83,12 @@ type streamReader struct {
 
 // readAttempt is one request of a read session.
 type readAttempt struct {
-	ctx      context.Context
-	cancel   context.CancelCauseFunc
-	body     io.ReadCloser
-	frames   *internalframing.FrameReader
-	capture  *poisonCapture
-	opts     *ReadOptions
-	declined bool
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	body    io.ReadCloser
+	frames  *internalframing.FrameReader
+	capture *poisonCapture
+	opts    *ReadOptions
 	// expired is set when the heartbeat timer fired as a frame arrived.
 	expired bool
 	// lastFrame is the latest frame read, checked for reconnect advice.
@@ -324,9 +323,7 @@ func (r *streamReader) afterBatch() {
 				"stream", string(r.streamClient.name),
 				"advised_reconnects", r.advisedReconnects.count)
 			r.closeAttempt()
-			return
 		}
-		r.attempt.declined = true
 	}
 }
 
@@ -413,7 +410,7 @@ func (r *streamReader) attemptEnded(err error) {
 	if cfg == nil {
 		cfg = DefaultRetryConfig
 	}
-	r.backoff = calculateRetryBackoff(cfg, r.attempts)
+	r.backoff = retryDelay(cfg, r.attempts, err)
 	logDebug(r.logger, "s2 read session retrying",
 		"stream", string(r.streamClient.name),
 		"consecutive_failures", r.attempts,
@@ -594,7 +591,7 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 }
 
 func (a *readAttempt) reconnectAdvised() bool {
-	return a.lastFrame != nil && a.lastFrame.ReconnectAdvised && !a.declined
+	return a.lastFrame != nil && a.lastFrame.ReconnectAdvised
 }
 
 // ReadSession reads records from a stream as the caller iterates it, reading
