@@ -313,13 +313,17 @@ func (r *AppendSession) Close() error {
 		r.capacity.Close()
 
 		// A session that accepted nothing never started its pump.
-		r.pumpOnce.Do(func() {
+		neverStarted := false
+		r.inflightMu.Lock()
+		r.pumpOnce.Do(func() { neverStarted = true })
+		r.inflightMu.Unlock()
+		if neverStarted {
 			r.signalCloseDone()
 			if r.releaseClient != nil {
 				r.releaseClient()
 			}
 			close(r.pumpDone)
-		})
+		}
 		r.wakeupPump()
 		<-r.closeDone
 
@@ -437,9 +441,11 @@ func (r *AppendSession) enqueueReservedEntry(input *AppendInput, size int64) (*i
 	r.unackedBatches++
 	r.idleSince = time.Time{}
 	r.stateMu.Unlock()
+	// Started under inflightMu, which Close takes before deciding the pump
+	// never started, so an accepted batch always has a pump (spec A8a).
+	r.startPump()
 	r.inflightMu.Unlock()
 
-	r.startPump()
 	r.wakeupPump()
 
 	return entry, nil
@@ -879,7 +885,13 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 		if !session.sendStopped.Load() || r.hasUnackedOnSession(session) {
 			return false
 		}
-		r.handleSessionError(session, errAppendRequestClosed)
+		// The server's error, if it has reported one, is how the request
+		// ended.
+		err := session.terminalError()
+		if err == nil {
+			err = errAppendRequestClosed
+		}
+		r.handleSessionError(session, err)
 		return true
 	}
 
@@ -1111,12 +1123,10 @@ func (r *AppendSession) handleSessionError(failedSession *transportAppendSession
 		return
 	}
 
-	// Atomically claim ownership of the failed session. Both the write path
-	// and the read-acks path can call into here for the same transport
-	// failure; without the claim, both proceed past the old read-only
-	// isCurrent check, log twice, increment currentAttempt twice, and
-	// double-schedule a retry. Whichever caller swaps currentSession from
-	// failedSession to nil wins; the loser bails.
+	// Atomically claim ownership of the failed session. The reader and the
+	// timeout check can both end the same request; whichever swaps
+	// currentSession from failedSession to nil wins, and the loser bails, so
+	// a failure counts one attempt and schedules one retry.
 	if failedSession == nil {
 		return
 	}

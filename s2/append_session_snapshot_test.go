@@ -59,8 +59,7 @@ func TestSubmitCopiesInputBeforeWaitingForCapacity(t *testing.T) {
 			accepted := session.lastEntry.input.Records
 			session.inflightMu.RUnlock()
 			if len(accepted) != 1 || string(accepted[0].Body) != "before" {
-				t.Fatalf("accepted %d records, the first with body %q; want the 1 record %q that was submitted",
-					len(accepted), accepted[0].Body, "before")
+				t.Fatalf("accepted %+v, want the 1 record %q that was submitted", accepted, "before")
 			}
 		})
 	})
@@ -99,7 +98,7 @@ func TestSubmitCopiesInputBeforeWaitingForCapacity(t *testing.T) {
 			accepted := producer.partial.records
 			producer.mu.Unlock()
 			if len(accepted) != 1 || string(accepted[0].Body) != "before" {
-				t.Fatalf("accepted %q, want the record %q that was submitted", accepted[0].Body, "before")
+				t.Fatalf("accepted %+v, want the record %q that was submitted", accepted, "before")
 			}
 		})
 	})

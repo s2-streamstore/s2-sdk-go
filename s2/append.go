@@ -149,6 +149,10 @@ var errAppendHalfClosed = errors.New("append request half-closed")
 // not begin within the request timeout (spec T7b).
 var errAppendRequestTimeout = errors.New("append request timed out")
 
+// errAppendConnectTimeout is the cancel cause of a request that got no
+// connection within the connection timeout (spec T7a).
+var errAppendConnectTimeout = errors.New("append request got no connection")
+
 // errAppendRequestClosed reports a write to a request that already ended. It
 // is internal: the session decides from how the request ended whether to
 // retry, so it must not read as the caller-facing SessionClosedError.
@@ -214,17 +218,35 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 
 	reqCtx, cancelCause := context.WithCancelCause(ctx)
 	req = req.WithContext(reqCtx)
-	// The request timeout runs from when the request has a connection, not
-	// while one is being established, which the connection timeout bounds
-	// (spec T7a, T7b). A transport that reports neither event is timed from
-	// the start.
+	// The request timeout runs from when the request has a connection.
+	// Until then the connection timeout bounds the wait for one, which may
+	// be queued behind another request's dial (spec T7a, T7b). A transport
+	// that reports neither event is timed from the start.
 	requestTimeout := p.streamClient.basinClient.requestTimeout
+	connectionTimeout := p.streamClient.basinClient.connectionTimeout
 	if requestTimeout > 0 {
-		timer := time.AfterFunc(requestTimeout, func() { cancelCause(errAppendRequestTimeout) })
+		var connecting atomic.Bool
+		timer := time.AfterFunc(requestTimeout, func() {
+			if connecting.Load() {
+				cancelCause(errAppendConnectTimeout)
+			} else {
+				cancelCause(errAppendRequestTimeout)
+			}
+		})
 		p.responseTimer = timer
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-			GetConn: func(string) { timer.Stop() },
-			GotConn: func(httptrace.GotConnInfo) { timer.Reset(requestTimeout) },
+			GetConn: func(string) {
+				connecting.Store(true)
+				if connectionTimeout > 0 {
+					timer.Reset(connectionTimeout)
+				} else {
+					timer.Stop()
+				}
+			},
+			GotConn: func(httptrace.GotConnInfo) {
+				connecting.Store(false)
+				timer.Reset(requestTimeout)
+			},
 		}))
 	}
 	p.awaitingResponse.Store(true)
@@ -233,7 +255,7 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 	p.cancelRequest = func() { cancelCause(nil) }
 	p.mu.Unlock()
 
-	go p.connectAndRead(req, pipeWriter, requestTimeout)
+	go p.connectAndRead(req, pipeWriter, requestTimeout, connectionTimeout)
 
 	return nil
 }
@@ -246,15 +268,23 @@ func (p *transportAppendSession) stopResponseTimer() {
 	}
 }
 
-func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *io.PipeWriter, requestTimeout time.Duration) {
+func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *io.PipeWriter, requestTimeout, connectionTimeout time.Duration) {
 	defer close(p.resolved)
 	defer p.stopResponseTimer()
 	resp, err := p.streamClient.getHTTPClient().Do(req)
-	if err != nil && errors.Is(context.Cause(req.Context()), errAppendRequestTimeout) {
-		err := &TimeoutError{Message: fmt.Sprintf("append request timed out after %v", requestTimeout)}
-		pipeWriter.CloseWithError(err)
-		p.reportError(err)
-		return
+	if err != nil {
+		var timedOut error
+		switch cause := context.Cause(req.Context()); {
+		case errors.Is(cause, errAppendRequestTimeout):
+			timedOut = &TimeoutError{Message: fmt.Sprintf("append request timed out after %v", requestTimeout)}
+		case errors.Is(cause, errAppendConnectTimeout):
+			timedOut = &ConnectError{Message: fmt.Sprintf("failed to connect during append session: no connection within %v", connectionTimeout)}
+		}
+		if timedOut != nil {
+			pipeWriter.CloseWithError(timedOut)
+			p.reportError(timedOut)
+			return
+		}
 	}
 	if err != nil && p.isClosed() {
 		// The attempt ended and canceled the request.

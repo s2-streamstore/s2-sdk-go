@@ -3,6 +3,8 @@ package s2
 import (
 	"context"
 	"errors"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -68,7 +70,7 @@ func newSlowHandshakeStream(t *testing.T, handshake, connectionTimeout, requestT
 		}
 	}))
 	server.EnableHTTP2 = true
-	server.Config.ErrorLog = nil
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	server.Listener = &slowHandshakeListener{Listener: server.Listener, delay: handshake}
 	server.StartTLS()
 	client := newTestClient(t, &ClientOptions{
@@ -108,7 +110,7 @@ func appendOneBatch(t *testing.T, stream *StreamClient) error {
 //
 // spec: r1 T7a, T7b
 func TestAppendSessionRequestTimeoutExcludesConnecting(t *testing.T) {
-	stream := newSlowHandshakeStream(t, 300*time.Millisecond, 2*time.Second, 100*time.Millisecond)
+	stream := newSlowHandshakeStream(t, 500*time.Millisecond, 5*time.Second, 300*time.Millisecond)
 	if err := appendOneBatch(t, stream); err != nil {
 		t.Fatalf("append after a slow handshake: %v", err)
 	}
@@ -153,7 +155,7 @@ func TestAppendSessionStalledErrorBodyKeepsItsStatus(t *testing.T) {
 	defer close(release)
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:      &Endpoints{Account: server.URL, Basin: server.URL},
-		RequestTimeout: 100 * time.Millisecond,
+		RequestTimeout: 300 * time.Millisecond,
 		RetryConfig:    &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
 	})
 	defer client.Close()

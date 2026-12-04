@@ -22,6 +22,8 @@ type scriptedAppendServer struct {
 	t *testing.T
 	// reject answers the first request with this response, if set.
 	reject func() *http.Response
+	// delay is how long each response takes to begin.
+	delay time.Duration
 
 	mu       sync.Mutex
 	arrived  []time.Time
@@ -42,6 +44,7 @@ func (s *scriptedAppendServer) RoundTrip(req *http.Request) (*http.Response, err
 	if first && s.reject != nil {
 		return s.reject(), nil
 	}
+	time.Sleep(s.delay)
 	body, writer := io.Pipe()
 	go func() {
 		<-req.Context().Done()
