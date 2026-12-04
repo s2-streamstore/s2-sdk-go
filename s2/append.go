@@ -134,6 +134,10 @@ type transportAppendSession struct {
 	sendStopped    atomic.Bool
 	sendFailed     chan error
 	sendFailedOnce sync.Once
+	// ackTimeout carries the signal that the oldest batch's ack timer
+	// expired.
+	ackTimeout     chan struct{}
+	ackTimeoutOnce sync.Once
 	// onResponse, if set, runs once the 200 response begins.
 	onResponse func()
 	// resolved, if set, is closed once the request has an outcome: an error
@@ -272,17 +276,20 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	defer close(p.resolved)
 	defer p.stopResponseTimer()
 	resp, err := p.streamClient.getHTTPClient().Do(req)
-	if err != nil {
-		var timedOut error
+	// timedOut is the error for a request whose timer fired, or nil.
+	timedOut := func() error {
 		switch cause := context.Cause(req.Context()); {
 		case errors.Is(cause, errAppendRequestTimeout):
-			timedOut = &TimeoutError{Message: fmt.Sprintf("append request timed out after %v", requestTimeout)}
+			return &TimeoutError{Message: fmt.Sprintf("append request timed out after %v", requestTimeout)}
 		case errors.Is(cause, errAppendConnectTimeout):
-			timedOut = &ConnectError{Message: fmt.Sprintf("failed to connect during append session: no connection within %v", connectionTimeout)}
+			return &ConnectError{Message: fmt.Sprintf("failed to connect during append session: no connection within %v", connectionTimeout)}
 		}
-		if timedOut != nil {
-			pipeWriter.CloseWithError(timedOut)
-			p.reportError(timedOut)
+		return nil
+	}
+	if err != nil {
+		if timeoutErr := timedOut(); timeoutErr != nil {
+			pipeWriter.CloseWithError(timeoutErr)
+			p.reportError(timeoutErr)
 			return
 		}
 	}
@@ -319,6 +326,15 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 		err := makeProtocolError(fmt.Errorf("expected status 200, got %d", resp.StatusCode), "append session")
 		pipeWriter.CloseWithError(err)
 		p.reportError(err)
+		return
+	}
+	// The timer may have fired as the response began. It already canceled
+	// the request, so this is a timeout, not a response to read.
+	p.stopResponseTimer()
+	if timeoutErr := timedOut(); timeoutErr != nil {
+		resp.Body.Close()
+		pipeWriter.CloseWithError(timeoutErr)
+		p.reportError(timeoutErr)
 		return
 	}
 
@@ -359,6 +375,20 @@ func (p *transportAppendSession) failSend(err error) {
 	case p.sendFailedCh() <- err:
 	default:
 	}
+}
+
+// signalAckTimeout tells the reader that the oldest batch's ack timer
+// expired.
+func (p *transportAppendSession) signalAckTimeout() {
+	select {
+	case p.ackTimeoutCh() <- struct{}{}:
+	default:
+	}
+}
+
+func (p *transportAppendSession) ackTimeoutCh() chan struct{} {
+	p.ackTimeoutOnce.Do(func() { p.ackTimeout = make(chan struct{}, 1) })
+	return p.ackTimeout
 }
 
 func (p *transportAppendSession) sendFailedCh() chan error {

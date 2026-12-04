@@ -167,6 +167,11 @@ func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket
 		return nil, r.sessionClosedError()
 	}
 
+	// Checked before copying, so an oversized batch is rejected without
+	// being copied.
+	if _, err := validateAppendInput(input); err != nil {
+		return nil, r.op.fail(err, 0)
+	}
 	// Copied before the capacity wait, so the batch that is validated,
 	// counted against capacity, and sent is the one passed in (spec C10).
 	input = cloneAppendInput(input)
@@ -922,6 +927,12 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 			r.handleSessionError(session, err)
 			return
 
+		case <-session.ackTimeoutCh():
+			drainAcks()
+			if r.endOnAckTimeout(session) {
+				return
+			}
+
 		case err, ok := <-session.errorsCh:
 			if !ok {
 				// errorsCh closes before acksCh, so drain any remaining
@@ -1443,6 +1454,9 @@ func (r *AppendSession) watchTimeouts() func() {
 	return func() { close(done) }
 }
 
+// checkTimeouts tells the current request's reader when the oldest batch's
+// ack timer has expired. The reader ends the request, so every ack it
+// received is applied first (spec T10).
 func (r *AppendSession) checkTimeouts() {
 	select {
 	case <-r.pumpCtx.Done():
@@ -1457,58 +1471,71 @@ func (r *AppendSession) checkTimeouts() {
 		return
 	}
 
-	// Check the head and claim the session under inflightMu, so an ACK that
-	// pops the head concurrently cannot be followed by a stale timeout that
-	// tears down the session which just delivered it.
-	now := time.Now()
 	r.inflightMu.RLock()
-	if len(r.inflightQueue) == 0 {
-		r.inflightMu.RUnlock()
+	_, expired := r.headAckTimedOutLocked(time.Now())
+	r.inflightMu.RUnlock()
+	if !expired {
 		return
+	}
+	r.sessionMu.RLock()
+	session := r.currentSession
+	r.sessionMu.RUnlock()
+	if session != nil {
+		session.signalAckTimeout()
+	}
+}
+
+// headAckTimedOutLocked reports whether the oldest batch's ack timer has
+// expired, and when it started. Caller must hold inflightMu.
+func (r *AppendSession) headAckTimedOutLocked(now time.Time) (time.Time, bool) {
+	if len(r.inflightQueue) == 0 {
+		return time.Time{}, false
 	}
 	head := r.inflightQueue[0]
-	attemptStart := head.attemptStart
-	requestTimeout := head.requestTimeout
-	if requestTimeout <= 0 || attemptStart.IsZero() || now.Before(attemptStart.Add(requestTimeout)) {
+	if head.requestTimeout <= 0 || head.attemptStart.IsZero() || now.Before(head.attemptStart.Add(head.requestTimeout)) {
+		return time.Time{}, false
+	}
+	return head.attemptStart, true
+}
+
+// endOnAckTimeout ends session with a TimeoutError if the oldest batch's ack
+// timer is still expired, and reports whether it did. Only the reader calls
+// it, after applying the acks it received.
+func (r *AppendSession) endOnAckTimeout(session *transportAppendSession) bool {
+	// Check the head and claim the session under inflightMu, so the claim
+	// sees every ack applied so far.
+	now := time.Now()
+	r.inflightMu.RLock()
+	attemptStart, expired := r.headAckTimedOutLocked(now)
+	if !expired {
 		r.inflightMu.RUnlock()
-		return
+		return false
 	}
 	r.sessionMu.Lock()
-	session := r.currentSession
-	if session != nil && len(session.acksCh) > 0 {
-		// An ack that arrived before the deadline settles its batch first
-		// (spec T10). Handling it wakes the pump.
+	if r.currentSession != session {
 		r.sessionMu.Unlock()
 		r.inflightMu.RUnlock()
-		return
+		return false
 	}
 	r.currentSession = nil
-	if session != nil {
-		session.claimed.Store(true)
-		r.failuresPending.Add(1)
-	}
+	session.claimed.Store(true)
+	r.failuresPending.Add(1)
 	r.sessionMu.Unlock()
 	r.inflightMu.RUnlock()
 
-	if session == nil {
-		return
-	}
 	// The attempt is over even while batches still reference it. Closing it
 	// also unblocks a write stalled on it.
 	session.Close()
 
 	elapsed := now.Sub(attemptStart)
-	r.stateMu.RLock()
-	attempt := r.currentAttempt
-	r.stateMu.RUnlock()
 	logDebug(r.streamClient.logger, "append request timeout",
 		"stream", string(r.streamClient.name),
-		"elapsed", elapsed,
-		"attempt", attempt)
+		"elapsed", elapsed)
 
 	r.handleClaimedSessionError(session, &TimeoutError{
 		Message: fmt.Sprintf("append acknowledgement timed out after %v", elapsed),
 	})
+	return true
 }
 
 func (r *AppendSession) requiresNoSideEffectsRetries() bool {

@@ -140,6 +140,11 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	if !p.IsOpen() {
 		return nil, p.closedError()
 	}
+	// Checked before copying, so an oversized record is rejected without
+	// being copied.
+	if _, err := p.config.validateRecord(record); err != nil {
+		return nil, err
+	}
 	// Copied before the capacity wait, so the record that is validated,
 	// counted against capacity, and sent is the one passed in (spec C10).
 	record = cloneAppendRecord(record)

@@ -1,9 +1,11 @@
 package s2
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -11,6 +13,10 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	pb "github.com/s2-streamstore/s2-sdk-go/generated"
+	"github.com/s2-streamstore/s2-sdk-go/internal/framing"
+	"google.golang.org/protobuf/proto"
 )
 
 // ackingWriter acks each one-record batch as it is written.
@@ -187,24 +193,30 @@ func TestAppendSessionIgnoresLateAckFromEndedRequest(t *testing.T) {
 	})
 }
 
-// The ack timeout does not end a request while an ack it already received
-// waits to be applied.
+// An ack received before the ack timeout settles its batch, whichever of the
+// two the session handles first.
 //
 // spec: r1 T10
-func TestAppendSessionAckTimeoutYieldsToBufferedAck(t *testing.T) {
-	session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{MaxAttempts: 1}, 1)
-	session.inflightMu.Lock()
-	entries[0].requestTimeout = time.Millisecond
-	entries[0].attemptStart = time.Now().Add(-time.Hour)
-	session.inflightMu.Unlock()
-	transport.acksCh <- &AppendAck{End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+func TestAppendSessionAckReceivedBeforeAckTimeoutSettlesItsBatch(t *testing.T) {
+	for range 50 {
+		session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{MaxAttempts: 1}, 1)
+		session.inflightMu.Lock()
+		entries[0].requestTimeout = time.Millisecond
+		entries[0].attemptStart = time.Now().Add(-time.Hour)
+		session.inflightMu.Unlock()
+		// The ack is received, and then the timer expires.
+		transport.acksCh <- &AppendAck{End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+		session.checkTimeouts()
+		go session.readAcks(transport)
 
-	session.checkTimeouts()
-
-	session.sessionMu.RLock()
-	defer session.sessionMu.RUnlock()
-	if session.currentSession != transport {
-		t.Fatal("the ack timeout ended a request that had an ack waiting")
+		select {
+		case result := <-entries[0].resultCh:
+			if result.err != nil {
+				t.Fatalf("acked batch failed: %v", result.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("acked batch did not settle")
+		}
 	}
 }
 
@@ -272,6 +284,53 @@ func TestAppendSessionTimesEveryBatchSentBeforeResponse(t *testing.T) {
 		}
 		if elapsed := time.Since(acked); elapsed != requestTimeout {
 			t.Fatalf("unacked batch timed out after %v, want %v", elapsed, requestTimeout)
+		}
+	})
+}
+
+// A response that begins just after the request timeout fired fails with
+// TimeoutError: the timer already canceled the request.
+//
+// spec: r1 T7b
+func TestAppendSessionResponseAfterRequestTimeoutIsATimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const requestTimeout = time.Second
+		ack, err := proto.Marshal(&pb.AppendAck{
+			Start: &pb.StreamPosition{SeqNum: 0},
+			End:   &pb.StreamPosition{SeqNum: 1},
+			Tail:  &pb.StreamPosition{SeqNum: 1},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The server answers 200 and acks the batch, a moment too late.
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			go func() {
+				_, _ = io.Copy(io.Discard, req.Body)
+				_ = req.Body.Close()
+			}()
+			time.Sleep(requestTimeout + time.Millisecond)
+			body := io.NopCloser(bytes.NewReader(framing.CreateFrame(ack, false, framing.CompressionNone)))
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body, Request: req}, nil
+		})
+		stream := newFrameServedStreamClient(rt)
+		stream.basinClient.requestTimeout = requestTimeout
+		retryConfig := &RetryConfig{MaxAttempts: 1}
+		ctx, cancel := context.WithCancel(context.Background())
+		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryConfig})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		defer cancel()
+		ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ticket.Ack(ctx)
+		var timeoutErr *TimeoutError
+		if !errors.As(err, &timeoutErr) {
+			t.Fatalf("got %T (%v), want TimeoutError", err, err)
 		}
 	})
 }
