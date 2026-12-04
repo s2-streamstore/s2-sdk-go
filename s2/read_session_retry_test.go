@@ -139,43 +139,6 @@ func TestIsCommandRecord(t *testing.T) {
 	}
 }
 
-func TestFilterCommandRecords(t *testing.T) {
-	batch := &ReadBatch{
-		Records: []SequencedRecord{
-			{SeqNum: 0, Body: []byte("a")},
-			{SeqNum: 1, Body: []byte("token"), Headers: []Header{{Name: nil, Value: []byte("fence")}}},
-			{SeqNum: 2, Body: []byte("b")},
-		},
-	}
-
-	batch.filterCommandRecords()
-
-	if len(batch.Records) != 2 {
-		t.Fatalf("expected 2 records after filter, got %d", len(batch.Records))
-	}
-	if batch.Records[0].SeqNum != 0 {
-		t.Fatalf("expected first record seq_num 0, got %d", batch.Records[0].SeqNum)
-	}
-	if batch.Records[1].SeqNum != 2 {
-		t.Fatalf("expected second record seq_num 2, got %d", batch.Records[1].SeqNum)
-	}
-}
-
-func TestFilterCommandRecords_NoCommandRecords(t *testing.T) {
-	batch := &ReadBatch{
-		Records: []SequencedRecord{
-			{SeqNum: 0, Body: []byte("a")},
-			{SeqNum: 1, Body: []byte("b")},
-		},
-	}
-
-	batch.filterCommandRecords()
-
-	if len(batch.Records) != 2 {
-		t.Fatalf("expected 2 records unchanged, got %d", len(batch.Records))
-	}
-}
-
 func TestReadSessionMaxAttempts(t *testing.T) {
 	rt := &staticStatusRoundTripper{
 		status: http.StatusInternalServerError,

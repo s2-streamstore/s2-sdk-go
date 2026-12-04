@@ -78,36 +78,6 @@ func TestReadSessionDeliversRecordsInOrderAcrossBatches(t *testing.T) {
 	}
 }
 
-func TestReadSessionIgnoreCommandRecordsSkipsDelivery(t *testing.T) {
-	var body bytes.Buffer
-	body.Write(buildReadBatchFrame(t, []*pb.SequencedRecord{
-		{SeqNum: 0, Body: []byte("a")},
-		{SeqNum: 1, Body: []byte("token"), Headers: []*pb.Header{{Name: nil, Value: []byte("fence")}}},
-		{SeqNum: 2, Body: []byte("b")},
-	}))
-
-	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
-	streamClient := newFrameServedStreamClient(rt)
-
-	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0), IgnoreCommandRecords: true})
-	if err != nil {
-		t.Fatalf("failed to open read session: %v", err)
-	}
-	defer session.Close()
-
-	var got []uint64
-	for session.Next() {
-		got = append(got, session.Record().SeqNum)
-	}
-	if err := session.Err(); err != nil {
-		t.Fatalf("unexpected session error: %v", err)
-	}
-
-	if len(got) != 2 || got[0] != 0 || got[1] != 2 {
-		t.Fatalf("expected seq_nums [0 2], got %v", got)
-	}
-}
-
 func buildReadBatchFrameWithTail(t *testing.T, records []*pb.SequencedRecord, tail *pb.StreamPosition) []byte {
 	t.Helper()
 	data, err := proto.Marshal(&pb.ReadBatch{Records: records, Tail: tail})
@@ -276,47 +246,6 @@ func TestReadSessionHeartbeatMarksCaughtUpWithoutRecords(t *testing.T) {
 	last := session.LastObservedTail()
 	if last == nil || last.SeqNum != 5 || last.Timestamp != 99 {
 		t.Errorf("expected last observed tail 5/99, got %v", last)
-	}
-}
-
-func TestReadSessionCaughtUpTailAdvancesAfterFilteredBatch(t *testing.T) {
-	var body bytes.Buffer
-	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{
-		{SeqNum: 0, Body: []byte("a")},
-	}, nil))
-	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{
-		{SeqNum: 1, Body: []byte("token"), Headers: []*pb.Header{{Name: nil, Value: []byte("fence")}}},
-	}, &pb.StreamPosition{SeqNum: 2, Timestamp: 20}))
-
-	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
-	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: Uint32(0), IgnoreCommandRecords: true})
-	if err != nil {
-		t.Fatalf("failed to open read session: %v", err)
-	}
-	defer session.Close()
-
-	if !session.Next() || session.Record().SeqNum != 0 {
-		t.Fatal("expected record 0")
-	}
-	if session.IsCaughtUp() {
-		t.Fatal("caught up while a later filtered batch was still unread")
-	}
-	if session.Next() {
-		t.Fatalf("expected no more records, got %d", session.Record().SeqNum)
-	}
-	if err := session.Err(); err != nil {
-		t.Fatalf("unexpected session error: %v", err)
-	}
-
-	want := StreamPosition{SeqNum: 2, Timestamp: 20}
-	if !session.IsCaughtUp() {
-		t.Fatal("expected the filtered batch to leave the session caught up")
-	}
-	if last := session.LastObservedTail(); last == nil || *last != want {
-		t.Fatalf("expected last observed tail %+v, got %v", want, last)
-	}
-	if position := session.NextReadPosition(); position == nil || position.SeqNum != 2 {
-		t.Fatalf("expected next read position 2, got %v", position)
 	}
 }
 

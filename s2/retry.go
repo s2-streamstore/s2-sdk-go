@@ -114,7 +114,15 @@ func (c *RetryConfig) delays() (time.Duration, time.Duration) {
 
 func withRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
 	return labeled(ctx, op, operation, func(ctx context.Context, operation func(context.Context) (T, error)) (T, error) {
-		return retryOperation(ctx, config, logger, nil, operation)
+		return retryOperation(ctx, config, logger, nil, false, operation)
+	})
+}
+
+// withReadRetries is withRetries for a read, which ignores the retry budget
+// when unbounded (spec T5b).
+func withReadRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, unbounded bool, operation func(context.Context) (T, error)) (T, error) {
+	return labeled(ctx, op, operation, func(ctx context.Context, operation func(context.Context) (T, error)) (T, error) {
+		return retryOperation(ctx, config, logger, nil, unbounded, operation)
 	})
 }
 
@@ -123,7 +131,7 @@ func withRetries[T any](ctx context.Context, op opScope, config *RetryConfig, lo
 // never repeated, or a lost success would come back as a conflict (spec T2d).
 func withDefiniteRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
 	return labeled(ctx, op, operation, func(ctx context.Context, operation func(context.Context) (T, error)) (T, error) {
-		return retryOperation(ctx, config, logger, hasNoSideEffects, operation)
+		return retryOperation(ctx, config, logger, hasNoSideEffects, false, operation)
 	})
 }
 
@@ -150,8 +158,9 @@ func labeled[T any](ctx context.Context, op opScope, operation func(context.Cont
 }
 
 // retryOperation retries operation per config; a non-nil safeToRepeat must
-// also approve each error before it is retried.
-func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slog.Logger, safeToRepeat func(error) bool, operation func(context.Context) (T, error)) (T, error) {
+// also approve each error before it is retried. When unbounded, it ignores
+// config.MaxAttempts.
+func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slog.Logger, safeToRepeat func(error) bool, unbounded bool, operation func(context.Context) (T, error)) (T, error) {
 	var zero T
 
 	if config == nil {
@@ -165,7 +174,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 
 	var lastError error
 
-	for attemptNo := 1; attemptNo <= maxAttempts; attemptNo++ {
+	for attemptNo := 1; unbounded || attemptNo <= maxAttempts; attemptNo++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return zero, newAbortedError(ctxErr)
 		}
@@ -190,7 +199,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 			return zero, err
 		}
 
-		if attemptNo == maxAttempts {
+		if !unbounded && attemptNo == maxAttempts {
 			break
 		}
 
@@ -199,9 +208,13 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 		}
 
 		delay := retryDelay(config, attemptNo, err)
+		var attemptLimit any = maxAttempts
+		if unbounded {
+			attemptLimit = string(ReadRetryPolicyUnbounded)
+		}
 		logArgs := []any{
 			"attempt", attemptNo,
-			"max_attempts", maxAttempts,
+			"max_attempts", attemptLimit,
 			"delay", delay,
 			"error", err,
 		}

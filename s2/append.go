@@ -123,6 +123,11 @@ type transportAppendSession struct {
 	// completedElsewhere counts batches sent on this session that were
 	// acknowledged on another session after a retry (protected by AppendSession.inflightMu).
 	completedElsewhere int
+	// onResponse, if set, runs once the 200 response begins.
+	onResponse func()
+	// resolved, if set, is closed once the request has an outcome: an error
+	// recorded as terminalErr, or a response.
+	resolved chan struct{}
 }
 
 // errAppendHalfClosed reports that an input was not sent because the request
@@ -134,7 +139,7 @@ var errAppendHalfClosed = errors.New("append request half-closed")
 // retry, so it must not read as the caller-facing SessionClosedError.
 var errAppendRequestClosed = errors.New("append request closed")
 
-func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *StreamConfig) (*transportAppendSession, error) {
+func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *StreamConfig, onResponse func()) (*transportAppendSession, error) {
 	if s.appendSessionFactory != nil {
 		return s.appendSessionFactory(ctx)
 	}
@@ -147,6 +152,8 @@ func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *St
 		acksCh:       make(chan *AppendAck, appendAckChannelBuffer),
 		errorsCh:     make(chan error, 1),
 		closed:       make(chan struct{}),
+		onResponse:   onResponse,
+		resolved:     make(chan struct{}),
 	}
 
 	if err := session.start(ctx); err != nil {
@@ -203,6 +210,7 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 }
 
 func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *io.PipeWriter) {
+	defer close(p.resolved)
 	resp, err := p.streamClient.getHTTPClient().Do(req)
 	if err != nil && p.isClosed() {
 		// The attempt ended and canceled the request.
@@ -248,6 +256,10 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	p.conn = resp
 	p.mu.Unlock()
 
+	// A request closed in the meantime no longer times its batches.
+	if p.onResponse != nil && !p.isClosed() {
+		p.onResponse()
+	}
 	go p.readAcksLoop(resp)
 }
 
@@ -324,6 +336,15 @@ func (p *transportAppendSession) writeFrame(writer io.WriteCloser, frame []byte)
 	_, err := writer.Write(frame)
 	p.finishWrite()
 	if err != nil {
+		// The transport may stop reading the request before Do returns its
+		// error, such as a refused connection. That error explains the
+		// failed write, so wait for it.
+		if p.resolved != nil {
+			select {
+			case <-p.resolved:
+			case <-p.closed:
+			}
+		}
 		if terminalErr := p.terminalError(); terminalErr != nil {
 			return terminalErr
 		}

@@ -65,7 +65,7 @@ func TestAppendSessionSetsStreamConfigHeader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	session, err := stream.createAppendSession(ctx, testStreamConfig())
+	session, err := stream.createAppendSession(ctx, testStreamConfig(), nil)
 	if err != nil {
 		t.Fatalf("create append session failed: %v", err)
 	}
