@@ -120,9 +120,13 @@ type transportAppendSession struct {
 	// any, so a frame is never cut short.
 	halfClosed bool
 	writing    bool
-	// completedElsewhere counts batches sent on this session that were
-	// acknowledged on another session after a retry (protected by AppendSession.inflightMu).
-	completedElsewhere int
+	// reading is set once the response reader runs: from then on the
+	// response decides how the request ends (spec T10).
+	reading atomic.Bool
+	// sendStopped is set once a write failed; nothing more is sent.
+	sendStopped    atomic.Bool
+	sendFailed     chan error
+	sendFailedOnce sync.Once
 	// onResponse, if set, runs once the 200 response begins.
 	onResponse func()
 	// resolved, if set, is closed once the request has an outcome: an error
@@ -215,6 +219,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	if err != nil && p.isClosed() {
 		// The attempt ended and canceled the request.
 		pipeWriter.CloseWithError(errAppendRequestClosed)
+		p.endUnread()
 		return
 	}
 	if err != nil {
@@ -250,10 +255,12 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	case <-p.closed:
 		p.mu.Unlock()
 		resp.Body.Close()
+		p.endUnread()
 		return
 	default:
 	}
 	p.conn = resp
+	p.reading.Store(true)
 	p.mu.Unlock()
 
 	// A request closed in the meantime no longer times its batches.
@@ -261,6 +268,28 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 		p.onResponse()
 	}
 	go p.readAcksLoop(resp)
+}
+
+// endUnread closes the channels of a request that ended before its response
+// was read, so the session stops waiting on it.
+func (p *transportAppendSession) endUnread() {
+	close(p.errorsCh)
+	close(p.acksCh)
+}
+
+// failSend stops sending on the request after a failed write. The response
+// decides how the request ends; err is used only if there is none to read.
+func (p *transportAppendSession) failSend(err error) {
+	p.sendStopped.Store(true)
+	select {
+	case p.sendFailedCh() <- err:
+	default:
+	}
+}
+
+func (p *transportAppendSession) sendFailedCh() chan error {
+	p.sendFailedOnce.Do(func() { p.sendFailed = make(chan error, 1) })
+	return p.sendFailed
 }
 
 func (p *transportAppendSession) reportError(err error) {

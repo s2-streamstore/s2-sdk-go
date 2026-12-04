@@ -668,7 +668,7 @@ func (r *AppendSession) submitInflightBatches() {
 	r.inflightMu.Unlock()
 
 	for _, entry := range entries {
-		if session.holdInputsForReconnect() {
+		if session.holdInputsForReconnect() || session.sendStopped.Load() {
 			return
 		}
 
@@ -708,7 +708,7 @@ func (r *AppendSession) submitInflightBatches() {
 				// Reconnect advice arrived; remaining entries go on the next request.
 				return
 			}
-			r.handleSessionError(session, err)
+			session.failSend(err)
 			return
 		}
 		entry.sentOnSessions = append(entry.sentOnSessions, session)
@@ -722,7 +722,10 @@ func (r *AppendSession) submitInflightBatches() {
 		err = session.writeFrame(writer, frame)
 		stopWatch()
 		if err != nil {
-			r.handleSessionError(session, err)
+			// The server may have ended the response, which closes the
+			// request. Its acks and final error come first (spec T10), so
+			// the reader ends the attempt, not this write.
+			session.failSend(err)
 			return
 		}
 	}
@@ -764,6 +767,28 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 		}
 	}
 	acksCh := session.acksCh
+	drainAcks := func() {
+		for {
+			select {
+			case ack, ok := <-acksCh:
+				if !ok {
+					return
+				}
+				processAck(ack)
+			default:
+				return
+			}
+		}
+	}
+	// Once sending has stopped and everything sent is acked, nothing more
+	// can arrive, so queued batches move to a new request.
+	endIfSendStopped := func() bool {
+		if !session.sendStopped.Load() || r.hasUnackedOnSession(session) {
+			return false
+		}
+		r.handleSessionError(session, errAppendRequestClosed)
+		return true
+	}
 
 	for {
 		select {
@@ -775,6 +800,22 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 				continue
 			}
 			processAck(ack)
+			if endIfSendStopped() {
+				return
+			}
+
+		case err := <-session.sendFailedCh():
+			if session.reading.Load() {
+				// The response says how the request ended. The ack timer
+				// bounds the wait for it.
+				if endIfSendStopped() {
+					return
+				}
+				continue
+			}
+			drainAcks()
+			r.handleSessionError(session, err)
+			return
 
 		case err, ok := <-session.errorsCh:
 			if !ok {
@@ -791,18 +832,7 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 			// before deciding which remaining entries to retry or fail.
 			// Do not wait for closure: connection failures can report an
 			// error without starting the reader that closes the channels.
-		drainAcks:
-			for {
-				select {
-				case ack, ok := <-acksCh:
-					if !ok {
-						break drainAcks
-					}
-					processAck(ack)
-				default:
-					break drainAcks
-				}
-			}
+			drainAcks()
 			r.handleSessionError(session, err)
 			return
 
@@ -826,12 +856,14 @@ func (r *AppendSession) acceptReconnectAdvice() bool {
 func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAck) {
 	r.inflightMu.Lock()
 
+	// An ended attempt ignores anything received (spec T10). Its unacked
+	// batches were already resent or failed.
+	if session.claimed.Load() {
+		r.inflightMu.Unlock()
+		return
+	}
+
 	if len(r.inflightQueue) == 0 {
-		if session.completedElsewhere > 0 {
-			session.completedElsewhere--
-			r.inflightMu.Unlock()
-			return
-		}
 		r.inflightMu.Unlock()
 		err := makeProtocolError(
 			errors.New("received append ack with no unacked batch in flight"),
@@ -847,11 +879,6 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 	entry := r.inflightQueue[0]
 
 	if !entry.wasSentOnSessionLocked(session) {
-		if session.completedElsewhere > 0 {
-			session.completedElsewhere--
-			r.inflightMu.Unlock()
-			return
-		}
 		r.inflightMu.Unlock()
 		err := makeProtocolError(
 			errors.New("received append ack for batch not sent on this session"),
@@ -862,15 +889,6 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 			"error", err)
 		r.failAllInflight(err)
 		return
-	}
-
-	r.stateMu.RLock()
-	last := r.lastAckedPosition
-	r.stateMu.RUnlock()
-	if session.completedElsewhere > 0 && ack != nil && last != nil && ack.End.SeqNum <= last.End.SeqNum {
-		session.completedElsewhere--
-		r.inflightMu.Unlock()
-		return // stale ack for an already-completed entry
 	}
 
 	if err := r.validateAckLocked(entry, ack); err != nil {
@@ -895,7 +913,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 		// Spec T7c: timeout for the next oldest unacked batch starts when it becomes the head.
 		r.inflightQueue[0].attemptStart = time.Now()
 	}
-	sessionsToClose := r.releaseEntrySessionsLocked(entry, session)
+	sessionsToClose := r.releaseEntrySessionsLocked(entry)
 
 	r.stateMu.Lock()
 	r.lastAckedPosition = ack
@@ -1014,10 +1032,12 @@ func (r *AppendSession) handleSessionError(failedSession *transportAppendSession
 		r.failuresPending.Add(1)
 	}
 	r.sessionMu.Unlock()
-	r.closeSessionIfUnused(failedSession)
 	if !claimed {
+		r.closeSessionIfUnused(failedSession)
 		return
 	}
+	// The attempt is over: reset its request and stop reading it (spec T10).
+	failedSession.Close()
 
 	r.handleClaimedSessionError(failedSession, err)
 }
@@ -1349,6 +1369,13 @@ func (r *AppendSession) checkTimeouts() {
 	}
 	r.sessionMu.Lock()
 	session := r.currentSession
+	if session != nil && len(session.acksCh) > 0 {
+		// An ack that arrived before the deadline settles its batch first
+		// (spec T10). Handling it wakes the pump.
+		r.sessionMu.Unlock()
+		r.inflightMu.RUnlock()
+		return
+	}
 	r.currentSession = nil
 	if session != nil {
 		session.claimed.Store(true)
@@ -1460,12 +1487,9 @@ func (entry *inflightEntry) wasSentOnSessionLocked(session *transportAppendSessi
 }
 
 // Caller must hold inflightMu.
-func (r *AppendSession) releaseEntrySessionsLocked(entry *inflightEntry, completedBy *transportAppendSession) []*transportAppendSession {
+func (r *AppendSession) releaseEntrySessionsLocked(entry *inflightEntry) []*transportAppendSession {
 	var sessionsToClose []*transportAppendSession
 	for _, session := range entry.sentOnSessions {
-		if session != completedBy {
-			session.completedElsewhere++
-		}
 		count, ok := r.sessionRefs[session]
 		if !ok {
 			continue
