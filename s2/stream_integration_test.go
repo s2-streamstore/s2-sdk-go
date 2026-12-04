@@ -996,6 +996,7 @@ func TestCheckTail_EmptyStream(t *testing.T) {
 	t.Logf("Tail: seq_num=%d, timestamp=%d", tail.Tail.SeqNum, tail.Tail.Timestamp)
 }
 
+// spec: r1 R4
 func TestCheckTail_AfterAppends(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()

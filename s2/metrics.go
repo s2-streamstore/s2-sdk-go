@@ -183,7 +183,10 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 	rawQuery := q.Encode()
 
 	return withRetries(ctx, op, m.client.retryConfig, m.client.logger, func(ctx context.Context) (*MetricSetResponse, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		// Lets a server_draining or hot_server response retire the
+		// connection (spec T6c).
+		reqCtx, connection := capturePoisonHandle(ctx)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
 		}
@@ -205,7 +208,11 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 		defer resp.Body.Close()
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, parseHTTPError(resp)
+			apiErr := parseHTTPError(resp)
+			if shouldRetireConnection(apiErr) {
+				connection.poison()
+			}
+			return nil, apiErr
 		}
 
 		body, err := io.ReadAll(resp.Body)

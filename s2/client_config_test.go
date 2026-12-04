@@ -252,6 +252,7 @@ func TestClient_InvalidBasinNameSendsNothing(t *testing.T) {
 	}
 }
 
+// spec: r1 L3
 func TestClientFormattingRedactsAccessToken(t *testing.T) {
 	client, err := New("secret-token", nil)
 	if err != nil {

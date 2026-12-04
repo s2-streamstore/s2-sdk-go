@@ -322,8 +322,14 @@ type TailResponse struct {
 type BasinReconfiguration struct {
 	// Create a stream on append.
 	CreateStreamOnAppend *bool `json:"create_stream_on_append,omitempty"`
+	// Set to true to clear create-on-append, restoring the server default.
+	// Takes precedence over CreateStreamOnAppend.
+	ClearCreateStreamOnAppend bool `json:"-"`
 	// Create a stream on read.
 	CreateStreamOnRead *bool `json:"create_stream_on_read,omitempty"`
+	// Set to true to clear create-on-read, restoring the server default.
+	// Takes precedence over CreateStreamOnRead.
+	ClearCreateStreamOnRead bool `json:"-"`
 	// Override for the existing stream cipher.
 	StreamCipher *EncryptionAlgorithm `json:"stream_cipher,omitempty"`
 	// Set to true to clear the stream cipher, removing encryption for newly created streams.
@@ -337,10 +343,16 @@ type BasinReconfiguration struct {
 
 func (r BasinReconfiguration) MarshalJSON() ([]byte, error) {
 	m := make(map[string]any)
-	if r.CreateStreamOnAppend != nil {
+	switch {
+	case r.ClearCreateStreamOnAppend:
+		m["create_stream_on_append"] = nil
+	case r.CreateStreamOnAppend != nil:
 		m["create_stream_on_append"] = *r.CreateStreamOnAppend
 	}
-	if r.CreateStreamOnRead != nil {
+	switch {
+	case r.ClearCreateStreamOnRead:
+		m["create_stream_on_read"] = nil
+	case r.CreateStreamOnRead != nil:
 		m["create_stream_on_read"] = *r.CreateStreamOnRead
 	}
 	switch {

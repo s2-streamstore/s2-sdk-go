@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
@@ -57,6 +58,8 @@ type streamReader struct {
 	batchesRead    uint64
 	ended          bool
 	endErr         error
+	// closed mirrors ended for IsOpen, which may run on another goroutine.
+	closed atomic.Bool
 
 	advisedReconnects advisedReconnects
 
@@ -187,6 +190,7 @@ func (r *streamReader) end(err error) {
 		return
 	}
 	r.ended = true
+	r.closed.Store(true)
 	r.endErr = err
 	r.closeAttempt()
 	r.release()
@@ -735,6 +739,17 @@ func (s *ReadSession) Close() error {
 	}
 	s.reader.cancel(errReaderClosed)
 	return nil
+}
+
+// IsOpen reports whether the session can still return records. It is false
+// once the session ends on a stop condition or error, and as soon as Close is
+// called, the opening context is canceled, or the client is closed, even while
+// Next is waiting.
+func (s *ReadSession) IsOpen() bool {
+	if s == nil || s.reader == nil {
+		return false
+	}
+	return !s.reader.closed.Load() && s.reader.ctx.Err() == nil
 }
 
 // IsCaughtUp reports whether the latest message the session received showed

@@ -137,3 +137,37 @@ func TestStreamsEnsure(t *testing.T) {
 		t.Fatalf("unexpected stream: %#v", resp.Stream)
 	}
 }
+
+// spec: r1 M2
+func TestEnsureReportsOutcome(t *testing.T) {
+	cases := []struct {
+		status int
+		header ProvisionResult
+		want   ProvisionResult
+	}{
+		{http.StatusOK, ProvisionResultNoop, ProvisionResultNoop},
+		{http.StatusCreated, ProvisionResultUpdated, ProvisionResultUpdated},
+		{http.StatusOK, ProvisionResultCreated, ProvisionResultCreated},
+		{http.StatusCreated, "", ProvisionResultCreated},
+		{http.StatusOK, "", ProvisionResultUpdated},
+		{http.StatusCreated, "replaced", ProvisionResultCreated},
+		{http.StatusOK, "replaced", ProvisionResultUpdated},
+	}
+	for _, tc := range cases {
+		rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return jsonResponse(tc.status, tc.header, `{"name":"demo","created_at":"2026-05-22T00:00:00Z"}`), nil
+		})
+		client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints, HTTPClient: &http.Client{Transport: rt}})
+		basin, err := client.Basins.Ensure(context.Background(), EnsureBasinArgs{Basin: "demo-basin"})
+		if err != nil {
+			t.Fatalf("ensure basin: %v", err)
+		}
+		stream, err := client.Basin("demo-basin").Streams.Ensure(context.Background(), EnsureStreamArgs{Stream: "demo"})
+		if err != nil {
+			t.Fatalf("ensure stream: %v", err)
+		}
+		if basin.Result != tc.want || stream.Result != tc.want {
+			t.Errorf("status %d with header %q: basin %q, stream %q, want %q", tc.status, tc.header, basin.Result, stream.Result, tc.want)
+		}
+	}
+}

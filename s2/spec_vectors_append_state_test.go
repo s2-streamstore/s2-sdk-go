@@ -87,8 +87,8 @@ type appendStateStep struct {
 	State  json.RawMessage `json:"state"`
 }
 
-// spec: r1 A1, A2, A3, A4a, A4c, A5, A5a, A6a, A7, A8a, A8b, A8c, C12, E5, T2c, T4
-// spec: r1 T6a, T6b, T9
+// spec: r1 A1, A2, A3, A3a, A3b, A4, A4a, A4c, A5, A5a, A6a, A7, A8a, A8b, A8c
+// spec: r1 A9a, A9b, A9c, A9d, A9e, C12, E5, T2c, T4, T6a, T6b, T9
 func TestSpecVectorsAppendState(t *testing.T) {
 	runVectors(t, "append_state.json", func(t *testing.T, c appendStateVector) {
 		var steps []appendStateStep

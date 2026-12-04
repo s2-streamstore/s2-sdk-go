@@ -32,7 +32,7 @@ type errorExpect struct {
 	Tail                *readStatePosition `json:"tail"`
 }
 
-// spec: r1 C8, E2, E4a, E4b, E4c
+// spec: r1 C8, E2, E4a, E4b, E4c, F4
 func TestSpecVectorsErrors(t *testing.T) {
 	runVectors(t, "errors.json", func(t *testing.T, c errorVector) {
 		var want errorExpect

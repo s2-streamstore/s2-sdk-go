@@ -36,6 +36,7 @@ type readStateExpect struct {
 	NextSeqNum       *vectorNumber      `json:"next_seq_num"`
 	LastObservedTail *readStatePosition `json:"last_observed_tail"`
 	IsCaughtUp       bool               `json:"is_caught_up"`
+	IsOpen           *bool              `json:"is_open"`
 }
 
 type readStateStep struct {
@@ -72,8 +73,8 @@ type readStateVector struct {
 	Steps []readStateStep `json:"steps"`
 }
 
-// spec: r1 D4, R1, R6, R7, R7a, R7b, R7c, R8, R8a, R8b, R8c, R9a, R9b, R9c, R9d
-// spec: r1 R10a, R10b, R10c, T6a, T6b
+// spec: r1 D4, R1, R6, R7, R7a, R7b, R7c, R7d, R8, R8a, R8b, R8c, R9, R9a, R9b, R9c, R9d
+// spec: r1 R10, R10a, R10b, R10c, T6a, T6b
 func TestSpecVectorsReadState(t *testing.T) {
 	runVectors(t, "read_state.json", func(t *testing.T, c readStateVector) {
 		server := newReadStateServer(c.expectedRequests())
@@ -334,6 +335,11 @@ func (h *readStateHarness) checkState(label string, want readStateExpect) {
 	}
 	if got := h.session.IsCaughtUp(); got != want.IsCaughtUp {
 		t.Errorf("%s: is_caught_up: got %t, want %t", label, got, want.IsCaughtUp)
+	}
+	if want.IsOpen != nil {
+		if got := h.session.IsOpen(); got != *want.IsOpen {
+			t.Errorf("%s: is_open: got %t, want %t", label, got, *want.IsOpen)
+		}
 	}
 }
 

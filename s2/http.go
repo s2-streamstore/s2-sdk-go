@@ -100,7 +100,10 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	}
 
 	url := h.baseURL + path
-	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
+	// On the session pool, record which connection serves the request so a
+	// server_draining or hot_server response can retire it (spec T6c).
+	reqCtx, connection := capturePoisonHandle(ctx)
+	req, err := http.NewRequestWithContext(reqCtx, method, url, reqBody)
 	if err != nil {
 		return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
@@ -140,6 +143,9 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := parseHTTPError(resp)
+		if shouldRetireConnection(apiErr) {
+			connection.poison()
+		}
 		logDebug(h.logger, "s2 http error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
 		return nil, apiErr
 	}
@@ -218,7 +224,10 @@ func (h *httpClient) requestProto(
 	}
 
 	url := h.baseURL + path
-	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
+	// On the session pool, record which connection serves the request so a
+	// server_draining or hot_server response can retire it (spec T6c).
+	reqCtx, connection := capturePoisonHandle(ctx)
+	req, err := http.NewRequestWithContext(reqCtx, method, url, reqBody)
 	if err != nil {
 		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
@@ -259,6 +268,9 @@ func (h *httpClient) requestProto(
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := parseHTTPError(resp)
+		if shouldRetireConnection(apiErr) {
+			connection.poison()
+		}
 		logDebug(h.logger, "s2 http proto error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
 		return apiErr
 	}
