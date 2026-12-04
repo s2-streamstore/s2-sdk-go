@@ -19,7 +19,7 @@ jobs:
     permissions:
       contents: none
     name: CI
-    needs: [examples, test, s2-integration, s2-lite-integration, fault-tests, golangci-lint, bento-integration]
+    needs: [examples, test, s2-integration, s2-lite-integration, fault-tests, golangci-lint, bento-integration, spec-vectors, spec-rules]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -181,7 +181,6 @@ jobs:
         ]
 
   spec-vectors:
-    # Not required by the CI gate: it fails until the SDK conforms to the spec.
     name: Spec vectors
     runs-on: ubuntu-latest
     steps:
@@ -195,8 +194,6 @@ jobs:
         run: go test -tags specvectors -run '^TestSpecVectors' -count=1 ./s2
 
   spec-rules:
-    # Not required by the CI gate: it fails until every applicable spec rule
-    # has a tagged test.
     name: Spec rule coverage
     runs-on: ubuntu-latest
     steps:

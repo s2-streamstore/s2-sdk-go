@@ -25,7 +25,8 @@
 </div>
 
 The Go SDK provides ergonomic wrappers and utilities to interact with the
-[S2 API](https://s2.dev/docs).
+[S2 API](https://s2.dev/docs). It targets conformance with the
+[S2 SDK Specification](https://github.com/s2-streamstore/s2-specs/blob/main/sdk/spec.md), Revision 1 (Draft).
 
 ## Getting started
 
