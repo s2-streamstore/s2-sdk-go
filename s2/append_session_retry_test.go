@@ -740,7 +740,12 @@ func TestAppendSession_AbortFailsSentBatchWithAbortedError(t *testing.T) {
 	}
 }
 
-func TestAppendSession_NoSideEffectsNoRetryWithNonIdempotentSentPipeline(t *testing.T) {
+// A definite error is retried under the no-side-effects policy even when a
+// later batch without MatchSeqNum was already sent: the server guarantees
+// nothing unacknowledged on that request became durable.
+//
+// spec: r1 T2c
+func TestAppendSessionNoSideEffectsRetriesDefiniteErrorWithPipelinedBatches(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -752,16 +757,12 @@ func TestAppendSession_NoSideEffectsNoRetryWithNonIdempotentSentPipeline(t *test
 	}
 
 	stream := newTestStreamClientForAppend(retryCfg)
-	factoryCalls := 0
 	writeSignal := make(chan struct{}, 4)
-	var firstSession *transportAppendSession
-
+	transports := make(chan *transportAppendSession, 3)
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
-		factoryCalls++
 		transport := newTransportSession(stream, &signalWriteCloser{signal: writeSignal})
-		if factoryCalls == 1 {
-			firstSession = transport
-		}
+		transport.acksCh = make(chan *AppendAck, 2)
+		transports <- transport
 		return transport, nil
 	}
 
@@ -771,51 +772,48 @@ func TestAppendSession_NoSideEffectsNoRetryWithNonIdempotentSentPipeline(t *test
 	}
 	defer session.Close()
 
-	future1, err := session.submitAsync(&AppendInput{
-		Records:     []AppendRecord{{Body: []byte("head")}},
-		MatchSeqNum: Uint64(0),
-	})
-	if err != nil {
-		t.Fatalf("submit head failed: %v", err)
+	tickets := make([]*Ticket, 0, 2)
+	for _, input := range []*AppendInput{
+		{Records: []AppendRecord{{Body: []byte("head")}}, MatchSeqNum: Uint64(0)},
+		{Records: []AppendRecord{{Body: []byte("tail")}}},
+	} {
+		future, err := session.submitAsync(input)
+		if err != nil {
+			t.Fatalf("submit failed: %v", err)
+		}
+		ticket, err := future.Wait(ctx)
+		if err != nil {
+			t.Fatalf("wait for submit failed: %v", err)
+		}
+		tickets = append(tickets, ticket)
 	}
-	ticket1, err := future1.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait head failed: %v", err)
-	}
-
-	future2, err := session.submitAsync(&AppendInput{
-		Records: []AppendRecord{{Body: []byte("tail")}},
-	})
-	if err != nil {
-		t.Fatalf("submit tail failed: %v", err)
-	}
-	ticket2, err := future2.Wait(ctx)
-	if err != nil {
-		t.Fatalf("wait tail failed: %v", err)
-	}
-
-	for i := range 2 {
-		select {
-		case <-writeSignal:
-		case <-time.After(time.Second):
-			t.Fatalf("timed out waiting for write %d", i+1)
+	awaitWrites := func() {
+		t.Helper()
+		for i := range 2 {
+			select {
+			case <-writeSignal:
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for write %d", i+1)
+			}
 		}
 	}
 
-	firstSession.errorsCh <- &ServerError{
-		Message: "rate limited",
-		Status:  429,
-		Code:    "rate_limited",
-	}
+	awaitWrites()
+	(<-transports).errorsCh <- &ServerError{Message: "rate limited", Status: 429, Code: "rate_limited"}
 
-	if _, err := ticket1.Ack(ctx); err == nil {
-		t.Fatalf("expected head ack error")
+	awaitWrites()
+	second := <-transports
+	for seqNum := range uint64(2) {
+		second.acksCh <- &AppendAck{
+			Start: StreamPosition{SeqNum: seqNum},
+			End:   StreamPosition{SeqNum: seqNum + 1},
+			Tail:  StreamPosition{SeqNum: seqNum + 1},
+		}
 	}
-	if _, err := ticket2.Ack(ctx); err == nil {
-		t.Fatalf("expected tail ack error")
-	}
-	if factoryCalls != 1 {
-		t.Fatalf("expected 1 session attempt, got %d", factoryCalls)
+	for i, ticket := range tickets {
+		if _, err := ticket.Ack(ctx); err != nil {
+			t.Fatalf("batch %d was not retried: %v", i, err)
+		}
 	}
 }
 

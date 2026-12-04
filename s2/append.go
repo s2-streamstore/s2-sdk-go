@@ -521,8 +521,11 @@ func (p *transportAppendSession) handleFrame(frame *framing.S2SFrame) error {
 		return err
 	}
 
-	if frame.ReconnectAdvised && !p.reconnectAdvised.Swap(true) {
-		p.poisonCapture.poison()
+	if frame.ReconnectAdvised {
+		if !p.reconnectAdvised.Swap(true) {
+			p.poisonCapture.poison()
+		}
+		p.reconnectDeclined.Store(false)
 	}
 
 	var pbAck pb.AppendAck
