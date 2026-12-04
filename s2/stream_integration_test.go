@@ -1527,10 +1527,29 @@ func TestRead_WithBytesZero(t *testing.T) {
 	t.Log("Read returned empty records as expected")
 }
 
+// assertEmptyAtTail accepts either an empty 200 batch with the expected tail (newer servers)
+// or a 416 error (older servers during rollout).
+func assertEmptyAtTail(t *testing.T, batch *s2.ReadBatch, err error, expectedSeqNum uint64) {
+	t.Helper()
+	if err != nil {
+		var s2Err *s2.ServerError
+		if !errors.As(err, &s2Err) || s2Err.Status != 416 {
+			t.Fatalf("Expected empty batch or 416 error, got: %v", err)
+		}
+		return
+	}
+	if len(batch.Records) != 0 {
+		t.Fatalf("Expected empty batch, got %d records", len(batch.Records))
+	}
+	if batch.Tail == nil || batch.Tail.SeqNum != expectedSeqNum {
+		t.Fatalf("Expected tail seq_num=%d, got: %+v", expectedSeqNum, batch.Tail)
+	}
+}
+
 func TestRead_EmptyStream(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
-	t.Log("Testing: Read empty stream from seq_num=0 (expects 416)")
+	t.Log("Testing: Read empty stream from seq_num=0")
 
 	basin := getSharedBasin(t)
 	streamName := uniqueStreamName("test-rdes")
@@ -1542,15 +1561,10 @@ func TestRead_EmptyStream(t *testing.T) {
 	}
 
 	stream := basin.Stream(streamName)
-	_, err = stream.Read(ctx, &s2.ReadOptions{
+	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		SeqNum: s2.Ptr[uint64](0),
 	})
-
-	var s2Err *s2.ServerError
-	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
-		t.Errorf("Expected 416 error (tail is 0, no records exist), got: %v", err)
-	}
-	t.Logf("Got expected 416 error: %v", err)
+	assertEmptyAtTail(t, batch, err, 0)
 }
 
 func TestRead_NonExistentStream(t *testing.T) {
@@ -1575,7 +1589,7 @@ func TestRead_NonExistentStream(t *testing.T) {
 func TestRead_WithClampTrue(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
-	t.Log("Testing: Read with clamp=true beyond tail (expects 416)")
+	t.Log("Testing: Read with clamp=true beyond tail")
 
 	basin := getSharedBasin(t)
 	streamName := uniqueStreamName("test-rdct")
@@ -1595,16 +1609,11 @@ func TestRead_WithClampTrue(t *testing.T) {
 		t.Fatalf("Append failed: %v", err)
 	}
 
-	_, err = stream.Read(ctx, &s2.ReadOptions{
+	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		SeqNum: s2.Ptr[uint64](999999),
 		Clamp:  s2.Ptr(true),
 	})
-
-	var s2Err *s2.ServerError
-	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
-		t.Errorf("Expected 416 error (clamped TO tail, but no record exists there), got: %v", err)
-	}
-	t.Logf("Got expected 416 error: %v", err)
+	assertEmptyAtTail(t, batch, err, 1)
 }
 
 func TestRead_WithClampTrueAndWait(t *testing.T) {
@@ -2324,7 +2333,7 @@ func TestAppend_HeaderWithEmptyName_AdditionalHeaders(t *testing.T) {
 func TestRead_FromTail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
-	t.Log("Testing: Read from tail (tail_offset=0, expects 416)")
+	t.Log("Testing: Read from tail (tail_offset=0)")
 
 	basin := getSharedBasin(t)
 	streamName := uniqueStreamName("test-rft")
@@ -2346,15 +2355,10 @@ func TestRead_FromTail(t *testing.T) {
 		}
 	}
 
-	_, err = stream.Read(ctx, &s2.ReadOptions{
+	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		TailOffset: s2.Ptr[uint64](0),
 	})
-
-	var s2Err *s2.ServerError
-	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
-		t.Errorf("Expected 416 error (position at tail with no records), got: %v", err)
-	}
-	t.Logf("Got expected 416 error: %v", err)
+	assertEmptyAtTail(t, batch, err, 5)
 }
 
 func TestRead_WithTailOffset(t *testing.T) {

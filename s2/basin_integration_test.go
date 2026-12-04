@@ -1421,14 +1421,10 @@ func TestCreateStreamOnRead_AutoCreate(t *testing.T) {
 	defer basin.Streams.Delete(ctx, streamName)
 
 	stream := basin.Stream(streamName)
-	_, err = stream.Read(ctx, &s2.ReadOptions{
+	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		SeqNum: s2.Ptr[uint64](0),
 	})
-
-	var s2Err *s2.ServerError
-	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
-		t.Fatalf("Expected 416 error for empty stream auto-created on read, got: %v", err)
-	}
+	assertEmptyAtTail(t, batch, err, 0)
 
 	if _, err := basin.Streams.GetConfig(ctx, streamName); err != nil {
 		t.Fatalf("Expected stream to exist after read, got error: %v", err)
@@ -1464,14 +1460,10 @@ func TestCreateStreamOnRead_DefaultStreamConfigApplied(t *testing.T) {
 	streamName := s2.StreamName(fmt.Sprintf("auto-read-default-%d", time.Now().UnixNano()))
 	defer basin.Streams.Delete(ctx, streamName)
 
-	_, err = basin.Stream(streamName).Read(ctx, &s2.ReadOptions{
+	batch, err := basin.Stream(streamName).Read(ctx, &s2.ReadOptions{
 		SeqNum: s2.Ptr[uint64](0),
 	})
-
-	var s2Err *s2.ServerError
-	if !errors.As(err, &s2Err) || s2Err.Status != 416 {
-		t.Fatalf("Expected 416 error for empty stream auto-created on read, got: %v", err)
-	}
+	assertEmptyAtTail(t, batch, err, 0)
 
 	cfg, err := basin.Streams.GetConfig(ctx, streamName)
 	if err != nil {
