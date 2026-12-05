@@ -1,5 +1,70 @@
 # Migration Guide from old to new s2 go sdk
 
+## Upgrading to v0.31.0
+
+### Stream handles
+
+- `StreamWithOptions` returns `(*StreamClient, error)`. It fails with `*ValidationError` for an empty name, an empty encryption key, or an invalid option. Before, it panicked.
+- `Stream("")` no longer panics. Calls through the handle fail with `*ValidationError`.
+- Stream config moved to `StreamOptions.StreamConfig`. The `StreamConfig` fields on `AppendInput`, `ReadOptions`, `AppendSessionOptions` and `ProducerOptions` are removed. The config is sent on every append and read through the handle, including each request of a session. Before, an append session ignored `AppendInput.StreamConfig`.
+- Retry overrides moved to `StreamOptions.RetryConfig`. The `RetryConfig` fields on `AppendSessionOptions` and `ProducerOptions` are removed. The override applies to every call and session on the handle, reads included.
+
+#### Before
+```go
+stream := basin.StreamWithOptions("events", &s2.StreamOptions{EncryptionKey: &key})
+session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
+    RetryConfig:  &s2.RetryConfig{MaxAttempts: 5},
+    StreamConfig: &s2.StreamConfig{RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)}},
+})
+```
+
+#### After
+```go
+stream, err := basin.StreamWithOptions("events", &s2.StreamOptions{
+    EncryptionKey: &key,
+    RetryConfig:   &s2.RetryConfig{MaxAttempts: 5},
+    StreamConfig:  &s2.StreamConfig{RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)}},
+})
+if err != nil {
+    return err
+}
+session, err := stream.AppendSession(ctx, nil)
+```
+
+### Reading
+
+- `ReadOptions.Start` replaces `SeqNum`, `Timestamp` and `TailOffset`. Set it with `s2.ReadFromSeqNum`, `s2.ReadFromTimestamp` or `s2.ReadFromTailOffset`. The zero value starts at the tail, as leaving all three unset did.
+- `CheckTail` returns `(s2.StreamPosition, error)`. Before, it returned a `*TailResponse`, which is no longer exported.
+- `ReadSession.NextSeqNum() (uint64, bool)` replaces `NextReadPosition()`. The position's timestamp could be a placeholder 0, so `NextSeqNum` returns only the sequence number.
+
+#### Before
+```go
+session, err := stream.ReadSession(ctx, &s2.ReadOptions{SeqNum: s2.Uint64(0)})
+// ...
+if pos := session.NextReadPosition(); pos != nil {
+    resumeFrom = pos.SeqNum
+}
+tail, err := stream.CheckTail(ctx)
+fmt.Println(tail.Tail.SeqNum)
+```
+
+#### After
+```go
+session, err := stream.ReadSession(ctx, &s2.ReadOptions{Start: s2.ReadFromSeqNum(0)})
+// ...
+if next, ok := session.NextSeqNum(); ok {
+    resumeFrom = next
+}
+tail, err := stream.CheckTail(ctx)
+fmt.Println(tail.SeqNum)
+```
+
+### Other changes
+
+- `AppendRetryPolicyNoSideEffects` is now `"no_side_effects"`. The old value `"noSideEffects"` fails with `*ValidationError`.
+- `MeteredBytes` methods on `AppendRecord`, `AppendInput` and `SequencedRecord` replace `MeteredPayloadBytes`, `MeteredBatchBytes` and `MeteredSequencedRecordBytes`. All return `uint64`; `MeteredBatchBytes` returned `int64`. For a slice of records, write `s2.AppendInput{Records: records}.MeteredBytes()`.
+- Removed: `DefaultRetryConfig` (`New` applies the defaults), `ErrorInfo`, and the `Int32` and `Int64` helpers (use `s2.Ptr`).
+
 ## Upgrading to v0.30.0
 
 ### Errors
