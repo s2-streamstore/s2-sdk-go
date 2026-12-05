@@ -38,7 +38,7 @@ func (w *ackingWriter) Close() error { return nil }
 func TestAppendSessionBatchAcceptedDuringCloseIsAppended(t *testing.T) {
 	var spin atomic.Int64
 	for i := range 30000 {
-		stream := newTestStreamClientForAppend(DefaultRetryConfig)
+		stream := newTestStreamClientForAppend(defaultRetryConfig)
 		writer := &ackingWriter{}
 		stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 			transport := newTransportSession(stream, writer)
@@ -164,7 +164,7 @@ func TestAppendSessionIgnoresLateAckFromEndedRequest(t *testing.T) {
 			return transport, nil
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryConfig})
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +229,7 @@ func TestAppendRequestClosedBeforeResponseEndsItsChannels(t *testing.T) {
 		<-req.Context().Done()
 		return nil, req.Context().Err()
 	})
-	transport, err := newFrameServedStreamClient(rt).createAppendSession(context.Background(), nil, nil)
+	transport, err := newFrameServedStreamClient(rt).createAppendSession(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestAppendSessionTimesEveryBatchSentBeforeResponse(t *testing.T) {
 		stream.basinClient.requestTimeout = requestTimeout
 		retryConfig := &RetryConfig{MaxAttempts: 1}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryConfig})
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -317,7 +317,7 @@ func TestAppendSessionResponseAfterRequestTimeoutIsATimeout(t *testing.T) {
 		stream.basinClient.requestTimeout = requestTimeout
 		retryConfig := &RetryConfig{MaxAttempts: 1}
 		ctx, cancel := context.WithCancel(context.Background())
-		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryConfig})
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

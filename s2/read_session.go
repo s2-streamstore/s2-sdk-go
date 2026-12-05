@@ -134,14 +134,7 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 		return nil, newValidationError("read session bytes must be at least 1")
 	}
 
-	var retryCfg *RetryConfig
-	if s.basinClient.retryConfig != nil {
-		cfgCopy := *s.basinClient.retryConfig
-		retryCfg = &cfgCopy
-	} else if DefaultRetryConfig != nil {
-		cfgCopy := *DefaultRetryConfig
-		retryCfg = &cfgCopy
-	}
+	retryCfg := s.retry()
 
 	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	ctx, releaseClient, err := op.life.bind(ctx)
@@ -165,9 +158,9 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 	// Its timestamp stays 0, so validation checks no timestamp until a
 	// record or heartbeat arrives. Other starts stay unknown until the
 	// server reports a position.
-	if opts != nil && opts.SeqNum != nil && (opts.Clamp == nil || !*opts.Clamp) {
-		r.nextSeq, r.hasNextSeq = *opts.SeqNum, true
-		r.position = &StreamPosition{SeqNum: *opts.SeqNum}
+	if seqNum, ok := opts.startSeqNum(); ok && (opts.Clamp == nil || !*opts.Clamp) {
+		r.nextSeq, r.hasNextSeq = seqNum, true
+		r.position = &StreamPosition{SeqNum: seqNum}
 	}
 	// A session that is closed or aborted while nobody iterates it stops
 	// watching the client right away.
@@ -213,11 +206,7 @@ func (r *streamReader) closeAttempt() {
 }
 
 func (r *streamReader) maxAttempts() int {
-	cfg := r.retryConfig
-	if cfg == nil {
-		cfg = DefaultRetryConfig
-	}
-	return max(cfg.MaxAttempts, 1)
+	return max(r.retryConfig.MaxAttempts, 1)
 }
 
 // attemptLimit is the retry budget for logs.
@@ -286,7 +275,7 @@ func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome
 
 		var meteredBytes uint64
 		for _, record := range batch.Records {
-			meteredBytes += MeteredSequencedRecordBytes(record)
+			meteredBytes += record.MeteredBytes()
 		}
 		last := batch.Records[len(batch.Records)-1]
 		r.advanceState(uint64(len(batch.Records)), meteredBytes, last)
@@ -406,11 +395,7 @@ func (r *streamReader) attemptEnded(err error) {
 		r.end(r.op.fail(err, r.attempts))
 		return
 	}
-	cfg := r.retryConfig
-	if cfg == nil {
-		cfg = DefaultRetryConfig
-	}
-	r.backoff = retryDelay(cfg, r.attempts, err)
+	r.backoff = retryDelay(r.retryConfig, r.attempts, err)
 	logDebug(r.logger, "s2 read session retrying",
 		"stream", string(r.streamClient.name),
 		"consecutive_failures", r.attempts,
@@ -452,10 +437,8 @@ func (r *streamReader) openAttempt() error {
 		req.Header.Set("s2-basin", basinName)
 	}
 	setEncryptionKeyHeader(req.Header, r.streamClient.encryptionKey)
-	if opts != nil {
-		if err := setStreamConfigHeader(req.Header, opts.StreamConfig); err != nil {
-			return fail(err)
-		}
+	if err := setStreamConfigHeader(req.Header, r.streamClient.streamConfig); err != nil {
+		return fail(err)
 	}
 
 	// Spec T7b: bound the wait until a 2xx response begins, or until a non-2xx
@@ -612,7 +595,7 @@ type ReadSession struct {
 // [ValidationError].
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
 	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
-	if err := s.basinClient.invalidNameErr; err != nil {
+	if err := s.invalidErr; err != nil {
 		return nil, op.fail(err, 0)
 	}
 	reader, err := s.newStreamReader(ctx, opts)
@@ -765,22 +748,21 @@ func (r *streamReader) IsCaughtUp() bool {
 	return r.caughtUp
 }
 
-// Returns the position after the last record returned by Next, if known.
-// Resuming from it reads every record Next has not yet returned. Ignored
-// command records are included in this position. If the session started at
-// a sequence number without Clamp, it returns that number before any record
-// arrives, with Timestamp 0, so resume from SeqNum, not Timestamp.
-func (s *ReadSession) NextReadPosition() *StreamPosition {
+// NextSeqNum returns the sequence number of the next record the session
+// will return, and whether that number is known. Resuming from it reads
+// every record Next has not yet returned. If the session started at a
+// sequence number without Clamp, the number is known before any record
+// arrives; otherwise the number is known once the server reports a position.
+func (s *ReadSession) NextSeqNum() (uint64, bool) {
 	if s == nil || s.reader == nil {
-		return nil
+		return 0, false
 	}
 	s.reader.stateMu.RLock()
 	defer s.reader.stateMu.RUnlock()
 	if s.reader.position == nil {
-		return nil
+		return 0, false
 	}
-	pos := *s.reader.position
-	return &pos
+	return s.reader.position.SeqNum, true
 }
 
 // Returns the last observed tail position, if known.

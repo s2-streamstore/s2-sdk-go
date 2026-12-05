@@ -21,15 +21,19 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%s", policy, compression.name), func(t *testing.T) {
 				basin, name := provision(t, lite.endpoint)
 				client := testClient(t, lite.endpoint, compression.typ)
-				stream := client.Basin(basin).Stream(s2.StreamName(name))
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
-					MaxUnackedBytes: 1 << 20,
+				stream, err := client.Basin(basin).StreamWithOptions(s2.StreamName(name), &s2.StreamOptions{
 					RetryConfig: &s2.RetryConfig{
 						MaxAttempts:       1,
 						AppendRetryPolicy: policy,
 					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
+					MaxUnackedBytes: 1 << 20,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -86,14 +90,14 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tail.Tail.SeqNum != uint64(len(bodies)) {
-					t.Fatalf("tail = %d, want %d (lost or duplicate records)", tail.Tail.SeqNum, len(bodies))
+				if tail.SeqNum != uint64(len(bodies)) {
+					t.Fatalf("tail = %d, want %d (lost or duplicate records)", tail.SeqNum, len(bodies))
 				}
 				// A unary read returns at most 1 MiB, so read until every
 				// record is back.
 				var records []s2.SequencedRecord
 				for len(records) < len(bodies) {
-					batch, err := stream.Read(ctx, &s2.ReadOptions{SeqNum: s2.Uint64(uint64(len(records))), Count: s2.Uint64(uint64(len(bodies) - len(records)))})
+					batch, err := stream.Read(ctx, &s2.ReadOptions{Start: s2.ReadFromSeqNum(uint64(len(records))), Count: s2.Uint64(uint64(len(bodies) - len(records)))})
 					if err != nil {
 						t.Fatal(err)
 					}

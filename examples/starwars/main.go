@@ -36,7 +36,7 @@ func run(ctx context.Context, basinName, streamName string) error {
 	}
 	stream := client.Basin(basinName).Stream(s2.StreamName(streamName))
 
-	readSession, err := stream.ReadSession(ctx, &s2.ReadOptions{TailOffset: s2.Uint64(0)})
+	readSession, err := stream.ReadSession(ctx, &s2.ReadOptions{Start: s2.ReadFromTailOffset(0)})
 	if err != nil {
 		return fmt.Errorf("read session: %w", err)
 	}

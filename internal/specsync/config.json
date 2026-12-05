@@ -40,6 +40,7 @@
     "BasinState": "Not referenced by any schema or operation in the spec.",
     "EnsureBasinRequest": "EnsureBasinArgs combines this body with its basin path parameter and therefore has an extra field.",
     "Cidr": "The SDK represents CIDRs as ordinary strings within its network policy model.",
+    "ErrorInfo": "The SDK decodes error bodies internally into typed errors such as ServerError.",
     "ErrorEventData": "This is nested in the SDK-owned ReadEvent union; the Go read API reports read errors as S2Error instead.",
     "FencingToken": "The SDK represents fencing tokens as ordinary strings within its SDK-owned append and error models.",
     "Format": "The SDK's record API uses byte bodies and its protobuf transport rather than exposing the HTTP s2-format header.",
@@ -49,6 +50,7 @@
     "PingEventData": "This is nested in the SDK-owned ReadEvent union; the Go read API exposes records and tails instead.",
     "ReadEvent": "Read events are decoded into the SDK read stream API rather than modeled as a schema union.",
     "RequestToken": "The SDK generates request tokens internally for idempotent retries instead of exposing the header value.",
+    "TailResponse": "CheckTail returns the StreamPosition inside this response.",
     "VpcEndpointId": "The SDK represents VPC endpoint IDs as ordinary strings within its network policy model.",
     "u64": "The SDK uses native integer fields instead of a dedicated scalar type."
   },

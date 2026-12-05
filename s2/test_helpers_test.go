@@ -38,3 +38,14 @@ func oneRecordAckBody(t testing.TB) []byte {
 	}
 	return data
 }
+
+// withRetry returns a copy of stream with cfg overriding its retry settings,
+// as StreamOptions.RetryConfig does.
+func withRetry(t testing.TB, stream *StreamClient, cfg *RetryConfig) *StreamClient {
+	t.Helper()
+	derived, err := stream.withRetryConfig(cfg)
+	if err != nil {
+		t.Fatalf("retry config: %v", err)
+	}
+	return derived
+}

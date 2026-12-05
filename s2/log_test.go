@@ -177,7 +177,10 @@ func TestSecretsStayOutOfLogsAndErrors(t *testing.T) {
 	}
 	client.streamingClient = &http.Client{Transport: unavailable}
 	opts := &StreamOptions{EncryptionKey: &key}
-	stream := client.Basin("my-basin").StreamWithOptions("s", opts)
+	stream, err := client.Basin("my-basin").StreamWithOptions("s", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
 	input := &AppendInput{Records: []AppendRecord{{Body: []byte(body), Headers: []Header{NewHeader("h", body)}}}}
 
 	var out strings.Builder

@@ -70,7 +70,7 @@ type producerBatch struct {
 // the Producer and its session.
 func (s *StreamClient) Producer(ctx context.Context, opts *ProducerOptions) (*Producer, error) {
 	op := streamOp("producer", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
-	if err := s.basinClient.invalidNameErr; err != nil {
+	if err := s.invalidErr; err != nil {
 		return nil, op.fail(err, 0)
 	}
 	if opts == nil {
@@ -80,7 +80,7 @@ func (s *StreamClient) Producer(ctx context.Context, opts *ProducerOptions) (*Pr
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
-	sessionOpts, err = applyAppendSessionDefaults(sessionOpts, s.basinClient.retryConfig)
+	sessionOpts, err = applyAppendSessionDefaults(sessionOpts)
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
@@ -121,8 +121,6 @@ func applyProducerDefaults(opts *ProducerOptions) (batchingConfig, *AppendSessio
 	}
 	return config, &AppendSessionOptions{
 		MaxUnackedBytes: maxUnackedBytes,
-		RetryConfig:     opts.RetryConfig,
-		StreamConfig:    opts.StreamConfig,
 	}, nil
 }
 

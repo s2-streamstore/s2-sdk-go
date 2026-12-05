@@ -35,7 +35,7 @@ func main() {
 
 	stream := basin.Stream("<your-stream>")
 	session, err := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),
+		Start: s2.ReadFromSeqNum(0),
 	})
 	if err != nil {
 		log.Fatalf("open read session: %v", err)
@@ -56,7 +56,7 @@ func main() {
 		fmt.Printf("tail: seq=%d\n", tail.SeqNum)
 	}
 
-	if next := session.NextReadPosition(); next != nil {
-		fmt.Printf("resume from: seq=%d\n", next.SeqNum)
+	if next, ok := session.NextSeqNum(); ok {
+		fmt.Printf("resume from: seq=%d\n", next)
 	}
 }

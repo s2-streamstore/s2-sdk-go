@@ -20,8 +20,8 @@ func ExampleStreamClient_ReadSession() {
 	defer cancel()
 
 	session, err := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),  // Start from beginning
-		Wait:   s2.Uint32(10), // Wait up to 10s for new records
+		Start: s2.ReadFromSeqNum(0), // Start from beginning
+		Wait:  s2.Uint32(10),        // Wait up to 10s for new records
 	})
 	if err != nil {
 		log.Fatalf("open read session: %v", err)
@@ -36,8 +36,8 @@ func ExampleStreamClient_ReadSession() {
 		log.Fatalf("read session error: %v", err)
 	}
 
-	if next := session.NextReadPosition(); next != nil {
-		fmt.Printf("resume from seq=%d\n", next.SeqNum)
+	if next, ok := session.NextSeqNum(); ok {
+		fmt.Printf("resume from seq=%d\n", next)
 	}
 }
 
@@ -394,7 +394,7 @@ func ExampleStreamClient_CheckTail() {
 		log.Fatalf("check tail: %v", err)
 	}
 
-	fmt.Printf("tail: seq=%d ts=%d\n", tail.Tail.SeqNum, tail.Tail.Timestamp)
+	fmt.Printf("tail: seq=%d ts=%d\n", tail.SeqNum, tail.Timestamp)
 }
 
 func ExampleBasinClient_StreamWithOptions() {
@@ -408,9 +408,12 @@ func ExampleBasinClient_StreamWithOptions() {
 		log.Fatalf("new encryption key: %v", err)
 	}
 
-	stream := client.Basin("my-basin").StreamWithOptions("my-stream", &s2.StreamOptions{
+	stream, err := client.Basin("my-basin").StreamWithOptions("my-stream", &s2.StreamOptions{
 		EncryptionKey: &key,
 	})
+	if err != nil {
+		log.Fatalf("stream: %v", err)
+	}
 	_ = stream
 }
 
@@ -439,16 +442,20 @@ func ExampleStreamClient_Append_streamConfig() {
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
-	stream := client.Basin("my-basin").Stream("my-stream")
+	// Applied only if the basin has create-on-append enabled and an append creates the stream.
+	stream, err := client.Basin("my-basin").StreamWithOptions("my-stream", &s2.StreamOptions{
+		StreamConfig: &s2.StreamConfig{
+			RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)},
+		},
+	})
+	if err != nil {
+		log.Fatalf("stream: %v", err)
+	}
 	ctx := context.Background()
 
-	// Applied only if the basin has create-on-append enabled and this append creates the stream.
 	ack, err := stream.Append(ctx, &s2.AppendInput{
 		Records: []s2.AppendRecord{
 			{Body: []byte("hello world")},
-		},
-		StreamConfig: &s2.StreamConfig{
-			RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)},
 		},
 	})
 	if err != nil {
@@ -467,8 +474,8 @@ func ExampleStreamClient_Read() {
 	ctx := context.Background()
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),
-		Count:  s2.Uint64(100),
+		Start: s2.ReadFromSeqNum(0),
+		Count: s2.Uint64(100),
 	})
 	if err != nil {
 		log.Fatalf("read: %v", err)

@@ -96,35 +96,10 @@ func TestUnknownUnionVariantsCannotBeSent(t *testing.T) {
 			})
 			return err
 		},
-		"append": func(c *Client) error {
-			_, err := c.Basin("my-basin").Stream("s").Append(context.Background(), &AppendInput{
-				Records:      []AppendRecord{{Body: []byte("a")}},
+		"stream handle": func(c *Client) error {
+			_, err := c.Basin("my-basin").StreamWithOptions("s", &StreamOptions{
 				StreamConfig: &StreamConfig{RetentionPolicy: unknownRetention},
 			})
-			return err
-		},
-		"open append session": func(c *Client) error {
-			session, err := c.Basin("my-basin").Stream("s").AppendSession(context.Background(), &AppendSessionOptions{
-				StreamConfig: &StreamConfig{RetentionPolicy: unknownRetention},
-			})
-			if err == nil {
-				_ = session.Close()
-			}
-			return err
-		},
-		"read": func(c *Client) error {
-			_, err := c.Basin("my-basin").Stream("s").Read(context.Background(), &ReadOptions{
-				StreamConfig: &StreamConfig{RetentionPolicy: unknownRetention},
-			})
-			return err
-		},
-		"open read session": func(c *Client) error {
-			session, err := c.Basin("my-basin").Stream("s").ReadSession(context.Background(), &ReadOptions{
-				StreamConfig: &StreamConfig{RetentionPolicy: unknownRetention},
-			})
-			if err == nil {
-				_ = session.Close()
-			}
 			return err
 		},
 		"issue access token": func(c *Client) error {

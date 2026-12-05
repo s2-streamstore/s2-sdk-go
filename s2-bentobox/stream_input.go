@@ -201,17 +201,17 @@ func connectStreamInput(
 	if errors.Is(err, ErrNoCacheEntry) {
 		// No cache entry: use the configured default start position.
 		if inputStartSeqNum == InputStartSeqNumLatest {
-			opts.TailOffset = s2.Uint64(0)
+			opts.Start = s2.ReadFromTailOffset(0)
 		} else {
-			opts.SeqNum = s2.Uint64(0)
+			opts.Start = s2.ReadFromSeqNum(0)
 		}
 	} else {
-		opts.SeqNum = s2.Uint64(startSeqNum)
+		opts.Start = s2.ReadFromSeqNum(startSeqNum)
 	}
 
 	startPos := "latest"
-	if opts.SeqNum != nil {
-		startPos = fmt.Sprintf("%d", *opts.SeqNum)
+	if seqNum, ok := opts.Start.SeqNum(); ok {
+		startPos = fmt.Sprintf("%d", seqNum)
 	}
 	logger.With("stream", stream, "start_pos", startPos).Debug("Starting to read")
 

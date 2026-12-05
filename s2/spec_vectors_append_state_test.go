@@ -128,7 +128,6 @@ func TestSpecVectorsAppendState(t *testing.T) {
 				Linger:          Ptr(time.Minute),
 				MatchSeqNum:     c.MatchSeqNum.optionalUint64(t),
 				MaxUnackedBytes: maxUnackedBytes,
-				RetryConfig:     retry,
 			}
 			if c.MaxBatchRecords != nil {
 				opts.MaxBatchRecords = *c.MaxBatchRecords
@@ -142,7 +141,7 @@ func TestSpecVectorsAppendState(t *testing.T) {
 			}
 			target = &producerTarget{producer: producer}
 		} else {
-			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: maxUnackedBytes, RetryConfig: retry})
+			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: maxUnackedBytes})
 			if err != nil {
 				t.Fatalf("AppendSession: %v", err)
 			}

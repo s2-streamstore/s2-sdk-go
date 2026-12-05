@@ -93,10 +93,10 @@ const appendIdleTimeout = 90 * time.Second
 // Use this to coordinate high-throughput, sequential appends with backpressure.
 func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOptions) (*AppendSession, error) {
 	op := streamOp("append_session", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
-	if err := s.basinClient.invalidNameErr; err != nil {
+	if err := s.invalidErr; err != nil {
 		return nil, op.fail(err, 0)
 	}
-	opts, err := applyAppendSessionDefaults(opts, s.basinClient.retryConfig)
+	opts, err := applyAppendSessionDefaults(opts)
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
@@ -685,7 +685,7 @@ func (r *AppendSession) processInflightQueue() {
 }
 
 func (r *AppendSession) handleSessionStartError(err error) {
-	maxAttempts := r.options.RetryConfig.MaxAttempts
+	maxAttempts := r.streamClient.retry().MaxAttempts
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
@@ -736,7 +736,7 @@ func (r *AppendSession) getSession() error {
 	r.stateMu.RLock()
 	attempt := r.currentAttempt + 1
 	r.stateMu.RUnlock()
-	session, err := r.streamClient.createAppendSession(withAttempt(r.pumpCtx, attempt), r.options.StreamConfig, r.responseBegan)
+	session, err := r.streamClient.createAppendSession(withAttempt(r.pumpCtx, attempt), r.responseBegan)
 	if err != nil {
 		logDebug(r.streamClient.logger, "append pump failed to open transport session",
 			"stream", string(r.streamClient.name),
@@ -1238,7 +1238,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 		return
 	}
 
-	maxAttempts := r.options.RetryConfig.MaxAttempts
+	maxAttempts := r.streamClient.retry().MaxAttempts
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
@@ -1401,7 +1401,7 @@ func (r *AppendSession) scheduleRetry(err error) {
 	attempt := r.currentAttempt
 	r.stateMu.RUnlock()
 
-	delay := retryDelay(r.options.RetryConfig, attempt, err)
+	delay := retryDelay(r.streamClient.retry(), attempt, err)
 
 	logDebug(r.streamClient.logger, "append session scheduling retry",
 		"stream", string(r.streamClient.name),
@@ -1539,7 +1539,7 @@ func (r *AppendSession) endOnAckTimeout(session *transportAppendSession) bool {
 }
 
 func (r *AppendSession) requiresNoSideEffectsRetries() bool {
-	return r.options.RetryConfig != nil && r.options.RetryConfig.AppendRetryPolicy.isNoSideEffects()
+	return r.streamClient.retry().AppendRetryPolicy.isNoSideEffects()
 }
 
 type inflightEntry struct {

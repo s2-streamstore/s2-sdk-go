@@ -8,16 +8,6 @@ func Uint64(v uint64) *uint64 {
 }
 
 // Returns a pointer to v.
-func Int64(v int64) *int64 {
-	return &v
-}
-
-// Returns a pointer to v.
-func Int32(v int32) *int32 {
-	return &v
-}
-
-// Returns a pointer to v.
 func Uint32(v uint32) *uint32 {
 	return &v
 }

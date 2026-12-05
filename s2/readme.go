@@ -44,7 +44,7 @@ Generate an authentication token by logging onto the web console at s2.dev.
 		fmt.Printf("wrote records at seq %d\n", ack.Start.SeqNum)
 
 		session, err := stream.ReadSession(ctx, &s2.ReadOptions{
-			SeqNum: s2.Uint64(0),
+			Start: s2.ReadFromSeqNum(0),
 		})
 		if err != nil {
 			log.Fatal(err)
@@ -94,8 +94,8 @@ open sessions and calls, and closes its connections.
 Read session
 
 	session, err := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),  // start from the beginning
-		Wait:   s2.Uint32(30), // wait up to 30s for new records
+		Start: s2.ReadFromSeqNum(0), // start from the beginning
+		Wait:  s2.Uint32(30),        // wait up to 30s for new records
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -111,8 +111,8 @@ Read session
 	}
 
 	// resume from where you left off
-	if pos := session.NextReadPosition(); pos != nil {
-		fmt.Printf("next time, start from seq %d\n", pos.SeqNum)
+	if seqNum, ok := session.NextSeqNum(); ok {
+		fmt.Printf("next time, start from seq %d\n", seqNum)
 	}
 
 A session reads from the network only while Next or UntilCaughtUp runs, and
@@ -132,8 +132,8 @@ session open, so you can keep reading new records with Next afterwards:
 Unary Read
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),
-		Count:  s2.Uint64(100),
+		Start: s2.ReadFromSeqNum(0),
+		Count: s2.Uint64(100),
 	})
 	if err != nil {
 		log.Fatal(err)

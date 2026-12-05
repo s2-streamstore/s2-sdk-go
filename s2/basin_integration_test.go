@@ -1422,7 +1422,7 @@ func TestCreateStreamOnRead_AutoCreate(t *testing.T) {
 
 	stream := basin.Stream(streamName)
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
+		Start: s2.ReadFromSeqNum(*s2.Ptr[uint64](0)),
 	})
 	assertEmptyAtTail(t, batch, err, 0)
 
@@ -1461,7 +1461,7 @@ func TestCreateStreamOnRead_DefaultStreamConfigApplied(t *testing.T) {
 	defer basin.Streams.Delete(ctx, streamName)
 
 	batch, err := basin.Stream(streamName).Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
+		Start: s2.ReadFromSeqNum(*s2.Ptr[uint64](0)),
 	})
 	assertEmptyAtTail(t, batch, err, 0)
 

@@ -58,8 +58,8 @@ func TestSpecVectorsRecords(t *testing.T) {
 				MeteredBytes *uint64 `json:"metered_bytes"`
 			}
 			if json.Unmarshal(c.Expect, &metered) == nil && metered.MeteredBytes != nil {
-				if got := MeteredPayloadBytes(record); got != *metered.MeteredBytes {
-					t.Errorf("MeteredPayloadBytes: got %d, want %d", got, *metered.MeteredBytes)
+				if got := record.MeteredBytes(); got != *metered.MeteredBytes {
+					t.Errorf("MeteredBytes: got %d, want %d", got, *metered.MeteredBytes)
 				}
 				return
 			}

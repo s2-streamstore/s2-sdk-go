@@ -990,10 +990,10 @@ func TestCheckTail_EmptyStream(t *testing.T) {
 		t.Fatalf("CheckTail failed: %v", err)
 	}
 
-	if tail.Tail.SeqNum != 0 {
-		t.Errorf("Expected seq_num=0 for empty stream, got %d", tail.Tail.SeqNum)
+	if tail.SeqNum != 0 {
+		t.Errorf("Expected seq_num=0 for empty stream, got %d", tail.SeqNum)
 	}
-	t.Logf("Tail: seq_num=%d, timestamp=%d", tail.Tail.SeqNum, tail.Tail.Timestamp)
+	t.Logf("Tail: seq_num=%d, timestamp=%d", tail.SeqNum, tail.Timestamp)
 }
 
 // spec: r1 R4
@@ -1028,10 +1028,10 @@ func TestCheckTail_AfterAppends(t *testing.T) {
 		t.Fatalf("CheckTail failed: %v", err)
 	}
 
-	if tail.Tail.SeqNum != 2 {
-		t.Errorf("Expected seq_num=2 after 2 appends, got %d", tail.Tail.SeqNum)
+	if tail.SeqNum != 2 {
+		t.Errorf("Expected seq_num=2 after 2 appends, got %d", tail.SeqNum)
 	}
-	t.Logf("Tail after appends: seq_num=%d, timestamp=%d", tail.Tail.SeqNum, tail.Tail.Timestamp)
+	t.Logf("Tail after appends: seq_num=%d, timestamp=%d", tail.SeqNum, tail.Timestamp)
 }
 
 func TestCheckTail_NonExistentStream(t *testing.T) {
@@ -1287,7 +1287,7 @@ func TestRead_FromBeginning(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
+		Start: s2.ReadFromSeqNum(0),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -1325,8 +1325,8 @@ func TestRead_WithCountLimit(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
-		Count:  s2.Ptr[uint64](3),
+		Start: s2.ReadFromSeqNum(0),
+		Count: s2.Ptr[uint64](3),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -1373,8 +1373,8 @@ func TestRead_WithCountOverMax(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
-		Count:  s2.Ptr[uint64](5000),
+		Start: s2.ReadFromSeqNum(0),
+		Count: s2.Ptr[uint64](5000),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -1412,8 +1412,8 @@ func TestRead_WithBytesOverMax(t *testing.T) {
 		batch2[i] = s2.AppendRecord{Body: body}
 	}
 
-	batch1Size := s2.MeteredBatchBytes(batch1)
-	batch2Size := s2.MeteredBatchBytes(batch2)
+	batch1Size := s2.AppendInput{Records: batch1}.MeteredBytes()
+	batch2Size := s2.AppendInput{Records: batch2}.MeteredBytes()
 	if batch1Size > 1024*1024 || batch2Size > 1024*1024 {
 		t.Fatalf("Each batch must be <= 1 MiB: batch1=%d batch2=%d", batch1Size, batch2Size)
 	}
@@ -1432,8 +1432,8 @@ func TestRead_WithBytesOverMax(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
-		Bytes:  s2.Ptr[uint64](10_000_000),
+		Start: s2.ReadFromSeqNum(0),
+		Bytes: s2.Ptr[uint64](10_000_000),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -1441,7 +1441,7 @@ func TestRead_WithBytesOverMax(t *testing.T) {
 
 	var totalRead uint64
 	for _, rec := range batch.Records {
-		totalRead += s2.MeteredSequencedRecordBytes(rec)
+		totalRead += rec.MeteredBytes()
 	}
 	if totalRead > 1024*1024 {
 		t.Errorf("Expected read metered bytes <= 1 MiB, got %d", totalRead)
@@ -1478,8 +1478,8 @@ func TestRead_WithCountZero(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
-		Count:  s2.Ptr[uint64](0),
+		Start: s2.ReadFromSeqNum(0),
+		Count: s2.Ptr[uint64](0),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -1514,8 +1514,8 @@ func TestRead_WithBytesZero(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
-		Bytes:  s2.Ptr[uint64](0),
+		Start: s2.ReadFromSeqNum(0),
+		Bytes: s2.Ptr[uint64](0),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -1562,7 +1562,7 @@ func TestRead_EmptyStream(t *testing.T) {
 
 	stream := basin.Stream(streamName)
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
+		Start: s2.ReadFromSeqNum(0),
 	})
 	assertEmptyAtTail(t, batch, err, 0)
 }
@@ -1576,7 +1576,7 @@ func TestRead_NonExistentStream(t *testing.T) {
 	stream := basin.Stream("nonexistent-stream-12345")
 
 	_, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
+		Start: s2.ReadFromSeqNum(0),
 	})
 
 	var s2Err *s2.ServerError
@@ -1610,8 +1610,8 @@ func TestRead_WithClampTrue(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](999999),
-		Clamp:  s2.Ptr(true),
+		Start: s2.ReadFromSeqNum(999999),
+		Clamp: s2.Ptr(true),
 	})
 	assertEmptyAtTail(t, batch, err, 1)
 }
@@ -1640,9 +1640,9 @@ func TestRead_WithClampTrueAndWait(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](999999),
-		Clamp:  s2.Ptr(true),
-		Wait:   s2.Ptr[uint32](1),
+		Start: s2.ReadFromSeqNum(999999),
+		Clamp: s2.Ptr(true),
+		Wait:  s2.Ptr[uint32](1),
 	})
 	if err != nil {
 		t.Fatalf("Read with clamp+wait failed: %v", err)
@@ -1670,8 +1670,8 @@ func TestRead_EmptyStreamWithWait(t *testing.T) {
 
 	stream := basin.Stream(streamName)
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
-		Wait:   s2.Ptr[uint32](1),
+		Start: s2.ReadFromSeqNum(0),
+		Wait:  s2.Ptr[uint32](1),
 	})
 	if err != nil {
 		t.Fatalf("Read with wait failed: %v", err)
@@ -1715,7 +1715,7 @@ func TestRead_VerifyRecordContent(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
+		Start: s2.ReadFromSeqNum(0),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -2356,7 +2356,7 @@ func TestRead_FromTail(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		TailOffset: s2.Ptr[uint64](0),
+		Start: s2.ReadFromTailOffset(0),
 	})
 	assertEmptyAtTail(t, batch, err, 5)
 }
@@ -2387,7 +2387,7 @@ func TestRead_WithTailOffset(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		TailOffset: s2.Ptr[uint64](3),
+		Start: s2.ReadFromTailOffset(3),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -2425,7 +2425,7 @@ func TestRead_WithTailOffsetBeyondTail(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		TailOffset: s2.Ptr[uint64](10),
+		Start: s2.ReadFromTailOffset(10),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -2475,7 +2475,7 @@ func TestRead_ByTimestamp(t *testing.T) {
 
 	startTs := ack2.Start.Timestamp
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		Timestamp: &startTs,
+		Start: s2.ReadFromTimestamp(startTs),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -2513,8 +2513,8 @@ func TestRead_TimestampGreaterOrEqualUntil(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
-		Count:  s2.Ptr[uint64](1),
+		Start: s2.ReadFromSeqNum(0),
+		Count: s2.Ptr[uint64](1),
 	})
 	if err != nil {
 		t.Fatalf("Baseline read failed: %v", err)
@@ -2525,8 +2525,8 @@ func TestRead_TimestampGreaterOrEqualUntil(t *testing.T) {
 
 	ts := batch.Records[0].Timestamp
 	_, err = stream.Read(ctx, &s2.ReadOptions{
-		Timestamp: &ts,
-		Until:     &ts,
+		Start: s2.ReadFromTimestamp(ts),
+		Until: &ts,
 	})
 
 	var s2Err *s2.ServerError
@@ -2563,8 +2563,8 @@ func TestRead_WithBytesLimit(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
-		Bytes:  s2.Ptr[uint64](250),
+		Start: s2.ReadFromSeqNum(0),
+		Bytes: s2.Ptr[uint64](250),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -2597,8 +2597,8 @@ func TestRead_UntilTimestamp(t *testing.T) {
 	}
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](0),
-		Until:  s2.Ptr(ack.End.Timestamp + 1),
+		Start: s2.ReadFromSeqNum(0),
+		Until: s2.Ptr(ack.End.Timestamp + 1),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -2631,8 +2631,8 @@ func TestRead_ClampFalse_BeyondTail(t *testing.T) {
 	}
 
 	_, err = stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Ptr[uint64](999999),
-		Clamp:  s2.Ptr(false),
+		Start: s2.ReadFromSeqNum(999999),
+		Clamp: s2.Ptr(false),
 	})
 
 	var s2Err *s2.ServerError
@@ -3278,7 +3278,7 @@ func TestAppendSession_ReadRoundTrip(t *testing.T) {
 
 	start := ack.Start.SeqNum
 	count := uint64(len(records))
-	batch, err := stream.Read(ctx, &s2.ReadOptions{SeqNum: &start, Count: &count})
+	batch, err := stream.Read(ctx, &s2.ReadOptions{Start: s2.ReadFromSeqNum(start), Count: &count})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
 	}
@@ -3381,7 +3381,7 @@ func TestReadSession_Open(t *testing.T) {
 		}
 	}
 
-	session, err := stream.ReadSession(ctx, &s2.ReadOptions{SeqNum: s2.Ptr[uint64](0)})
+	session, err := stream.ReadSession(ctx, &s2.ReadOptions{Start: s2.ReadFromSeqNum(0)})
 	if err != nil {
 		t.Fatalf("ReadSession failed: %v", err)
 	}
@@ -3428,7 +3428,7 @@ func TestReadSession_Cancel(t *testing.T) {
 		}
 	}
 
-	session, err := stream.ReadSession(ctx, &s2.ReadOptions{SeqNum: s2.Ptr[uint64](0)})
+	session, err := stream.ReadSession(ctx, &s2.ReadOptions{Start: s2.ReadFromSeqNum(0)})
 	if err != nil {
 		t.Fatalf("ReadSession failed: %v", err)
 	}
@@ -3477,8 +3477,8 @@ func TestProducer_BytesRoundTrip(t *testing.T) {
 	t.Logf("Appended seq_num=%d", ack.SeqNum)
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(ack.SeqNum),
-		Count:  s2.Uint64(1),
+		Start: s2.ReadFromSeqNum(ack.SeqNum),
+		Count: s2.Uint64(1),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -3513,9 +3513,9 @@ func TestProducer_GaplessReadSession(t *testing.T) {
 
 	const total = 20
 	readSession, err := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),
-		Count:  s2.Uint64(total),
-		Wait:   s2.Uint32(5),
+		Start: s2.ReadFromSeqNum(0),
+		Count: s2.Uint64(total),
+		Wait:  s2.Uint32(5),
 	})
 	if err != nil {
 		t.Fatalf("ReadSession failed: %v", err)

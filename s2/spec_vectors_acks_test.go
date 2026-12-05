@@ -90,7 +90,7 @@ func sessionAckOutcome(t *testing.T, c ackVector) string {
 		transports <- transport
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retry})
+	session, err := withRetry(t, stream, retry).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("AppendSession: %v", err)
 	}

@@ -21,86 +21,15 @@ func testStreamConfig() *StreamConfig {
 	}
 }
 
-func TestAppendSetsStreamConfigHeader(t *testing.T) {
-	rt := &streamConfigHeaderRoundTripper{response: oneRecordAck()}
-	stream := newTestStreamClientWithTransport(rt)
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-
-	_, err := stream.Append(ctx, &AppendInput{
-		Records:      []AppendRecord{{Body: []byte("hello")}},
-		StreamConfig: testStreamConfig(),
-	})
-	if err != nil {
-		t.Fatalf("append failed: %v", err)
-	}
-
-	if rt.header != testStreamConfigHeader {
-		t.Fatalf("expected stream config header %q, got %q", testStreamConfigHeader, rt.header)
-	}
-}
-
-func TestReadSetsStreamConfigHeader(t *testing.T) {
-	rt := &streamConfigHeaderRoundTripper{response: &pb.ReadBatch{}}
-	stream := newTestStreamClientWithTransport(rt)
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-
-	_, err := stream.Read(ctx, &ReadOptions{Count: Uint64(1), StreamConfig: testStreamConfig()})
-	if err != nil {
-		t.Fatalf("read failed: %v", err)
-	}
-
-	if rt.header != testStreamConfigHeader {
-		t.Fatalf("expected stream config header %q, got %q", testStreamConfigHeader, rt.header)
-	}
-}
-
-func TestAppendSessionSetsStreamConfigHeader(t *testing.T) {
-	rt := &streamConfigHeaderRoundTripper{headerCh: make(chan string, 1)}
-	stream := newTestStreamClientWithTransport(rt)
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-
-	session, err := stream.createAppendSession(ctx, testStreamConfig(), nil)
-	if err != nil {
-		t.Fatalf("create append session failed: %v", err)
-	}
-	defer session.Close()
-
-	assertHeaderCaptured(t, rt.headerCh, testStreamConfigHeader)
-}
-
-func TestReadSessionSetsStreamConfigHeader(t *testing.T) {
-	rt := &streamConfigHeaderRoundTripper{headerCh: make(chan string, 1)}
-	stream := newTestStreamClientWithTransport(rt)
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-
-	session, err := stream.ReadSession(ctx, &ReadOptions{Count: Uint64(1), StreamConfig: testStreamConfig()})
-	if err != nil {
-		t.Fatalf("open read session: %v", err)
-	}
-	defer session.Close()
-	session.Next()
-
-	assertHeaderCaptured(t, rt.headerCh, testStreamConfigHeader)
-}
-
 func TestReadSessionStreamConfigAcrossAttempts(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		opts   *ReadOptions
+		config *StreamConfig
 		header string
 	}{
-		{name: "config only", opts: &ReadOptions{StreamConfig: testStreamConfig()}, header: testStreamConfigHeader},
-		{name: "empty config", opts: &ReadOptions{StreamConfig: &StreamConfig{}}, header: "{}"},
-		{name: "empty options", opts: &ReadOptions{}},
-		{name: "nil options"},
+		{name: "config", config: testStreamConfig(), header: testStreamConfigHeader},
+		{name: "empty config", config: &StreamConfig{}, header: "{}"},
+		{name: "no config"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := make(chan *http.Request, 2)
@@ -126,10 +55,11 @@ func TestReadSessionStreamConfigAcrossAttempts(t *testing.T) {
 				}, nil
 			})
 			stream := newFrameServedStreamClient(rt)
+			stream.streamConfig = tc.config
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 
-			session, err := stream.ReadSession(ctx, tc.opts)
+			session, err := stream.ReadSession(ctx, nil)
 			if err != nil {
 				t.Fatalf("read session: %v", err)
 			}
@@ -217,7 +147,10 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 					Request:    req,
 				}, nil
 			})
-			stream := newTestStreamClientWithTransport(rt)
+			stream, err := newTestStreamClientWithTransport(rt).basinClient.StreamWithOptions("test", &StreamOptions{StreamConfig: config})
+			if err != nil {
+				t.Fatalf("stream: %v", err)
+			}
 			stream.basinClient.retryConfig = &RetryConfig{
 				MaxAttempts:       2,
 				MinBaseDelay:      Ptr(time.Millisecond),
@@ -230,17 +163,16 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 			switch operation {
 			case opAppend:
 				if _, err := stream.Append(ctx, &AppendInput{
-					Records:      []AppendRecord{{Body: []byte("hello")}},
-					StreamConfig: config,
+					Records: []AppendRecord{{Body: []byte("hello")}},
 				}); err != nil {
 					t.Fatalf("append failed: %v", err)
 				}
 			case opRead:
-				if _, err := stream.Read(ctx, &ReadOptions{StreamConfig: config}); err != nil {
+				if _, err := stream.Read(ctx, nil); err != nil {
 					t.Fatalf("read failed: %v", err)
 				}
 			case "append session":
-				session, err := stream.AppendSession(ctx, &AppendSessionOptions{StreamConfig: config})
+				session, err := stream.AppendSession(ctx, nil)
 				if err != nil {
 					t.Fatalf("append session: %v", err)
 				}
@@ -257,7 +189,7 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 					t.Fatal("expected append session to fail after exhausting attempts")
 				}
 			case "read session":
-				session, err := stream.ReadSession(ctx, &ReadOptions{StreamConfig: config})
+				session, err := stream.ReadSession(ctx, nil)
 				if err != nil {
 					t.Fatalf("read session: %v", err)
 				}

@@ -34,10 +34,9 @@ const (
 	defaultMaxBaseDelay = 1 * time.Second
 )
 
-// Default retry configuration: 3 attempts, with exponential backoff between
-// 100ms and 1s. Treat it as read-only; changing it changes the default for
-// every client created afterwards.
-var DefaultRetryConfig = &RetryConfig{
+// defaultRetryConfig holds the default retry settings. It is shared, so
+// never modify it.
+var defaultRetryConfig = &RetryConfig{
 	MaxAttempts:       defaultMaxAttempts,
 	MinBaseDelay:      Ptr(defaultMinBaseDelay),
 	MaxBaseDelay:      Ptr(defaultMaxBaseDelay),
@@ -94,7 +93,7 @@ func resolveRetryConfig(base, override *RetryConfig) (*RetryConfig, error) {
 		return nil, newValidationError(fmt.Sprintf("MinBaseDelay (%v) must not exceed MaxBaseDelay (%v)", *out.MinBaseDelay, *out.MaxBaseDelay))
 	}
 	switch out.AppendRetryPolicy {
-	case AppendRetryPolicyAll, AppendRetryPolicyNoSideEffects, appendRetryPolicyNoSideEffectsSpec:
+	case AppendRetryPolicyAll, AppendRetryPolicyNoSideEffects:
 	default:
 		return nil, newValidationError(fmt.Sprintf("unknown AppendRetryPolicy %q", out.AppendRetryPolicy))
 	}
@@ -164,7 +163,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 	var zero T
 
 	if config == nil {
-		config = DefaultRetryConfig
+		config = defaultRetryConfig
 	}
 
 	maxAttempts := config.MaxAttempts
@@ -316,7 +315,7 @@ func withAppendRetries(ctx context.Context, op opScope, config *RetryConfig, log
 
 func appendRetryLoop(ctx context.Context, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
 	if config == nil {
-		config = DefaultRetryConfig
+		config = defaultRetryConfig
 	}
 
 	maxAttempts := config.MaxAttempts

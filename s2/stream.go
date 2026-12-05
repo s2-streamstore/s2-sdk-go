@@ -20,43 +20,96 @@ import (
 )
 
 type StreamClient struct {
-	name                 StreamName
-	basinClient          *BasinClient
-	logger               *slog.Logger
-	encryptionKey        *EncryptionKey
+	name          StreamName
+	basinClient   *BasinClient
+	logger        *slog.Logger
+	encryptionKey *EncryptionKey
+	streamConfig  *StreamConfig
+	// Overrides the basin's retry configuration when set.
+	retryConfig          *RetryConfig
 	appendSessionFactory func(ctx context.Context) (*transportAppendSession, error)
+	// Set when the basin or stream name is invalid; calls fail with it
+	// before sending.
+	invalidErr error
 }
 
+// Stream returns a handle for the named stream. If the name is empty, calls
+// through the handle fail with a [ValidationError].
 func (b *BasinClient) Stream(name StreamName) *StreamClient {
-	return b.StreamWithOptions(name, nil)
+	s := &StreamClient{
+		name:        name,
+		basinClient: b,
+		logger:      b.logger,
+		invalidErr:  b.invalidNameErr,
+	}
+	if s.invalidErr == nil && name == "" {
+		s.invalidErr = newValidationError("stream name cannot be empty")
+	}
+	return s
 }
 
 // Options for creating a [StreamClient].
 type StreamOptions struct {
 	// Client-supplied encryption key material for append and read operations.
 	EncryptionKey *EncryptionKey
+	// Stream configuration to apply if the stream is created on append or
+	// read. Sent on every append and read, including each request of a
+	// session. Unset fields inherit the basin's default stream configuration.
+	// Ignored if the stream already exists.
+	StreamConfig *StreamConfig
+	// Retry configuration for calls and sessions on this stream handle.
+	// Fields left unset keep the client's values.
+	RetryConfig *RetryConfig
 }
 
-// Create a stream client with optional client-side settings.
-func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) *StreamClient {
+// StreamWithOptions returns a handle for the named stream with the given
+// options. It fails with a [ValidationError] if the name is empty or an
+// option is invalid.
+func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*StreamClient, error) {
 	if name == "" {
-		panic("stream name cannot be empty")
+		return nil, newValidationError("stream name cannot be empty")
 	}
-
-	var encryptionKey *EncryptionKey
-	if opts != nil && opts.EncryptionKey != nil {
+	s := b.Stream(name)
+	if opts == nil {
+		return s, nil
+	}
+	if opts.EncryptionKey != nil {
 		if opts.EncryptionKey.isZero() {
-			panic("stream encryption key cannot be empty; use s2.NewEncryptionKey or s2.NewEncryptionKeyFromBytes")
+			return nil, newValidationError("stream encryption key cannot be empty; use s2.NewEncryptionKey or s2.NewEncryptionKeyFromBytes")
 		}
-
-		encryptionKey = cloneEncryptionKeyPtr(opts.EncryptionKey)
+		s.encryptionKey = cloneEncryptionKeyPtr(opts.EncryptionKey)
 	}
+	if err := validateStreamConfig(opts.StreamConfig); err != nil {
+		return nil, err
+	}
+	s.streamConfig = cloneStreamConfigPtr(opts.StreamConfig)
+	return s.withRetryConfig(opts.RetryConfig)
+}
 
-	return &StreamClient{
-		name:          name,
-		basinClient:   b,
-		logger:        b.logger,
-		encryptionKey: encryptionKey,
+// withRetryConfig returns a copy of the handle whose retry configuration is
+// its own with each field that override sets replaced.
+func (s *StreamClient) withRetryConfig(override *RetryConfig) (*StreamClient, error) {
+	if override == nil {
+		return s, nil
+	}
+	resolved, err := resolveRetryConfig(s.retry(), override)
+	if err != nil {
+		return nil, err
+	}
+	derived := *s
+	derived.retryConfig = resolved
+	return &derived, nil
+}
+
+// retry returns the retry configuration for calls on the handle.
+func (s *StreamClient) retry() *RetryConfig {
+	switch {
+	case s.retryConfig != nil:
+		return s.retryConfig
+	case s.basinClient.retryConfig != nil:
+		return s.basinClient.retryConfig
+	default:
+		return defaultRetryConfig
 	}
 }
 
@@ -80,8 +133,8 @@ func setStreamConfigHeader(headers http.Header, config *StreamConfig) error {
 	return nil
 }
 
-// validateStreamConfig fails if config cannot be sent, so a call fails at
-// once rather than on its first request.
+// validateStreamConfig fails if config cannot be sent, so the stream handle
+// fails when built rather than on its first request (spec C4).
 func validateStreamConfig(config *StreamConfig) error {
 	if config == nil {
 		return nil
@@ -94,17 +147,20 @@ func (s *StreamClient) getHTTPClient() *http.Client {
 	return s.basinClient.client.streamingClient
 }
 
-// Check the tail of the stream.
-// Returns the next sequence number and timestamp to be assigned (tail).
-func (s *StreamClient) CheckTail(ctx context.Context) (*TailResponse, error) {
+// CheckTail returns the tail of the stream: the sequence number the next
+// record will get, and the timestamp of the last record.
+func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 	op := streamOp("check_tail", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
+	if err := s.invalidErr; err != nil {
+		return StreamPosition{}, op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	path := fmt.Sprintf("/streams/%s/records/tail", url.PathEscape(string(s.name)))
 
-	return withRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*TailResponse, error) {
+	return withRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (StreamPosition, error) {
 		httpClient := &httpClient{
 			client:      s.basinClient.httpClient,
 			baseURL:     s.basinClient.baseURL,
@@ -114,12 +170,12 @@ func (s *StreamClient) CheckTail(ctx context.Context) (*TailResponse, error) {
 			compression: s.basinClient.compression,
 		}
 
-		var result TailResponse
+		var result tailResponse
 		if err := httpClient.request(ctx, "GET", path, nil, &result); err != nil {
-			return nil, err
+			return StreamPosition{}, err
 		}
 
-		return &result, nil
+		return result.Tail, nil
 	})
 }
 
@@ -360,11 +416,11 @@ func validateAppendInput(input *AppendInput) (int64, error) {
 		return 0, newValidationError("match_seq_num plus the number of records exceeds the largest uint64")
 	}
 
-	size := MeteredBatchBytes(input.Records)
+	size := input.MeteredBytes()
 	if size > MaxBatchMeteredBytes {
 		return 0, newValidationError(fmt.Sprintf("batch size %d bytes exceeds maximum %d bytes (1 MiB)", size, MaxBatchMeteredBytes))
 	}
-	return size, nil
+	return int64(size), nil
 }
 
 func prepareAppendInput(input *AppendInput) (*AppendInput, int64, error) {
@@ -383,7 +439,6 @@ func cloneAppendInput(input *AppendInput) *AppendInput {
 		Records:      cloneAppendRecords(input.Records),
 		MatchSeqNum:  cloneUint64Ptr(input.MatchSeqNum),
 		FencingToken: cloneStringPtr(input.FencingToken),
-		StreamConfig: cloneStreamConfigPtr(input.StreamConfig),
 	}
 }
 
@@ -489,18 +544,6 @@ func cloneReadSessionOptions(opts *ReadOptions) *ReadOptions {
 
 	clone := *opts
 
-	if opts.SeqNum != nil {
-		val := *opts.SeqNum
-		clone.SeqNum = &val
-	}
-	if opts.Timestamp != nil {
-		val := *opts.Timestamp
-		clone.Timestamp = &val
-	}
-	if opts.TailOffset != nil {
-		val := *opts.TailOffset
-		clone.TailOffset = &val
-	}
 	if opts.Count != nil {
 		val := *opts.Count
 		clone.Count = &val
@@ -521,8 +564,6 @@ func cloneReadSessionOptions(opts *ReadOptions) *ReadOptions {
 		val := *opts.Clamp
 		clone.Clamp = &val
 	}
-	clone.StreamConfig = cloneStreamConfigPtr(opts.StreamConfig)
-
 	return &clone
 }
 

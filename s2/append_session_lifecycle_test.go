@@ -204,7 +204,7 @@ func TestAppendSession_SubmitOrderSurvivesBackpressure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	stream := newTestStreamClientForAppend(defaultRetryConfig)
 	writes := make(chan struct{}, 3)
 	transport := newTransportSession(stream, &signalWriteCloser{signal: writes})
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
@@ -273,7 +273,7 @@ func TestAppendSession_SubmitCopiesInput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	stream := newTestStreamClientForAppend(defaultRetryConfig)
 	transport := newTransportSession(stream, &signalWriteCloser{signal: make(chan struct{}, 1)})
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return transport, nil
@@ -303,7 +303,7 @@ func TestAppendSession_AbortClosesOnSubmitWaitingForCapacity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	stream := newTestStreamClientForAppend(defaultRetryConfig)
 	writes := make(chan struct{}, 3)
 	transport := newTransportSession(stream, &signalWriteCloser{signal: writes})
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
@@ -344,7 +344,7 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	stream := newTestStreamClientForAppend(defaultRetryConfig)
 	writes := make(chan struct{}, 3)
 	transport := newTransportSession(stream, &signalWriteCloser{signal: writes})
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
@@ -436,7 +436,7 @@ func newFreshRequestSession(t *testing.T, ctx context.Context, retryCfg *RetryCo
 		transports <- transport
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +477,7 @@ func newFreshRequestSession(t *testing.T, ctx context.Context, retryCfg *RetryCo
 func TestAppendSession_AdvisedHandoverDoesNotWaitForResponseEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	session, appendOne := newFreshRequestSession(t, ctx, DefaultRetryConfig)
+	session, appendOne := newFreshRequestSession(t, ctx, defaultRetryConfig)
 
 	// The advised response stays open and silent after acking everything.
 	appendOne(0, true)
@@ -839,7 +839,7 @@ func TestAppendSessionState(t *testing.T) {
 	}
 	sessionCtx, abort := context.WithCancel(ctx)
 	defer abort()
-	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(sessionCtx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -862,7 +862,7 @@ func TestAppendSessionState(t *testing.T) {
 		}
 	}
 	record := []AppendRecord{{Body: []byte("x")}}
-	size := MeteredPayloadBytes(record[0])
+	size := record[0].MeteredBytes()
 
 	check("opened", state{open: true})
 	first, err := session.Submit(ctx, &AppendInput{Records: record})

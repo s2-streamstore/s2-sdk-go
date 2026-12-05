@@ -314,8 +314,7 @@ type StreamPosition struct {
 	Timestamp uint64 `json:"timestamp"`
 }
 
-type TailResponse struct {
-	// Sequence number that will be assigned to the next record on the stream, and timestamp of the last record.
+type tailResponse struct {
 	Tail StreamPosition `json:"tail"`
 }
 
@@ -712,12 +711,6 @@ type AppendInput struct {
 	MatchSeqNum *uint64 `json:"match_seq_num,omitempty"`
 	// Enforce a fencing token, which starts out as an empty string that can be overridden by a `fence` command record.
 	FencingToken *string `json:"fencing_token,omitempty"`
-	// Stream configuration to apply if the stream is created on append.
-	// Unset fields inherit the basin's default stream configuration.
-	// Ignored if the stream already exists.
-	// Only used by [StreamClient.Append]; append sessions send it once at connect,
-	// see [AppendSessionOptions.StreamConfig].
-	StreamConfig *StreamConfig `json:"-"`
 }
 
 // Success response to an `append` request.
@@ -773,27 +766,12 @@ type ProducerOptions struct {
 	// batch, that may await acks before Submit waits for capacity. Defaults to
 	// 5 MiB; must be at least 1 MiB and at least twice MaxBatchBytes.
 	MaxUnackedBytes uint64
-	// Retry configuration for the session. Fields left unset keep the
-	// client's values.
-	RetryConfig *RetryConfig
-	// Stream configuration to apply if the stream is created on append.
-	// Unset fields inherit the basin's default stream configuration.
-	// Ignored if the stream already exists.
-	StreamConfig *StreamConfig
 }
 
 type AppendSessionOptions struct {
 	// Metered bytes of accepted batches that may await acks before Submit
 	// waits for capacity. Defaults to 5 MiB; must be at least 1 MiB.
 	MaxUnackedBytes uint64
-	// Retry configuration for this session. Fields left unset keep the
-	// client's values.
-	RetryConfig *RetryConfig
-	// Stream configuration to apply if the stream is created on append.
-	// Unset fields inherit the basin's default stream configuration.
-	// Ignored if the stream already exists.
-	// Sent when the session connects and reconnects.
-	StreamConfig *StreamConfig
 }
 
 type ListAccessTokensArgs struct {

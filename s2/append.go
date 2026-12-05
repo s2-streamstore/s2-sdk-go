@@ -24,15 +24,11 @@ const (
 	// Retry all append operations, including those that may have side effects (default).
 	AppendRetryPolicyAll AppendRetryPolicy = "all"
 	// Only retry append operations that are guaranteed to have no side effects.
-	AppendRetryPolicyNoSideEffects AppendRetryPolicy = "noSideEffects"
-
-	// The spec's spelling. Treated as AppendRetryPolicyNoSideEffects, so a
-	// policy read from configuration never silently falls back to all.
-	appendRetryPolicyNoSideEffectsSpec AppendRetryPolicy = "no_side_effects"
+	AppendRetryPolicyNoSideEffects AppendRetryPolicy = "no_side_effects"
 )
 
 func (p AppendRetryPolicy) isNoSideEffects() bool {
-	return p == AppendRetryPolicyNoSideEffects || p == appendRetryPolicyNoSideEffectsSpec
+	return p == AppendRetryPolicyNoSideEffects
 }
 
 // Appends one or more records to the stream.
@@ -42,6 +38,9 @@ func (p AppendRetryPolicy) isNoSideEffects() bool {
 // records would exceed the largest uint64.
 func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendAck, error) {
 	op := streamOp("append", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
+	if err := s.invalidErr; err != nil {
+		return nil, op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -63,7 +62,7 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 		compression: s.basinClient.compression,
 	}
 
-	ack, err := withAppendRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*AppendAck, error) {
+	ack, err := withAppendRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (*AppendAck, error) {
 		var pbAck pb.AppendAck
 		if err := httpClient.requestProto(
 			ctx,
@@ -72,7 +71,7 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 			pbInput,
 			&pbAck,
 			s.encryptionKey,
-			prepared.StreamConfig,
+			s.streamConfig,
 		); err != nil {
 			return nil, err
 		}
@@ -95,7 +94,6 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 
 type transportAppendSession struct {
 	streamClient      *StreamClient
-	streamConfig      *StreamConfig
 	acksCh            chan *AppendAck
 	errorsCh          chan error
 	closed            chan struct{}
@@ -162,7 +160,7 @@ var errAppendConnectTimeout = errors.New("append request got no connection")
 // retry, so it must not read as the caller-facing SessionClosedError.
 var errAppendRequestClosed = errors.New("append request closed")
 
-func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *StreamConfig, onResponse func()) (*transportAppendSession, error) {
+func (s *StreamClient) createAppendSession(ctx context.Context, onResponse func()) (*transportAppendSession, error) {
 	if s.appendSessionFactory != nil {
 		return s.appendSessionFactory(ctx)
 	}
@@ -171,7 +169,6 @@ func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *St
 
 	session := &transportAppendSession{
 		streamClient: s,
-		streamConfig: streamConfig,
 		acksCh:       make(chan *AppendAck, appendAckChannelBuffer),
 		errorsCh:     make(chan error, 1),
 		closed:       make(chan struct{}),
@@ -216,7 +213,7 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 		req.Header.Set("s2-basin", basinName)
 	}
 	setEncryptionKeyHeader(req.Header, p.streamClient.encryptionKey)
-	if err := setStreamConfigHeader(req.Header, p.streamConfig); err != nil {
+	if err := setStreamConfigHeader(req.Header, p.streamClient.streamConfig); err != nil {
 		return err
 	}
 

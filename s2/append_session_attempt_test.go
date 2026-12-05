@@ -36,7 +36,7 @@ func newRequestPerAttemptSession(t *testing.T, ctx context.Context) (*AppendSess
 		}
 		return current
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestAppendSessionIdleAttemptEnding(t *testing.T) {
 func TestAppendSession_AbortWithNothingPendingClosesCleanly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	stream := newTestStreamClientForAppend(defaultRetryConfig)
 	sessionCtx, abort := context.WithCancel(ctx)
 	session, err := stream.AppendSession(sessionCtx, nil)
 	if err != nil {
@@ -284,7 +284,7 @@ func TestAppendSession_SessionClosedOutcomeCountsAttemptsOnce(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return nil, &ServerError{Status: 503, Code: "unavailable", Message: "try later"}
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

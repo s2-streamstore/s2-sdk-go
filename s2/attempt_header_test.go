@@ -106,7 +106,7 @@ func TestAttemptHeaderCountsRetriesInBudget(t *testing.T) {
 			transport.reportError(&ServerError{Status: 503, Code: "server_draining"})
 			return transport, nil
 		}
-		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+		session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

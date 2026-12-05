@@ -1,0 +1,133 @@
+package s2
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// spec: r1 C2, C4
+func TestStreamWithOptionsRejectsInvalidOptions(t *testing.T) {
+	basin := newTestClient(t, &ClientOptions{Endpoints: testEndpoints}).Basin("my-basin")
+	for _, tc := range []struct {
+		name   string
+		stream StreamName
+		opts   *StreamOptions
+	}{
+		{"empty name", "", nil},
+		{"zero encryption key", "s", &StreamOptions{EncryptionKey: &EncryptionKey{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream, err := basin.StreamWithOptions(tc.stream, tc.opts)
+			var validation *ValidationError
+			if !errors.As(err, &validation) || stream != nil {
+				t.Fatalf("got stream=%v err=%v, want a ValidationError", stream, err)
+			}
+		})
+	}
+}
+
+func TestStreamWithEmptyNameFailsEveryCall(t *testing.T) {
+	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("sent a request")
+		return nil, errors.New("sent a request")
+	})
+	client.httpClient = &http.Client{Transport: rt}
+	client.streamingClient = &http.Client{Transport: rt}
+	stream := client.Basin("my-basin").Stream("")
+	ctx := context.Background()
+	input := &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}}
+	calls := map[string]func() error{
+		"Append":    func() error { _, err := stream.Append(ctx, input); return err },
+		"Read":      func() error { _, err := stream.Read(ctx, nil); return err },
+		"CheckTail": func() error { _, err := stream.CheckTail(ctx); return err },
+		"ReadSession": func() error {
+			_, err := stream.ReadSession(ctx, nil)
+			return err
+		},
+		"AppendSession": func() error { _, err := stream.AppendSession(ctx, nil); return err },
+		"Producer":      func() error { _, err := stream.Producer(ctx, nil); return err },
+	}
+	for name, call := range calls {
+		var validation *ValidationError
+		if err := call(); !errors.As(err, &validation) {
+			t.Errorf("%s: got %v, want a ValidationError", name, err)
+		}
+	}
+}
+
+// spec: r1 C2
+func TestStreamRetryConfigAppliesToEveryCallOnTheHandle(t *testing.T) {
+	var attempts atomic.Int32
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		attempts.Add(1)
+		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"retry"}`), nil
+	})
+	noDelay := Ptr(time.Duration(0))
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: noDelay, MaxBaseDelay: noDelay},
+	})
+	client.httpClient = &http.Client{Transport: rt}
+	client.streamingClient = &http.Client{Transport: rt}
+	basin := client.Basin("my-basin")
+	derived, err := basin.StreamWithOptions("s", &StreamOptions{RetryConfig: &RetryConfig{MaxAttempts: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	input := &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}}
+	calls := map[string]func(*StreamClient){
+		"Append":    func(s *StreamClient) { _, _ = s.Append(ctx, input) },
+		"Read":      func(s *StreamClient) { _, _ = s.Read(ctx, nil) },
+		"CheckTail": func(s *StreamClient) { _, _ = s.CheckTail(ctx) },
+		"ReadSession": func(s *StreamClient) {
+			session, err := s.ReadSession(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.Next()
+			_ = session.Close()
+		},
+		"AppendSession": func(s *StreamClient) {
+			session, err := s.AppendSession(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ticket, err := session.Submit(ctx, input); err == nil {
+				_, _ = ticket.Ack(ctx)
+			}
+			_ = session.Close()
+		},
+		"Producer": func(s *StreamClient) {
+			producer, err := s.Producer(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ticket, err := producer.Submit(ctx, AppendRecord{Body: []byte("x")}); err == nil {
+				_, _ = ticket.Ack(ctx)
+			}
+			_ = producer.Close()
+		},
+	}
+	for name, call := range calls {
+		for _, tc := range []struct {
+			stream *StreamClient
+			want   int32
+		}{{derived, 1}, {basin.Stream("s"), 3}} {
+			attempts.Store(0)
+			call(tc.stream)
+			if got := attempts.Load(); got != tc.want {
+				t.Errorf("%s: got %d attempts, want %d", name, got, tc.want)
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		t.Fatal("calls timed out")
+	}
+}
