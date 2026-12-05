@@ -24,15 +24,11 @@ const (
 	// Retry all append operations, including those that may have side effects (default).
 	AppendRetryPolicyAll AppendRetryPolicy = "all"
 	// Only retry append operations that are guaranteed to have no side effects.
-	AppendRetryPolicyNoSideEffects AppendRetryPolicy = "noSideEffects"
-
-	// The spec's spelling. Treated as AppendRetryPolicyNoSideEffects, so a
-	// policy read from configuration never silently falls back to all.
-	appendRetryPolicyNoSideEffectsSpec AppendRetryPolicy = "no_side_effects"
+	AppendRetryPolicyNoSideEffects AppendRetryPolicy = "no_side_effects"
 )
 
 func (p AppendRetryPolicy) isNoSideEffects() bool {
-	return p == AppendRetryPolicyNoSideEffects || p == appendRetryPolicyNoSideEffectsSpec
+	return p == AppendRetryPolicyNoSideEffects
 }
 
 // Appends one or more records to the stream.

@@ -94,7 +94,7 @@ func resolveRetryConfig(base, override *RetryConfig) (*RetryConfig, error) {
 		return nil, newValidationError(fmt.Sprintf("MinBaseDelay (%v) must not exceed MaxBaseDelay (%v)", *out.MinBaseDelay, *out.MaxBaseDelay))
 	}
 	switch out.AppendRetryPolicy {
-	case AppendRetryPolicyAll, AppendRetryPolicyNoSideEffects, appendRetryPolicyNoSideEffectsSpec:
+	case AppendRetryPolicyAll, AppendRetryPolicyNoSideEffects:
 	default:
 		return nil, newValidationError(fmt.Sprintf("unknown AppendRetryPolicy %q", out.AppendRetryPolicy))
 	}
