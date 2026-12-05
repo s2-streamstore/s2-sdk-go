@@ -736,7 +736,7 @@ func (r *AppendSession) getSession() error {
 	r.stateMu.RLock()
 	attempt := r.currentAttempt + 1
 	r.stateMu.RUnlock()
-	session, err := r.streamClient.createAppendSession(withAttempt(r.pumpCtx, attempt), r.options.StreamConfig, r.responseBegan)
+	session, err := r.streamClient.createAppendSession(withAttempt(r.pumpCtx, attempt), r.responseBegan)
 	if err != nil {
 		logDebug(r.streamClient.logger, "append pump failed to open transport session",
 			"stream", string(r.streamClient.name),

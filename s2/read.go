@@ -40,10 +40,6 @@ type ReadOptions struct {
 	// Start reading from the tail if the requested position is beyond it.
 	// Otherwise, a `416 Range Not Satisfiable` response is returned.
 	Clamp *bool `json:"clamp,omitempty"`
-	// Stream configuration to apply if the stream is created on read.
-	// Unset fields inherit the basin's default stream configuration.
-	// Ignored if the stream already exists.
-	StreamConfig *StreamConfig `json:"-"`
 	// How the read retries failures. Defaults to [ReadRetryPolicyBudgeted].
 	RetryPolicy ReadRetryPolicy `json:"-"`
 }
@@ -112,7 +108,7 @@ func validateReadOptions(opts *ReadOptions) error {
 	default:
 		return newValidationError(fmt.Sprintf("unknown ReadRetryPolicy %q", opts.RetryPolicy))
 	}
-	return validateStreamConfig(opts.StreamConfig)
+	return nil
 }
 
 func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch, error) {
@@ -131,11 +127,6 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 	path := fmt.Sprintf("/streams/%s/records", url.PathEscape(string(s.name)))
 	if len(queryParams) > 0 {
 		path += "?" + queryParams
-	}
-
-	var streamConfig *StreamConfig
-	if opts != nil {
-		streamConfig = cloneStreamConfigPtr(opts.StreamConfig)
 	}
 
 	client := s.basinClient.httpClient
@@ -165,7 +156,7 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 			nil,
 			&pbBatch,
 			s.encryptionKey,
-			streamConfig,
+			s.streamConfig,
 		); err != nil {
 			return nil, err
 		}
@@ -246,7 +237,7 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 		}
 	}
 
-	if opts.Count == nil && opts.Bytes == nil && opts.Wait == nil && opts.SeqNum == nil && opts.Timestamp == nil && opts.TailOffset == nil && opts.Until == nil && opts.Clamp == nil && opts.StreamConfig == nil {
+	if opts.Count == nil && opts.Bytes == nil && opts.Wait == nil && opts.SeqNum == nil && opts.Timestamp == nil && opts.TailOffset == nil && opts.Until == nil && opts.Clamp == nil {
 		return nil
 	}
 	return opts

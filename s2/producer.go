@@ -122,7 +122,6 @@ func applyProducerDefaults(opts *ProducerOptions) (batchingConfig, *AppendSessio
 	return config, &AppendSessionOptions{
 		MaxUnackedBytes: maxUnackedBytes,
 		RetryConfig:     opts.RetryConfig,
-		StreamConfig:    opts.StreamConfig,
 	}, nil
 }
 

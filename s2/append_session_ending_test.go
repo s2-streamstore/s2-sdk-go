@@ -229,7 +229,7 @@ func TestAppendRequestClosedBeforeResponseEndsItsChannels(t *testing.T) {
 		<-req.Context().Done()
 		return nil, req.Context().Err()
 	})
-	transport, err := newFrameServedStreamClient(rt).createAppendSession(context.Background(), nil, nil)
+	transport, err := newFrameServedStreamClient(rt).createAppendSession(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

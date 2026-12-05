@@ -452,10 +452,8 @@ func (r *streamReader) openAttempt() error {
 		req.Header.Set("s2-basin", basinName)
 	}
 	setEncryptionKeyHeader(req.Header, r.streamClient.encryptionKey)
-	if opts != nil {
-		if err := setStreamConfigHeader(req.Header, opts.StreamConfig); err != nil {
-			return fail(err)
-		}
+	if err := setStreamConfigHeader(req.Header, r.streamClient.streamConfig); err != nil {
+		return fail(err)
 	}
 
 	// Spec T7b: bound the wait until a 2xx response begins, or until a non-2xx

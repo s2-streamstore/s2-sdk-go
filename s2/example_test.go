@@ -442,16 +442,20 @@ func ExampleStreamClient_Append_streamConfig() {
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
-	stream := client.Basin("my-basin").Stream("my-stream")
+	// Applied only if the basin has create-on-append enabled and an append creates the stream.
+	stream, err := client.Basin("my-basin").StreamWithOptions("my-stream", &s2.StreamOptions{
+		StreamConfig: &s2.StreamConfig{
+			RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)},
+		},
+	})
+	if err != nil {
+		log.Fatalf("stream: %v", err)
+	}
 	ctx := context.Background()
 
-	// Applied only if the basin has create-on-append enabled and this append creates the stream.
 	ack, err := stream.Append(ctx, &s2.AppendInput{
 		Records: []s2.AppendRecord{
 			{Body: []byte("hello world")},
-		},
-		StreamConfig: &s2.StreamConfig{
-			RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)},
 		},
 	})
 	if err != nil {

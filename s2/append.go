@@ -75,7 +75,7 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 			pbInput,
 			&pbAck,
 			s.encryptionKey,
-			prepared.StreamConfig,
+			s.streamConfig,
 		); err != nil {
 			return nil, err
 		}
@@ -98,7 +98,6 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 
 type transportAppendSession struct {
 	streamClient      *StreamClient
-	streamConfig      *StreamConfig
 	acksCh            chan *AppendAck
 	errorsCh          chan error
 	closed            chan struct{}
@@ -165,7 +164,7 @@ var errAppendConnectTimeout = errors.New("append request got no connection")
 // retry, so it must not read as the caller-facing SessionClosedError.
 var errAppendRequestClosed = errors.New("append request closed")
 
-func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *StreamConfig, onResponse func()) (*transportAppendSession, error) {
+func (s *StreamClient) createAppendSession(ctx context.Context, onResponse func()) (*transportAppendSession, error) {
 	if s.appendSessionFactory != nil {
 		return s.appendSessionFactory(ctx)
 	}
@@ -174,7 +173,6 @@ func (s *StreamClient) createAppendSession(ctx context.Context, streamConfig *St
 
 	session := &transportAppendSession{
 		streamClient: s,
-		streamConfig: streamConfig,
 		acksCh:       make(chan *AppendAck, appendAckChannelBuffer),
 		errorsCh:     make(chan error, 1),
 		closed:       make(chan struct{}),
@@ -219,7 +217,7 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 		req.Header.Set("s2-basin", basinName)
 	}
 	setEncryptionKeyHeader(req.Header, p.streamClient.encryptionKey)
-	if err := setStreamConfigHeader(req.Header, p.streamConfig); err != nil {
+	if err := setStreamConfigHeader(req.Header, p.streamClient.streamConfig); err != nil {
 		return err
 	}
 

@@ -24,6 +24,7 @@ type StreamClient struct {
 	basinClient          *BasinClient
 	logger               *slog.Logger
 	encryptionKey        *EncryptionKey
+	streamConfig         *StreamConfig
 	appendSessionFactory func(ctx context.Context) (*transportAppendSession, error)
 	// Set when the basin or stream name is invalid; calls fail with it
 	// before sending.
@@ -49,6 +50,11 @@ func (b *BasinClient) Stream(name StreamName) *StreamClient {
 type StreamOptions struct {
 	// Client-supplied encryption key material for append and read operations.
 	EncryptionKey *EncryptionKey
+	// Stream configuration to apply if the stream is created on append or
+	// read. Sent on every append and read, including each request of a
+	// session. Unset fields inherit the basin's default stream configuration.
+	// Ignored if the stream already exists.
+	StreamConfig *StreamConfig
 }
 
 // StreamWithOptions returns a handle for the named stream with the given
@@ -68,6 +74,10 @@ func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*
 		}
 		s.encryptionKey = cloneEncryptionKeyPtr(opts.EncryptionKey)
 	}
+	if err := validateStreamConfig(opts.StreamConfig); err != nil {
+		return nil, err
+	}
+	s.streamConfig = cloneStreamConfigPtr(opts.StreamConfig)
 	return s, nil
 }
 
@@ -91,8 +101,8 @@ func setStreamConfigHeader(headers http.Header, config *StreamConfig) error {
 	return nil
 }
 
-// validateStreamConfig fails if config cannot be sent, so a call fails at
-// once rather than on its first request.
+// validateStreamConfig fails if config cannot be sent, so the stream handle
+// fails when built rather than on its first request (spec C4).
 func validateStreamConfig(config *StreamConfig) error {
 	if config == nil {
 		return nil
@@ -397,7 +407,6 @@ func cloneAppendInput(input *AppendInput) *AppendInput {
 		Records:      cloneAppendRecords(input.Records),
 		MatchSeqNum:  cloneUint64Ptr(input.MatchSeqNum),
 		FencingToken: cloneStringPtr(input.FencingToken),
-		StreamConfig: cloneStreamConfigPtr(input.StreamConfig),
 	}
 }
 
@@ -535,8 +544,6 @@ func cloneReadSessionOptions(opts *ReadOptions) *ReadOptions {
 		val := *opts.Clamp
 		clone.Clamp = &val
 	}
-	clone.StreamConfig = cloneStreamConfigPtr(opts.StreamConfig)
-
 	return &clone
 }
 
