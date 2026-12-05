@@ -102,7 +102,7 @@ func main() {
 	{
 		// ANCHOR: check-tail
 		tail, _ := stream.CheckTail(ctx)
-		fmt.Printf("Stream has %d records\n", tail.Tail.SeqNum)
+		fmt.Printf("Stream has %d records\n", tail.SeqNum)
 		// ANCHOR_END: check-tail
 	}
 

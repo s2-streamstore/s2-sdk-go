@@ -394,7 +394,7 @@ func ExampleStreamClient_CheckTail() {
 		log.Fatalf("check tail: %v", err)
 	}
 
-	fmt.Printf("tail: seq=%d ts=%d\n", tail.Tail.SeqNum, tail.Tail.Timestamp)
+	fmt.Printf("tail: seq=%d ts=%d\n", tail.SeqNum, tail.Timestamp)
 }
 
 func ExampleBasinClient_StreamWithOptions() {

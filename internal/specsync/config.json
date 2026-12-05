@@ -49,6 +49,7 @@
     "PingEventData": "This is nested in the SDK-owned ReadEvent union; the Go read API exposes records and tails instead.",
     "ReadEvent": "Read events are decoded into the SDK read stream API rather than modeled as a schema union.",
     "RequestToken": "The SDK generates request tokens internally for idempotent retries instead of exposing the header value.",
+    "TailResponse": "CheckTail returns the StreamPosition inside this response.",
     "VpcEndpointId": "The SDK represents VPC endpoint IDs as ordinary strings within its network policy model.",
     "u64": "The SDK uses native integer fields instead of a dedicated scalar type."
   },

@@ -990,10 +990,10 @@ func TestCheckTail_EmptyStream(t *testing.T) {
 		t.Fatalf("CheckTail failed: %v", err)
 	}
 
-	if tail.Tail.SeqNum != 0 {
-		t.Errorf("Expected seq_num=0 for empty stream, got %d", tail.Tail.SeqNum)
+	if tail.SeqNum != 0 {
+		t.Errorf("Expected seq_num=0 for empty stream, got %d", tail.SeqNum)
 	}
-	t.Logf("Tail: seq_num=%d, timestamp=%d", tail.Tail.SeqNum, tail.Tail.Timestamp)
+	t.Logf("Tail: seq_num=%d, timestamp=%d", tail.SeqNum, tail.Timestamp)
 }
 
 // spec: r1 R4
@@ -1028,10 +1028,10 @@ func TestCheckTail_AfterAppends(t *testing.T) {
 		t.Fatalf("CheckTail failed: %v", err)
 	}
 
-	if tail.Tail.SeqNum != 2 {
-		t.Errorf("Expected seq_num=2 after 2 appends, got %d", tail.Tail.SeqNum)
+	if tail.SeqNum != 2 {
+		t.Errorf("Expected seq_num=2 after 2 appends, got %d", tail.SeqNum)
 	}
-	t.Logf("Tail after appends: seq_num=%d, timestamp=%d", tail.Tail.SeqNum, tail.Tail.Timestamp)
+	t.Logf("Tail after appends: seq_num=%d, timestamp=%d", tail.SeqNum, tail.Timestamp)
 }
 
 func TestCheckTail_NonExistentStream(t *testing.T) {

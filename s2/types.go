@@ -314,8 +314,7 @@ type StreamPosition struct {
 	Timestamp uint64 `json:"timestamp"`
 }
 
-type TailResponse struct {
-	// Sequence number that will be assigned to the next record on the stream, and timestamp of the last record.
+type tailResponse struct {
 	Tail StreamPosition `json:"tail"`
 }
 

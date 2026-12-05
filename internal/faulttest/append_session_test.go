@@ -90,8 +90,8 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tail.Tail.SeqNum != uint64(len(bodies)) {
-					t.Fatalf("tail = %d, want %d (lost or duplicate records)", tail.Tail.SeqNum, len(bodies))
+				if tail.SeqNum != uint64(len(bodies)) {
+					t.Fatalf("tail = %d, want %d (lost or duplicate records)", tail.SeqNum, len(bodies))
 				}
 				// A unary read returns at most 1 MiB, so read until every
 				// record is back.

@@ -147,12 +147,12 @@ func (s *StreamClient) getHTTPClient() *http.Client {
 	return s.basinClient.client.streamingClient
 }
 
-// Check the tail of the stream.
-// Returns the next sequence number and timestamp to be assigned (tail).
-func (s *StreamClient) CheckTail(ctx context.Context) (*TailResponse, error) {
+// CheckTail returns the tail of the stream: the sequence number the next
+// record will get, and the timestamp of the last record.
+func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 	op := streamOp("check_tail", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if err := s.invalidErr; err != nil {
-		return nil, op.fail(err, 0)
+		return StreamPosition{}, op.fail(err, 0)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -160,7 +160,7 @@ func (s *StreamClient) CheckTail(ctx context.Context) (*TailResponse, error) {
 
 	path := fmt.Sprintf("/streams/%s/records/tail", url.PathEscape(string(s.name)))
 
-	return withRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (*TailResponse, error) {
+	return withRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (StreamPosition, error) {
 		httpClient := &httpClient{
 			client:      s.basinClient.httpClient,
 			baseURL:     s.basinClient.baseURL,
@@ -170,12 +170,12 @@ func (s *StreamClient) CheckTail(ctx context.Context) (*TailResponse, error) {
 			compression: s.basinClient.compression,
 		}
 
-		var result TailResponse
+		var result tailResponse
 		if err := httpClient.request(ctx, "GET", path, nil, &result); err != nil {
-			return nil, err
+			return StreamPosition{}, err
 		}
 
-		return &result, nil
+		return result.Tail, nil
 	})
 }
 
