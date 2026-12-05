@@ -36,7 +36,10 @@ func TestSpecVectorsKeys(t *testing.T) {
 		}
 
 		client, rec := newRecordingClient(t)
-		stream := client.Basin("my-basin").StreamWithOptions("s", &StreamOptions{EncryptionKey: &key})
+		stream, err := client.Basin("my-basin").StreamWithOptions("s", &StreamOptions{EncryptionKey: &key})
+		if err != nil {
+			t.Fatalf("stream: %v", err)
+		}
 		_, _ = stream.Append(context.Background(), &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 		reqs := rec.take()
 		if len(reqs) != 1 {

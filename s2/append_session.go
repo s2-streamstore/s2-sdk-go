@@ -93,7 +93,7 @@ const appendIdleTimeout = 90 * time.Second
 // Use this to coordinate high-throughput, sequential appends with backpressure.
 func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOptions) (*AppendSession, error) {
 	op := streamOp("append_session", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
-	if err := s.basinClient.invalidNameErr; err != nil {
+	if err := s.invalidErr; err != nil {
 		return nil, op.fail(err, 0)
 	}
 	opts, err := applyAppendSessionDefaults(opts, s.basinClient.retryConfig)

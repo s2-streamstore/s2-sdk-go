@@ -42,6 +42,9 @@ func (p AppendRetryPolicy) isNoSideEffects() bool {
 // records would exceed the largest uint64.
 func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendAck, error) {
 	op := streamOp("append", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
+	if err := s.invalidErr; err != nil {
+		return nil, op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

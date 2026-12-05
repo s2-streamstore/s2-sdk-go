@@ -117,6 +117,9 @@ func validateReadOptions(opts *ReadOptions) error {
 
 func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch, error) {
 	op := streamOp("read", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
+	if err := s.invalidErr; err != nil {
+		return nil, op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

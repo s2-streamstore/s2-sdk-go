@@ -170,7 +170,11 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 				AppendRetryPolicy: policy,
 			},
 		})
-		return client.Basin("test-basin").StreamWithOptions("test", &StreamOptions{EncryptionKey: &key})
+		stream, err := client.Basin("test-basin").StreamWithOptions("test", &StreamOptions{EncryptionKey: &key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stream
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

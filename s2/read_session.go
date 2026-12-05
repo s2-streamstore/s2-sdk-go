@@ -612,7 +612,7 @@ type ReadSession struct {
 // [ValidationError].
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
 	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
-	if err := s.basinClient.invalidNameErr; err != nil {
+	if err := s.invalidErr; err != nil {
 		return nil, op.fail(err, 0)
 	}
 	reader, err := s.newStreamReader(ctx, opts)

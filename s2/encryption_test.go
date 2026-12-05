@@ -347,7 +347,11 @@ func newTestEncryptedStreamClient(t *testing.T, rt http.RoundTripper) (*StreamCl
 	}
 	basin.client = &Client{streamingClient: httpClient}
 
-	return basin.StreamWithOptions("test", &StreamOptions{EncryptionKey: &key}), key
+	stream, err := basin.StreamWithOptions("test", &StreamOptions{EncryptionKey: &key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stream, key
 }
 
 func assertHeaderCaptured(t *testing.T, headerCh <-chan string, want string) {

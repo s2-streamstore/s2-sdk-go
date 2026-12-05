@@ -58,9 +58,12 @@ func main() {
 			log.Fatalf("S2_ENCRYPTION_KEY: %v", err)
 		}
 
-		stream := basin.StreamWithOptions(s2.StreamName(streamName), &s2.StreamOptions{
+		stream, err := basin.StreamWithOptions(s2.StreamName(streamName), &s2.StreamOptions{
 			EncryptionKey: &key,
 		})
+		if err != nil {
+			log.Fatalf("stream: %v", err)
+		}
 
 		_, _ = stream.Append(ctx, &s2.AppendInput{
 			Records: []s2.AppendRecord{

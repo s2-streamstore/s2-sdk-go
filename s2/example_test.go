@@ -408,9 +408,12 @@ func ExampleBasinClient_StreamWithOptions() {
 		log.Fatalf("new encryption key: %v", err)
 	}
 
-	stream := client.Basin("my-basin").StreamWithOptions("my-stream", &s2.StreamOptions{
+	stream, err := client.Basin("my-basin").StreamWithOptions("my-stream", &s2.StreamOptions{
 		EncryptionKey: &key,
 	})
+	if err != nil {
+		log.Fatalf("stream: %v", err)
+	}
 	_ = stream
 }
 

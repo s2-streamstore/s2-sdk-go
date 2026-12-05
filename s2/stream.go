@@ -25,10 +25,24 @@ type StreamClient struct {
 	logger               *slog.Logger
 	encryptionKey        *EncryptionKey
 	appendSessionFactory func(ctx context.Context) (*transportAppendSession, error)
+	// Set when the basin or stream name is invalid; calls fail with it
+	// before sending.
+	invalidErr error
 }
 
+// Stream returns a handle for the named stream. If the name is empty, calls
+// through the handle fail with a [ValidationError].
 func (b *BasinClient) Stream(name StreamName) *StreamClient {
-	return b.StreamWithOptions(name, nil)
+	s := &StreamClient{
+		name:        name,
+		basinClient: b,
+		logger:      b.logger,
+		invalidErr:  b.invalidNameErr,
+	}
+	if s.invalidErr == nil && name == "" {
+		s.invalidErr = newValidationError("stream name cannot be empty")
+	}
+	return s
 }
 
 // Options for creating a [StreamClient].
@@ -37,27 +51,24 @@ type StreamOptions struct {
 	EncryptionKey *EncryptionKey
 }
 
-// Create a stream client with optional client-side settings.
-func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) *StreamClient {
+// StreamWithOptions returns a handle for the named stream with the given
+// options. It fails with a [ValidationError] if the name is empty or an
+// option is invalid.
+func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*StreamClient, error) {
 	if name == "" {
-		panic("stream name cannot be empty")
+		return nil, newValidationError("stream name cannot be empty")
 	}
-
-	var encryptionKey *EncryptionKey
-	if opts != nil && opts.EncryptionKey != nil {
+	s := b.Stream(name)
+	if opts == nil {
+		return s, nil
+	}
+	if opts.EncryptionKey != nil {
 		if opts.EncryptionKey.isZero() {
-			panic("stream encryption key cannot be empty; use s2.NewEncryptionKey or s2.NewEncryptionKeyFromBytes")
+			return nil, newValidationError("stream encryption key cannot be empty; use s2.NewEncryptionKey or s2.NewEncryptionKeyFromBytes")
 		}
-
-		encryptionKey = cloneEncryptionKeyPtr(opts.EncryptionKey)
+		s.encryptionKey = cloneEncryptionKeyPtr(opts.EncryptionKey)
 	}
-
-	return &StreamClient{
-		name:          name,
-		basinClient:   b,
-		logger:        b.logger,
-		encryptionKey: encryptionKey,
-	}
+	return s, nil
 }
 
 func (s *StreamClient) Name() StreamName {
@@ -98,6 +109,9 @@ func (s *StreamClient) getHTTPClient() *http.Client {
 // Returns the next sequence number and timestamp to be assigned (tail).
 func (s *StreamClient) CheckTail(ctx context.Context) (*TailResponse, error) {
 	op := streamOp("check_tail", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
+	if err := s.invalidErr; err != nil {
+		return nil, op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

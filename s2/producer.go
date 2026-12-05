@@ -70,7 +70,7 @@ type producerBatch struct {
 // the Producer and its session.
 func (s *StreamClient) Producer(ctx context.Context, opts *ProducerOptions) (*Producer, error) {
 	op := streamOp("producer", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
-	if err := s.basinClient.invalidNameErr; err != nil {
+	if err := s.invalidErr; err != nil {
 		return nil, op.fail(err, 0)
 	}
 	if opts == nil {
