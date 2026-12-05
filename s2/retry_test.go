@@ -97,20 +97,20 @@ func TestCalculateRetryBackoff_DefaultsForUnsetDelays(t *testing.T) {
 	}
 }
 
-func TestDefaultRetryConfig_Values(t *testing.T) {
-	if DefaultRetryConfig == nil {
-		t.Fatalf("expected DefaultRetryConfig to be set")
+func TestRetryDefaults(t *testing.T) {
+	if defaultRetryConfig == nil {
+		t.Fatalf("expected defaultRetryConfig to be set")
 	}
-	if DefaultRetryConfig.MaxAttempts != 3 {
-		t.Fatalf("expected max attempts 3, got %d", DefaultRetryConfig.MaxAttempts)
+	if defaultRetryConfig.MaxAttempts != 3 {
+		t.Fatalf("expected max attempts 3, got %d", defaultRetryConfig.MaxAttempts)
 	}
-	if *DefaultRetryConfig.MinBaseDelay != 100*time.Millisecond {
-		t.Fatalf("expected min base delay 100ms, got %v", *DefaultRetryConfig.MinBaseDelay)
+	if *defaultRetryConfig.MinBaseDelay != 100*time.Millisecond {
+		t.Fatalf("expected min base delay 100ms, got %v", *defaultRetryConfig.MinBaseDelay)
 	}
-	if *DefaultRetryConfig.MaxBaseDelay != time.Second {
-		t.Fatalf("expected max base delay 1s, got %v", *DefaultRetryConfig.MaxBaseDelay)
+	if *defaultRetryConfig.MaxBaseDelay != time.Second {
+		t.Fatalf("expected max base delay 1s, got %v", *defaultRetryConfig.MaxBaseDelay)
 	}
-	if DefaultRetryConfig.AppendRetryPolicy != AppendRetryPolicyAll {
-		t.Fatalf("expected append retry policy %q, got %q", AppendRetryPolicyAll, DefaultRetryConfig.AppendRetryPolicy)
+	if defaultRetryConfig.AppendRetryPolicy != AppendRetryPolicyAll {
+		t.Fatalf("expected append retry policy %q, got %q", AppendRetryPolicyAll, defaultRetryConfig.AppendRetryPolicy)
 	}
 }

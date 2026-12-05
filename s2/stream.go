@@ -109,7 +109,7 @@ func (s *StreamClient) retry() *RetryConfig {
 	case s.basinClient.retryConfig != nil:
 		return s.basinClient.retryConfig
 	default:
-		return DefaultRetryConfig
+		return defaultRetryConfig
 	}
 }
 

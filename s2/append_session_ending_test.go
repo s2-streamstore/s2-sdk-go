@@ -38,7 +38,7 @@ func (w *ackingWriter) Close() error { return nil }
 func TestAppendSessionBatchAcceptedDuringCloseIsAppended(t *testing.T) {
 	var spin atomic.Int64
 	for i := range 30000 {
-		stream := newTestStreamClientForAppend(DefaultRetryConfig)
+		stream := newTestStreamClientForAppend(defaultRetryConfig)
 		writer := &ackingWriter{}
 		stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 			transport := newTransportSession(stream, writer)

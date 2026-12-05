@@ -14,7 +14,7 @@ func TestSubmitCopiesInputBeforeWaitingForCapacity(t *testing.T) {
 	// A record whose metered size is exactly 1 MiB.
 	fullRecord := func() AppendRecord { return AppendRecord{Body: make([]byte, minInflightBytes-8)} }
 	open := func(t *testing.T) (*StreamClient, *transportAppendSession) {
-		stream := newTestStreamClientForAppend(DefaultRetryConfig)
+		stream := newTestStreamClientForAppend(defaultRetryConfig)
 		transport := newTransportSession(stream, &signalWriteCloser{})
 		transport.acksCh = make(chan *AppendAck, 2)
 		stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {

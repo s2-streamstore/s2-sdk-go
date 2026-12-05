@@ -50,7 +50,7 @@ type ServerError struct {
 	retryAfter time.Duration
 }
 
-type ErrorInfo struct {
+type errorInfo struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -495,7 +495,7 @@ func decodeAPIError(status int, body []byte) error {
 	}
 
 	if len(trimmed) > 0 && utf8.Valid(trimmed) {
-		var apiErr ErrorInfo
+		var apiErr errorInfo
 		if json.Unmarshal(trimmed, &apiErr) == nil && apiErr.Message != "" {
 			return &ServerError{
 				Message: apiErr.Message,

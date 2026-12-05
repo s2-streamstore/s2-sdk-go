@@ -89,7 +89,7 @@ func newTransportSession(stream *StreamClient, writer io.WriteCloser) *transport
 }
 
 func TestTransportAppendSession_AppendInputReturnsRequestClosedOnConcurrentClose(t *testing.T) {
-	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	stream := newTestStreamClientForAppend(defaultRetryConfig)
 	writer := &blockingClosedPipeWriter{
 		started: make(chan struct{}),
 		closed:  make(chan struct{}),
@@ -124,7 +124,7 @@ func TestTransportAppendSession_AppendInputReturnsRequestClosedOnConcurrentClose
 }
 
 func TestTransportAppendSession_AppendInputPreservesWriteErrorsWhenOpen(t *testing.T) {
-	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	stream := newTestStreamClientForAppend(defaultRetryConfig)
 	writeErr := errors.New("boom")
 	session := newTransportSession(stream, &signalWriteCloser{err: writeErr})
 
@@ -460,7 +460,7 @@ func TestAppendSession_CreateSubmitFutureReleasesCapacityWhenEnqueueRejected(t *
 	}
 
 	session := &AppendSession{
-		streamClient: newTestStreamClientForAppend(DefaultRetryConfig),
+		streamClient: newTestStreamClientForAppend(defaultRetryConfig),
 		capacity:     newCapacityTracker(1024),
 		pumpCtx:      ctx,
 		wakeup:       make(chan struct{}, 1),

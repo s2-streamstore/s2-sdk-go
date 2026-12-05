@@ -119,7 +119,7 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	default:
 		return nil, newValidationError(fmt.Sprintf("unknown Compression %d", opts.Compression))
 	}
-	retryConfig, err := resolveRetryConfig(DefaultRetryConfig, opts.RetryConfig)
+	retryConfig, err := resolveRetryConfig(defaultRetryConfig, opts.RetryConfig)
 	if err != nil {
 		return nil, err
 	}

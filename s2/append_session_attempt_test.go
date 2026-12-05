@@ -241,7 +241,7 @@ func TestAppendSessionIdleAttemptEnding(t *testing.T) {
 func TestAppendSession_AbortWithNothingPendingClosesCleanly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	stream := newTestStreamClientForAppend(DefaultRetryConfig)
+	stream := newTestStreamClientForAppend(defaultRetryConfig)
 	sessionCtx, abort := context.WithCancel(ctx)
 	session, err := stream.AppendSession(sessionCtx, nil)
 	if err != nil {
