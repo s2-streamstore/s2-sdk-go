@@ -111,8 +111,8 @@ Read session
 	}
 
 	// resume from where you left off
-	if pos := session.NextReadPosition(); pos != nil {
-		fmt.Printf("next time, start from seq %d\n", pos.SeqNum)
+	if seqNum, ok := session.NextSeqNum(); ok {
+		fmt.Printf("next time, start from seq %d\n", seqNum)
 	}
 
 A session reads from the network only while Next or UntilCaughtUp runs, and

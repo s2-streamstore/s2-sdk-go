@@ -56,7 +56,7 @@ func main() {
 		fmt.Printf("tail: seq=%d\n", tail.SeqNum)
 	}
 
-	if next := session.NextReadPosition(); next != nil {
-		fmt.Printf("resume from: seq=%d\n", next.SeqNum)
+	if next, ok := session.NextSeqNum(); ok {
+		fmt.Printf("resume from: seq=%d\n", next)
 	}
 }

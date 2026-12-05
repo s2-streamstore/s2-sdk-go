@@ -748,22 +748,21 @@ func (r *streamReader) IsCaughtUp() bool {
 	return r.caughtUp
 }
 
-// Returns the position after the last record returned by Next, if known.
-// Resuming from it reads every record Next has not yet returned. Ignored
-// command records are included in this position. If the session started at
-// a sequence number without Clamp, it returns that number before any record
-// arrives, with Timestamp 0, so resume from SeqNum, not Timestamp.
-func (s *ReadSession) NextReadPosition() *StreamPosition {
+// NextSeqNum returns the sequence number of the next record the session
+// will return, and whether that number is known. Resuming from it reads
+// every record Next has not yet returned. If the session started at a
+// sequence number without Clamp, the number is known before any record
+// arrives; otherwise the number is known once the server reports a position.
+func (s *ReadSession) NextSeqNum() (uint64, bool) {
 	if s == nil || s.reader == nil {
-		return nil
+		return 0, false
 	}
 	s.reader.stateMu.RLock()
 	defer s.reader.stateMu.RUnlock()
 	if s.reader.position == nil {
-		return nil
+		return 0, false
 	}
-	pos := *s.reader.position
-	return &pos
+	return s.reader.position.SeqNum, true
 }
 
 // Returns the last observed tail position, if known.

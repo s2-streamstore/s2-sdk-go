@@ -319,8 +319,8 @@ func (h *readStateHarness) checkState(label string, want readStateExpect) {
 	t := h.t
 	t.Helper()
 	gotNext := unsetLabel
-	if pos := h.session.NextReadPosition(); pos != nil {
-		gotNext = fmt.Sprint(pos.SeqNum)
+	if next, ok := h.session.NextSeqNum(); ok {
+		gotNext = fmt.Sprint(next)
 	}
 	wantNext := unsetLabel
 	if want.NextSeqNum != nil {

@@ -36,8 +36,8 @@ func ExampleStreamClient_ReadSession() {
 		log.Fatalf("read session error: %v", err)
 	}
 
-	if next := session.NextReadPosition(); next != nil {
-		fmt.Printf("resume from seq=%d\n", next.SeqNum)
+	if next, ok := session.NextSeqNum(); ok {
+		fmt.Printf("resume from seq=%d\n", next)
 	}
 }
 

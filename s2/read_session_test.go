@@ -179,8 +179,8 @@ func TestReadSessionCaughtUpAfterFinalRecord(t *testing.T) {
 	if !session.Next() || session.Record().SeqNum != 0 {
 		t.Fatal("expected record 0")
 	}
-	if position := session.NextReadPosition(); position == nil || position.SeqNum != 1 {
-		t.Fatalf("expected read position 1 after record 0, got %v", position)
+	if next, ok := session.NextSeqNum(); !ok || next != 1 {
+		t.Fatalf("expected read position 1 after record 0, got %d (known: %t)", next, ok)
 	}
 	if session.IsCaughtUp() {
 		t.Fatal("caught up before Next returned the final record")
@@ -188,8 +188,8 @@ func TestReadSessionCaughtUpAfterFinalRecord(t *testing.T) {
 	if !session.Next() || session.Record().SeqNum != 1 {
 		t.Fatal("expected record 1")
 	}
-	if position := session.NextReadPosition(); position == nil || position.SeqNum != 2 {
-		t.Fatalf("expected read position 2 after record 1, got %v", position)
+	if next, ok := session.NextSeqNum(); !ok || next != 2 {
+		t.Fatalf("expected read position 2 after record 1, got %d (known: %t)", next, ok)
 	}
 	if !session.IsCaughtUp() {
 		t.Fatal("expected caught up after the final record")
@@ -284,8 +284,8 @@ func TestReadSessionDeliversRecordsBeforeFatalError(t *testing.T) {
 	if !errors.As(session.Err(), &s2Err) || s2Err.Status != http.StatusBadRequest {
 		t.Fatalf("expected the fatal error after buffered records, got %v", session.Err())
 	}
-	if pos := session.NextReadPosition(); pos == nil || pos.SeqNum != batches {
-		t.Fatalf("expected next read position %d, got %+v", batches, pos)
+	if next, ok := session.NextSeqNum(); !ok || next != batches {
+		t.Fatalf("expected next read position %d, got %d (known: %t)", batches, next, ok)
 	}
 }
 
@@ -699,8 +699,8 @@ func TestReadSessionResumed416Fails(t *testing.T) {
 	if !errors.As(session.Err(), &unwritten) {
 		t.Fatalf("expected ReadUnwrittenError, got %v", session.Err())
 	}
-	if pos := session.NextReadPosition(); pos == nil || pos.SeqNum != 1 {
-		t.Fatalf("expected NextReadPosition 1, got %+v", pos)
+	if next, ok := session.NextSeqNum(); !ok || next != 1 {
+		t.Fatalf("expected NextSeqNum 1, got %d (known: %t)", next, ok)
 	}
 	if tail := session.LastObservedTail(); tail == nil || *tail != (StreamPosition{SeqNum: 5, Timestamp: 10}) || session.IsCaughtUp() {
 		t.Fatalf("expected the 416's tail to be ignored, got tail %v caught up %t", tail, session.IsCaughtUp())
@@ -1351,8 +1351,8 @@ func TestReadSessionKnowsAnUnclampedStart(t *testing.T) {
 		t.Fatalf("open read session: %v", err)
 	}
 	defer clamped.Close()
-	if pos := clamped.NextReadPosition(); pos != nil {
-		t.Fatalf("expected a clamped start to be unknown, got %+v", pos)
+	if next, ok := clamped.NextSeqNum(); ok {
+		t.Fatalf("expected a clamped start to be unknown, got %d", next)
 	}
 
 	session, err := stream.ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(5)})
@@ -1360,8 +1360,8 @@ func TestReadSessionKnowsAnUnclampedStart(t *testing.T) {
 		t.Fatalf("open read session: %v", err)
 	}
 	defer session.Close()
-	if pos := session.NextReadPosition(); pos == nil || pos.SeqNum != 5 {
-		t.Fatalf("expected read position 5 before any message, got %v", pos)
+	if next, ok := session.NextSeqNum(); !ok || next != 5 {
+		t.Fatalf("expected read position 5 before any message, got %d (known: %t)", next, ok)
 	}
 	if session.Next() {
 		t.Fatal("expected no records")
