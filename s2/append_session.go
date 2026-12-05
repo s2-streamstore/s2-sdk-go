@@ -43,12 +43,20 @@ type AppendSession struct {
 	pumpCtx       context.Context
 	pumpCancel    context.CancelFunc
 	pumpDone      chan struct{}
+	// pumpOnce starts the pump on the first accepted batch, or marks it as
+	// never started when the session closes unused (spec A3).
+	pumpOnce sync.Once
 
 	readWG sync.WaitGroup
 
 	closing       atomic.Bool
 	closeDone     chan struct{}
 	closeDoneOnce sync.Once
+	// closeHook runs once the session has closed; closeHookMu guards it and
+	// closeSignalled.
+	closeHookMu    sync.Mutex
+	closeHook      func()
+	closeSignalled bool
 
 	closed    bool
 	closedMu  sync.RWMutex
@@ -72,7 +80,14 @@ type AppendSession struct {
 	currentAttempt    int
 	retryAt           time.Time
 	advisedReconnects advisedReconnects
+	// idleSince is when the last pending batch was acked while a request
+	// was open; zero while batches are pending.
+	idleSince time.Time
 }
+
+// appendIdleTimeout is how long an append request stays open with nothing
+// pending (spec A3).
+const appendIdleTimeout = 90 * time.Second
 
 // Creates an append session that guarantees ordering of submissions.
 // Use this to coordinate high-throughput, sequential appends with backpressure.
@@ -115,24 +130,51 @@ func (s *StreamClient) openAppendSession(ctx context.Context, opts *AppendSessio
 		wakeup:        make(chan struct{}, 1),
 	}
 
-	go session.runPump()
+	// Opening starts no goroutine: the pump starts with the first accepted
+	// batch, or when ctx is canceled, to close the session (spec A3, A8c).
+	context.AfterFunc(ctx, session.startPump)
 
 	return session, nil
+}
+
+func (r *AppendSession) startPump() {
+	r.pumpOnce.Do(func() { go r.runPump() })
+}
+
+// afterClose runs f in its own goroutine once the session has closed.
+func (r *AppendSession) afterClose(f func()) {
+	r.closeHookMu.Lock()
+	closed := r.closeSignalled
+	if !closed {
+		r.closeHook = f
+	}
+	r.closeHookMu.Unlock()
+	if closed {
+		go f()
+	}
 }
 
 // Submit waits for capacity, accepts the batch, and returns its [Ticket].
 // Batches are accepted, and appended, in the order of Submit calls,
 // and capacity is granted in that order. Canceling ctx while Submit waits
 // accepts nothing and returns an [AbortedError]. If the session is closing or
-// closed, Submit fails with a [SessionClosedError]. Submit copies input once
-// capacity is granted, so input may be reused once Submit returns. Submit
-// fails with a [ValidationError] if MatchSeqNum plus the number of records
-// would exceed the largest uint64.
+// closed, Submit fails with a [SessionClosedError]. Submit copies input when
+// called, so later changes to it have no effect. Submit fails with a
+// [ValidationError] if MatchSeqNum plus the number of records would exceed
+// the largest uint64.
 func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket, error) {
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
 	}
 
+	// Checked before copying, so an oversized batch is rejected without
+	// being copied.
+	if _, err := validateAppendInput(input); err != nil {
+		return nil, r.op.fail(err, 0)
+	}
+	// Copied before the capacity wait, so the batch that is validated,
+	// counted against capacity, and sent is the one passed in (spec C10).
+	input = cloneAppendInput(input)
 	size, err := validateAppendInput(input)
 	if err != nil {
 		return nil, r.op.fail(err, 0)
@@ -148,9 +190,9 @@ func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket
 	return r.createSubmitFuture(input, size).Wait(ctx)
 }
 
-// submitAsync is Submit without waiting: the batch takes its place in submit
-// order now, and the returned future resolves once it is accepted. input must
-// not change until then.
+// submitAsync is Submit without waiting or copying: the batch takes its place
+// in submit order now, and the returned future resolves once it is accepted.
+// The session keeps input, so the caller must not change it.
 func (r *AppendSession) submitAsync(input *AppendInput) (*submitFuture, error) {
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
@@ -221,9 +263,7 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *subm
 			return
 		}
 
-		// Copied only now, so batches waiting for capacity hold no copies.
-		// The submitter still waits, since it has not withdrawn.
-		entry, err := r.enqueueReservedEntry(cloneAppendInput(input), size)
+		entry, err := r.enqueueReservedEntry(input, size)
 		if err != nil {
 			r.capacity.release(size)
 			errCh <- err
@@ -277,6 +317,18 @@ func (r *AppendSession) Close() error {
 		r.closing.Store(true)
 		r.capacity.Close()
 
+		// A session that accepted nothing never started its pump.
+		neverStarted := false
+		r.inflightMu.Lock()
+		r.pumpOnce.Do(func() { neverStarted = true })
+		r.inflightMu.Unlock()
+		if neverStarted {
+			r.signalCloseDone()
+			if r.releaseClient != nil {
+				r.releaseClient()
+			}
+			close(r.pumpDone)
+		}
 		r.wakeupPump()
 		<-r.closeDone
 
@@ -392,7 +444,11 @@ func (r *AppendSession) enqueueReservedEntry(input *AppendInput, size int64) (*i
 	r.stateMu.Lock()
 	r.unackedBytes += uint64(size)
 	r.unackedBatches++
+	r.idleSince = time.Time{}
 	r.stateMu.Unlock()
+	// Started under inflightMu, which Close takes before deciding the pump
+	// never started, so an accepted batch always has a pump (spec A8a).
+	r.startPump()
 	r.inflightMu.Unlock()
 
 	r.wakeupPump()
@@ -433,15 +489,53 @@ func (r *AppendSession) runPump() {
 
 		r.processInflightQueue()
 		r.checkTimeouts()
+		r.closeIdleRequest()
 		if r.shouldStopPump() {
 			return
 		}
 	}
 }
 
+// closeIdleRequest ends the open request once nothing has been pending for
+// appendIdleTimeout. The next batch opens a new one (spec A3).
+func (r *AppendSession) closeIdleRequest() {
+	r.stateMu.RLock()
+	idleSince := r.idleSince
+	r.stateMu.RUnlock()
+	if idleSince.IsZero() || time.Since(idleSince) < appendIdleTimeout {
+		return
+	}
+	// Only the pump sends batches, so none can start on the request between
+	// this check and taking it out of use.
+	r.inflightMu.RLock()
+	if len(r.inflightQueue) > 0 {
+		r.inflightMu.RUnlock()
+		return
+	}
+	r.sessionMu.Lock()
+	session := r.currentSession
+	r.currentSession = nil
+	r.sessionMu.Unlock()
+	r.inflightMu.RUnlock()
+
+	r.stateMu.Lock()
+	r.idleSince = time.Time{}
+	r.stateMu.Unlock()
+	if session != nil {
+		logDebug(r.streamClient.logger, "append session closing idle request",
+			"stream", string(r.streamClient.name))
+		session.Close()
+	}
+}
+
 func (r *AppendSession) nextPumpDeadline() time.Time {
 	r.stateMu.RLock()
 	deadline := r.retryAt
+	if !r.idleSince.IsZero() {
+		if idleAt := r.idleSince.Add(appendIdleTimeout); deadline.IsZero() || idleAt.Before(deadline) {
+			deadline = idleAt
+		}
+	}
 	r.stateMu.RUnlock()
 
 	if timeoutAt := r.headTimeoutDeadline(); !timeoutAt.IsZero() && (deadline.IsZero() || timeoutAt.Before(deadline)) {
@@ -450,13 +544,16 @@ func (r *AppendSession) nextPumpDeadline() time.Time {
 	return deadline
 }
 
-// responseBegan restarts the oldest pending batch's ack timer once a 200
-// response begins. Until then the batch is waiting on the request, not on its
-// ack (spec T7c).
+// responseBegan starts the ack timers of the batches already sent once a 200
+// response begins. Until then they wait on the request, which has its own
+// timeout, not on their acks (spec T7b, T7c).
 func (r *AppendSession) responseBegan() {
+	now := time.Now()
 	r.inflightMu.Lock()
-	if len(r.inflightQueue) > 0 && !r.inflightQueue[0].attemptStart.IsZero() {
-		r.inflightQueue[0].attemptStart = time.Now()
+	for _, entry := range r.inflightQueue {
+		if len(entry.sentOnSessions) > 0 {
+			entry.attemptStart = now
+		}
 	}
 	r.inflightMu.Unlock()
 	r.wakeupPump()
@@ -518,6 +615,13 @@ func (r *AppendSession) shouldStopPump() bool {
 func (r *AppendSession) signalCloseDone() {
 	r.closeDoneOnce.Do(func() {
 		close(r.closeDone)
+		r.closeHookMu.Lock()
+		r.closeSignalled = true
+		hook := r.closeHook
+		r.closeHookMu.Unlock()
+		if hook != nil {
+			go hook()
+		}
 	})
 }
 
@@ -668,7 +772,7 @@ func (r *AppendSession) submitInflightBatches() {
 	r.inflightMu.Unlock()
 
 	for _, entry := range entries {
-		if session.holdInputsForReconnect() {
+		if session.holdInputsForReconnect() || session.sendStopped.Load() {
 			return
 		}
 
@@ -708,12 +812,12 @@ func (r *AppendSession) submitInflightBatches() {
 				// Reconnect advice arrived; remaining entries go on the next request.
 				return
 			}
-			r.handleSessionError(session, err)
+			session.failSend(err)
 			return
 		}
 		entry.sentOnSessions = append(entry.sentOnSessions, session)
 		r.sessionRefs[session]++
-		if entry.attemptStart.IsZero() {
+		if entry.attemptStart.IsZero() && !session.awaitingResponse.Load() {
 			entry.attemptStart = time.Now()
 		}
 		r.inflightMu.Unlock()
@@ -722,7 +826,10 @@ func (r *AppendSession) submitInflightBatches() {
 		err = session.writeFrame(writer, frame)
 		stopWatch()
 		if err != nil {
-			r.handleSessionError(session, err)
+			// The server may have ended the response, which closes the
+			// request. Its acks and final error come first (spec T10), so
+			// the reader ends the attempt, not this write.
+			session.failSend(err)
 			return
 		}
 	}
@@ -764,6 +871,34 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 		}
 	}
 	acksCh := session.acksCh
+	drainAcks := func() {
+		for {
+			select {
+			case ack, ok := <-acksCh:
+				if !ok {
+					return
+				}
+				processAck(ack)
+			default:
+				return
+			}
+		}
+	}
+	// Once sending has stopped and everything sent is acked, nothing more
+	// can arrive, so queued batches move to a new request.
+	endIfSendStopped := func() bool {
+		if !session.sendStopped.Load() || r.hasUnackedOnSession(session) {
+			return false
+		}
+		// The server's error, if it has reported one, is how the request
+		// ended.
+		err := session.terminalError()
+		if err == nil {
+			err = errAppendRequestClosed
+		}
+		r.handleSessionError(session, err)
+		return true
+	}
 
 	for {
 		select {
@@ -775,6 +910,28 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 				continue
 			}
 			processAck(ack)
+			if endIfSendStopped() {
+				return
+			}
+
+		case err := <-session.sendFailedCh():
+			if session.reading.Load() {
+				// The response says how the request ended. The ack timer
+				// bounds the wait for it.
+				if endIfSendStopped() {
+					return
+				}
+				continue
+			}
+			drainAcks()
+			r.handleSessionError(session, err)
+			return
+
+		case <-session.ackTimeoutCh():
+			drainAcks()
+			if r.endOnAckTimeout(session) {
+				return
+			}
 
 		case err, ok := <-session.errorsCh:
 			if !ok {
@@ -791,18 +948,7 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 			// before deciding which remaining entries to retry or fail.
 			// Do not wait for closure: connection failures can report an
 			// error without starting the reader that closes the channels.
-		drainAcks:
-			for {
-				select {
-				case ack, ok := <-acksCh:
-					if !ok {
-						break drainAcks
-					}
-					processAck(ack)
-				default:
-					break drainAcks
-				}
-			}
+			drainAcks()
 			r.handleSessionError(session, err)
 			return
 
@@ -826,12 +972,14 @@ func (r *AppendSession) acceptReconnectAdvice() bool {
 func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAck) {
 	r.inflightMu.Lock()
 
+	// An ended attempt ignores anything received (spec T10). Its unacked
+	// batches were already resent or failed.
+	if session.claimed.Load() {
+		r.inflightMu.Unlock()
+		return
+	}
+
 	if len(r.inflightQueue) == 0 {
-		if session.completedElsewhere > 0 {
-			session.completedElsewhere--
-			r.inflightMu.Unlock()
-			return
-		}
 		r.inflightMu.Unlock()
 		err := makeProtocolError(
 			errors.New("received append ack with no unacked batch in flight"),
@@ -847,11 +995,6 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 	entry := r.inflightQueue[0]
 
 	if !entry.wasSentOnSessionLocked(session) {
-		if session.completedElsewhere > 0 {
-			session.completedElsewhere--
-			r.inflightMu.Unlock()
-			return
-		}
 		r.inflightMu.Unlock()
 		err := makeProtocolError(
 			errors.New("received append ack for batch not sent on this session"),
@@ -862,15 +1005,6 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 			"error", err)
 		r.failAllInflight(err)
 		return
-	}
-
-	r.stateMu.RLock()
-	last := r.lastAckedPosition
-	r.stateMu.RUnlock()
-	if session.completedElsewhere > 0 && ack != nil && last != nil && ack.End.SeqNum <= last.End.SeqNum {
-		session.completedElsewhere--
-		r.inflightMu.Unlock()
-		return // stale ack for an already-completed entry
 	}
 
 	if err := r.validateAckLocked(entry, ack); err != nil {
@@ -895,7 +1029,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 		// Spec T7c: timeout for the next oldest unacked batch starts when it becomes the head.
 		r.inflightQueue[0].attemptStart = time.Now()
 	}
-	sessionsToClose := r.releaseEntrySessionsLocked(entry, session)
+	sessionsToClose := r.releaseEntrySessionsLocked(entry)
 
 	r.stateMu.Lock()
 	r.lastAckedPosition = ack
@@ -903,6 +1037,9 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 	r.unackedBytes -= uint64(entry.meteredBytes)
 	r.unackedBatches--
 	r.ackedBatches++
+	if len(r.inflightQueue) == 0 {
+		r.idleSince = time.Now()
+	}
 	r.stateMu.Unlock()
 	r.inflightMu.Unlock()
 
@@ -997,12 +1134,10 @@ func (r *AppendSession) handleSessionError(failedSession *transportAppendSession
 		return
 	}
 
-	// Atomically claim ownership of the failed session. Both the write path
-	// and the read-acks path can call into here for the same transport
-	// failure; without the claim, both proceed past the old read-only
-	// isCurrent check, log twice, increment currentAttempt twice, and
-	// double-schedule a retry. Whichever caller swaps currentSession from
-	// failedSession to nil wins; the loser bails.
+	// Atomically claim ownership of the failed session. The reader and the
+	// timeout check can both end the same request; whichever swaps
+	// currentSession from failedSession to nil wins, and the loser bails, so
+	// a failure counts one attempt and schedules one retry.
 	if failedSession == nil {
 		return
 	}
@@ -1014,10 +1149,12 @@ func (r *AppendSession) handleSessionError(failedSession *transportAppendSession
 		r.failuresPending.Add(1)
 	}
 	r.sessionMu.Unlock()
-	r.closeSessionIfUnused(failedSession)
 	if !claimed {
+		r.closeSessionIfUnused(failedSession)
 		return
 	}
+	// The attempt is over: reset its request and stop reading it (spec T10).
+	failedSession.Close()
 
 	r.handleClaimedSessionError(failedSession, err)
 }
@@ -1317,6 +1454,9 @@ func (r *AppendSession) watchTimeouts() func() {
 	return func() { close(done) }
 }
 
+// checkTimeouts tells the current request's reader when the oldest batch's
+// ack timer has expired. The reader ends the request, so every ack it
+// received is applied first (spec T10).
 func (r *AppendSession) checkTimeouts() {
 	select {
 	case <-r.pumpCtx.Done():
@@ -1331,51 +1471,71 @@ func (r *AppendSession) checkTimeouts() {
 		return
 	}
 
-	// Check the head and claim the session under inflightMu, so an ACK that
-	// pops the head concurrently cannot be followed by a stale timeout that
-	// tears down the session which just delivered it.
-	now := time.Now()
 	r.inflightMu.RLock()
-	if len(r.inflightQueue) == 0 {
-		r.inflightMu.RUnlock()
+	_, expired := r.headAckTimedOutLocked(time.Now())
+	r.inflightMu.RUnlock()
+	if !expired {
 		return
+	}
+	r.sessionMu.RLock()
+	session := r.currentSession
+	r.sessionMu.RUnlock()
+	if session != nil {
+		session.signalAckTimeout()
+	}
+}
+
+// headAckTimedOutLocked reports whether the oldest batch's ack timer has
+// expired, and when it started. Caller must hold inflightMu.
+func (r *AppendSession) headAckTimedOutLocked(now time.Time) (time.Time, bool) {
+	if len(r.inflightQueue) == 0 {
+		return time.Time{}, false
 	}
 	head := r.inflightQueue[0]
-	attemptStart := head.attemptStart
-	requestTimeout := head.requestTimeout
-	if requestTimeout <= 0 || attemptStart.IsZero() || now.Before(attemptStart.Add(requestTimeout)) {
+	if head.requestTimeout <= 0 || head.attemptStart.IsZero() || now.Before(head.attemptStart.Add(head.requestTimeout)) {
+		return time.Time{}, false
+	}
+	return head.attemptStart, true
+}
+
+// endOnAckTimeout ends session with a TimeoutError if the oldest batch's ack
+// timer is still expired, and reports whether it did. Only the reader calls
+// it, after applying the acks it received.
+func (r *AppendSession) endOnAckTimeout(session *transportAppendSession) bool {
+	// Check the head and claim the session under inflightMu, so the claim
+	// sees every ack applied so far.
+	now := time.Now()
+	r.inflightMu.RLock()
+	attemptStart, expired := r.headAckTimedOutLocked(now)
+	if !expired {
 		r.inflightMu.RUnlock()
-		return
+		return false
 	}
 	r.sessionMu.Lock()
-	session := r.currentSession
-	r.currentSession = nil
-	if session != nil {
-		session.claimed.Store(true)
-		r.failuresPending.Add(1)
+	if r.currentSession != session {
+		r.sessionMu.Unlock()
+		r.inflightMu.RUnlock()
+		return false
 	}
+	r.currentSession = nil
+	session.claimed.Store(true)
+	r.failuresPending.Add(1)
 	r.sessionMu.Unlock()
 	r.inflightMu.RUnlock()
 
-	if session == nil {
-		return
-	}
 	// The attempt is over even while batches still reference it. Closing it
 	// also unblocks a write stalled on it.
 	session.Close()
 
 	elapsed := now.Sub(attemptStart)
-	r.stateMu.RLock()
-	attempt := r.currentAttempt
-	r.stateMu.RUnlock()
 	logDebug(r.streamClient.logger, "append request timeout",
 		"stream", string(r.streamClient.name),
-		"elapsed", elapsed,
-		"attempt", attempt)
+		"elapsed", elapsed)
 
 	r.handleClaimedSessionError(session, &TimeoutError{
-		Message: fmt.Sprintf("append request timed out after %v (attempt %d)", elapsed, attempt),
+		Message: fmt.Sprintf("append acknowledgement timed out after %v", elapsed),
 	})
+	return true
 }
 
 func (r *AppendSession) requiresNoSideEffectsRetries() bool {
@@ -1460,12 +1620,9 @@ func (entry *inflightEntry) wasSentOnSessionLocked(session *transportAppendSessi
 }
 
 // Caller must hold inflightMu.
-func (r *AppendSession) releaseEntrySessionsLocked(entry *inflightEntry, completedBy *transportAppendSession) []*transportAppendSession {
+func (r *AppendSession) releaseEntrySessionsLocked(entry *inflightEntry) []*transportAppendSession {
 	var sessionsToClose []*transportAppendSession
 	for _, session := range entry.sentOnSessions {
-		if session != completedBy {
-			session.completedElsewhere++
-		}
 		count, ok := r.sessionRefs[session]
 		if !ok {
 			continue

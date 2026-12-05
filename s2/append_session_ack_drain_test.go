@@ -258,6 +258,8 @@ func newAppendAckDrainSession(t *testing.T, retryCfg *RetryConfig, count int) (*
 		closeDone:      make(chan struct{}),
 		wakeup:         make(chan struct{}, 1),
 	}
+	// These tests drive the session by hand, so it runs no pump.
+	session.pumpOnce.Do(func() {})
 	entries := make([]*inflightEntry, count)
 	for i := range count {
 		if err := session.capacity.reserve(ctx, 1); err != nil {

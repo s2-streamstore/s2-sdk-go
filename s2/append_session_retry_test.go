@@ -958,6 +958,8 @@ func TestAppendSession_WriteUnblockedByTerminalErrorUsesServerError(t *testing.T
 		session.submitInflightBatches()
 		close(done)
 	}()
+	// The reader ends the attempt with the error the transport reported.
+	go session.readAcks(failed)
 
 	select {
 	case <-writer.started:

@@ -95,7 +95,13 @@ func (s *StreamClient) Producer(ctx context.Context, opts *ProducerOptions) (*Pr
 		nextMatchSeqNum: cloneUint64Ptr(opts.MatchSeqNum),
 	}
 	p.stop, p.cancelStop = context.WithCancel(context.Background())
-	go p.watchSession()
+	// Close the Producer as soon as its session closes, so a failure or
+	// abort reaches the Producer at once (spec A8b, A8c).
+	session.afterClose(func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.endLocked()
+	})
 	return p, nil
 }
 
@@ -134,6 +140,14 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	if !p.IsOpen() {
 		return nil, p.closedError()
 	}
+	// Checked before copying, so an oversized record is rejected without
+	// being copied.
+	if _, err := p.config.validateRecord(record); err != nil {
+		return nil, err
+	}
+	// Copied before the capacity wait, so the record that is validated,
+	// counted against capacity, and sent is the one passed in (spec C10).
+	record = cloneAppendRecord(record)
 	size, err := p.config.validateRecord(record)
 	if err != nil {
 		return nil, err
@@ -168,12 +182,10 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	if err := p.reserve(ctx, size); err != nil {
 		return nil, err
 	}
-	// Copy only once capacity is held, so waiting Submits hold no copies.
-	record = cloneAppendRecord(record)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// The session may have failed or been aborted while this Submit waited,
-	// before watchSession saw it.
+	// before the Producer heard of it.
 	if !p.closing && !p.session.IsOpen() {
 		p.endLocked()
 	}
@@ -320,15 +332,6 @@ func (p *Producer) settleSent(b *producerBatch, entry *inflightEntry) {
 	}
 	p.mu.Unlock()
 	b.settle(result.ack, result.err)
-}
-
-// watchSession closes the Producer as soon as its session closes, so a
-// failure or abort reaches the Producer at once (spec A8b, A8c).
-func (p *Producer) watchSession() {
-	<-p.session.closeDone
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.endLocked()
 }
 
 // endLocked closes the Producer once its session has closed, failed, or been
