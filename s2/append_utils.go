@@ -159,37 +159,32 @@ func NewTrimCommandRecord(seqNum uint64, timestamp *uint64) AppendRecord {
 	return record
 }
 
-// Calculates the metered size in bytes of an append record.
-func MeteredPayloadBytes(record AppendRecord) uint64 {
-	numHeaders := len(record.Headers)
-	headersSize := 0
-	for _, header := range record.Headers {
-		headersSize += len(header.Name) + len(header.Value)
-	}
-
-	bodySize := len(record.Body)
-	return uint64(8 + 2*numHeaders + headersSize + bodySize)
+// MeteredBytes returns the metered size of the record in bytes.
+func (r AppendRecord) MeteredBytes() uint64 {
+	return meteredRecordBytes(r.Headers, r.Body)
 }
 
-// Calculates the metered size in bytes of a sequenced record.
-func MeteredSequencedRecordBytes(record SequencedRecord) uint64 {
-	numHeaders := len(record.Headers)
-	headersSize := 0
-	for _, header := range record.Headers {
-		headersSize += len(header.Name) + len(header.Value)
-	}
-
-	bodySize := len(record.Body)
-	return uint64(8 + 2*numHeaders + headersSize + bodySize)
+// MeteredBytes returns the metered size of the record in bytes.
+func (r SequencedRecord) MeteredBytes() uint64 {
+	return meteredRecordBytes(r.Headers, r.Body)
 }
 
-// Calculates the total metered size in bytes of a batch of append records.
-func MeteredBatchBytes(records []AppendRecord) int64 {
+// MeteredBytes returns the total metered size of the batch's records in
+// bytes.
+func (i AppendInput) MeteredBytes() uint64 {
 	var total uint64
-	for _, record := range records {
-		total += MeteredPayloadBytes(record)
+	for _, record := range i.Records {
+		total += record.MeteredBytes()
 	}
-	return int64(total)
+	return total
+}
+
+func meteredRecordBytes(headers []Header, body []byte) uint64 {
+	size := 8 + 2*len(headers) + len(body)
+	for _, header := range headers {
+		size += len(header.Name) + len(header.Value)
+	}
+	return uint64(size)
 }
 
 func applyAppendSessionDefaults(opts *AppendSessionOptions) (*AppendSessionOptions, error) {

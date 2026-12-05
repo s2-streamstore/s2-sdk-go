@@ -862,7 +862,7 @@ func TestAppendSessionState(t *testing.T) {
 		}
 	}
 	record := []AppendRecord{{Body: []byte("x")}}
-	size := MeteredPayloadBytes(record[0])
+	size := record[0].MeteredBytes()
 
 	check("opened", state{open: true})
 	first, err := session.Submit(ctx, &AppendInput{Records: record})

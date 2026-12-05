@@ -416,11 +416,11 @@ func validateAppendInput(input *AppendInput) (int64, error) {
 		return 0, newValidationError("match_seq_num plus the number of records exceeds the largest uint64")
 	}
 
-	size := MeteredBatchBytes(input.Records)
+	size := input.MeteredBytes()
 	if size > MaxBatchMeteredBytes {
 		return 0, newValidationError(fmt.Sprintf("batch size %d bytes exceeds maximum %d bytes (1 MiB)", size, MaxBatchMeteredBytes))
 	}
-	return size, nil
+	return int64(size), nil
 }
 
 func prepareAppendInput(input *AppendInput) (*AppendInput, int64, error) {

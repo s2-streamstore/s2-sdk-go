@@ -275,7 +275,7 @@ func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome
 
 		var meteredBytes uint64
 		for _, record := range batch.Records {
-			meteredBytes += MeteredSequencedRecordBytes(record)
+			meteredBytes += record.MeteredBytes()
 		}
 		last := batch.Records[len(batch.Records)-1]
 		r.advanceState(uint64(len(batch.Records)), meteredBytes, last)

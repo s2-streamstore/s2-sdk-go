@@ -1412,8 +1412,8 @@ func TestRead_WithBytesOverMax(t *testing.T) {
 		batch2[i] = s2.AppendRecord{Body: body}
 	}
 
-	batch1Size := s2.MeteredBatchBytes(batch1)
-	batch2Size := s2.MeteredBatchBytes(batch2)
+	batch1Size := s2.AppendInput{Records: batch1}.MeteredBytes()
+	batch2Size := s2.AppendInput{Records: batch2}.MeteredBytes()
 	if batch1Size > 1024*1024 || batch2Size > 1024*1024 {
 		t.Fatalf("Each batch must be <= 1 MiB: batch1=%d batch2=%d", batch1Size, batch2Size)
 	}
@@ -1441,7 +1441,7 @@ func TestRead_WithBytesOverMax(t *testing.T) {
 
 	var totalRead uint64
 	for _, rec := range batch.Records {
-		totalRead += s2.MeteredSequencedRecordBytes(rec)
+		totalRead += rec.MeteredBytes()
 	}
 	if totalRead > 1024*1024 {
 		t.Errorf("Expected read metered bytes <= 1 MiB, got %d", totalRead)
