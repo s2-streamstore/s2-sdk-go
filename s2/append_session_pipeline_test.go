@@ -268,7 +268,7 @@ func TestAppendSessionAckBeforeFailedWriteSettlesItsBatch(t *testing.T) {
 			writer.transport.Store(transport)
 			return transport, nil
 		}
-		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryConfig})
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

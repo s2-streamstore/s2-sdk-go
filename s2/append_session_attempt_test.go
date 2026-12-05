@@ -36,7 +36,7 @@ func newRequestPerAttemptSession(t *testing.T, ctx context.Context) (*AppendSess
 		}
 		return current
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestAppendSession_SessionClosedOutcomeCountsAttemptsOnce(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return nil, &ServerError{Status: 503, Code: "unavailable", Message: "try later"}
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

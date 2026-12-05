@@ -136,12 +136,12 @@ func TestInvalidSettingsFailConstruction(t *testing.T) {
 	}
 
 	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
-	_, err := client.Basin("my-basin").Stream("s").AppendSession(context.Background(), &AppendSessionOptions{
+	stream, err := client.Basin("my-basin").StreamWithOptions("s", &StreamOptions{
 		RetryConfig: &RetryConfig{MinBaseDelay: Ptr(2 * time.Second)},
 	})
 	var validationErr *ValidationError
-	if !errors.As(err, &validationErr) {
-		t.Fatalf("append session with min delay above the client's max: expected ValidationError, got %v", err)
+	if stream != nil || !errors.As(err, &validationErr) {
+		t.Fatalf("stream with min delay above the client's max: expected ValidationError, got %v, %v", stream, err)
 	}
 }
 

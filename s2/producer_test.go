@@ -244,7 +244,7 @@ func TestAppendsAreSentInAcceptanceOrder(t *testing.T) {
 		defer cancel()
 		w := newWireRecorder(t)
 		stream, acks := newRecordedStream(w)
-		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: &RetryConfig{MaxAttempts: 1}})
+		session, err := withRetry(t, stream, &RetryConfig{MaxAttempts: 1}).AppendSession(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,12 +268,11 @@ func TestAppendsAreSentInAcceptanceOrder(t *testing.T) {
 		defer cancel()
 		w := newWireRecorder(t)
 		stream, acks := newRecordedStream(w)
-		producer, err := stream.Producer(ctx, &ProducerOptions{
+		producer, err := withRetry(t, stream, &RetryConfig{MaxAttempts: 1}).Producer(ctx, &ProducerOptions{
 			Linger:          Ptr(time.Hour),
 			MaxBatchRecords: 2,
 			FencingToken:    Ptr("f"),
 			MatchSeqNum:     Uint64(5),
-			RetryConfig:     &RetryConfig{MaxAttempts: 1},
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -164,7 +164,7 @@ func TestAppendSessionIgnoresLateAckFromEndedRequest(t *testing.T) {
 			return transport, nil
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryConfig})
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -256,7 +256,7 @@ func TestAppendSessionTimesEveryBatchSentBeforeResponse(t *testing.T) {
 		stream.basinClient.requestTimeout = requestTimeout
 		retryConfig := &RetryConfig{MaxAttempts: 1}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryConfig})
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -317,7 +317,7 @@ func TestAppendSessionResponseAfterRequestTimeoutIsATimeout(t *testing.T) {
 		stream.basinClient.requestTimeout = requestTimeout
 		retryConfig := &RetryConfig{MaxAttempts: 1}
 		ctx, cancel := context.WithCancel(context.Background())
-		session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryConfig})
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -192,7 +192,7 @@ func MeteredBatchBytes(records []AppendRecord) int64 {
 	return int64(total)
 }
 
-func applyAppendSessionDefaults(opts *AppendSessionOptions, baseRetry *RetryConfig) (*AppendSessionOptions, error) {
+func applyAppendSessionDefaults(opts *AppendSessionOptions) (*AppendSessionOptions, error) {
 	if opts == nil {
 		opts = &AppendSessionOptions{}
 	} else {
@@ -205,15 +205,6 @@ func applyAppendSessionDefaults(opts *AppendSessionOptions, baseRetry *RetryConf
 	} else if opts.MaxUnackedBytes < minInflightBytes {
 		return nil, newValidationError(fmt.Sprintf("MaxUnackedBytes must be at least %d", minInflightBytes))
 	}
-
-	if baseRetry == nil {
-		baseRetry = DefaultRetryConfig
-	}
-	retryConfig, err := resolveRetryConfig(baseRetry, opts.RetryConfig)
-	if err != nil {
-		return nil, err
-	}
-	opts.RetryConfig = retryConfig
 
 	return opts, nil
 }

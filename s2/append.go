@@ -66,7 +66,7 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 		compression: s.basinClient.compression,
 	}
 
-	ack, err := withAppendRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*AppendAck, error) {
+	ack, err := withAppendRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (*AppendAck, error) {
 		var pbAck pb.AppendAck
 		if err := httpClient.requestProto(
 			ctx,

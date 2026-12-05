@@ -436,7 +436,7 @@ func newFreshRequestSession(t *testing.T, ctx context.Context, retryCfg *RetryCo
 		transports <- transport
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -839,7 +839,7 @@ func TestAppendSessionState(t *testing.T) {
 	}
 	sessionCtx, abort := context.WithCancel(ctx)
 	defer abort()
-	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(sessionCtx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

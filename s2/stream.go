@@ -20,11 +20,13 @@ import (
 )
 
 type StreamClient struct {
-	name                 StreamName
-	basinClient          *BasinClient
-	logger               *slog.Logger
-	encryptionKey        *EncryptionKey
-	streamConfig         *StreamConfig
+	name          StreamName
+	basinClient   *BasinClient
+	logger        *slog.Logger
+	encryptionKey *EncryptionKey
+	streamConfig  *StreamConfig
+	// Overrides the basin's retry configuration when set.
+	retryConfig          *RetryConfig
 	appendSessionFactory func(ctx context.Context) (*transportAppendSession, error)
 	// Set when the basin or stream name is invalid; calls fail with it
 	// before sending.
@@ -55,6 +57,9 @@ type StreamOptions struct {
 	// session. Unset fields inherit the basin's default stream configuration.
 	// Ignored if the stream already exists.
 	StreamConfig *StreamConfig
+	// Retry configuration for calls and sessions on this stream handle.
+	// Fields left unset keep the client's values.
+	RetryConfig *RetryConfig
 }
 
 // StreamWithOptions returns a handle for the named stream with the given
@@ -78,7 +83,34 @@ func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*
 		return nil, err
 	}
 	s.streamConfig = cloneStreamConfigPtr(opts.StreamConfig)
-	return s, nil
+	return s.withRetryConfig(opts.RetryConfig)
+}
+
+// withRetryConfig returns a copy of the handle whose retry configuration is
+// its own with each field that override sets replaced.
+func (s *StreamClient) withRetryConfig(override *RetryConfig) (*StreamClient, error) {
+	if override == nil {
+		return s, nil
+	}
+	resolved, err := resolveRetryConfig(s.retry(), override)
+	if err != nil {
+		return nil, err
+	}
+	derived := *s
+	derived.retryConfig = resolved
+	return &derived, nil
+}
+
+// retry returns the retry configuration for calls on the handle.
+func (s *StreamClient) retry() *RetryConfig {
+	switch {
+	case s.retryConfig != nil:
+		return s.retryConfig
+	case s.basinClient.retryConfig != nil:
+		return s.basinClient.retryConfig
+	default:
+		return DefaultRetryConfig
+	}
 }
 
 func (s *StreamClient) Name() StreamName {
@@ -128,7 +160,7 @@ func (s *StreamClient) CheckTail(ctx context.Context) (*TailResponse, error) {
 
 	path := fmt.Sprintf("/streams/%s/records/tail", url.PathEscape(string(s.name)))
 
-	return withRetries(ctx, op, s.basinClient.retryConfig, s.logger, func(ctx context.Context) (*TailResponse, error) {
+	return withRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (*TailResponse, error) {
 		httpClient := &httpClient{
 			client:      s.basinClient.httpClient,
 			baseURL:     s.basinClient.baseURL,

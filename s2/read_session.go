@@ -134,14 +134,7 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 		return nil, newValidationError("read session bytes must be at least 1")
 	}
 
-	var retryCfg *RetryConfig
-	if s.basinClient.retryConfig != nil {
-		cfgCopy := *s.basinClient.retryConfig
-		retryCfg = &cfgCopy
-	} else if DefaultRetryConfig != nil {
-		cfgCopy := *DefaultRetryConfig
-		retryCfg = &cfgCopy
-	}
+	retryCfg := s.retry()
 
 	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	ctx, releaseClient, err := op.life.bind(ctx)
@@ -213,11 +206,7 @@ func (r *streamReader) closeAttempt() {
 }
 
 func (r *streamReader) maxAttempts() int {
-	cfg := r.retryConfig
-	if cfg == nil {
-		cfg = DefaultRetryConfig
-	}
-	return max(cfg.MaxAttempts, 1)
+	return max(r.retryConfig.MaxAttempts, 1)
 }
 
 // attemptLimit is the retry budget for logs.
@@ -406,11 +395,7 @@ func (r *streamReader) attemptEnded(err error) {
 		r.end(r.op.fail(err, r.attempts))
 		return
 	}
-	cfg := r.retryConfig
-	if cfg == nil {
-		cfg = DefaultRetryConfig
-	}
-	r.backoff = retryDelay(cfg, r.attempts, err)
+	r.backoff = retryDelay(r.retryConfig, r.attempts, err)
 	logDebug(r.logger, "s2 read session retrying",
 		"stream", string(r.streamClient.name),
 		"consecutive_failures", r.attempts,

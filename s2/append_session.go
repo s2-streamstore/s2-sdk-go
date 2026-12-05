@@ -96,7 +96,7 @@ func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOpt
 	if err := s.invalidErr; err != nil {
 		return nil, op.fail(err, 0)
 	}
-	opts, err := applyAppendSessionDefaults(opts, s.basinClient.retryConfig)
+	opts, err := applyAppendSessionDefaults(opts)
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
@@ -685,7 +685,7 @@ func (r *AppendSession) processInflightQueue() {
 }
 
 func (r *AppendSession) handleSessionStartError(err error) {
-	maxAttempts := r.options.RetryConfig.MaxAttempts
+	maxAttempts := r.streamClient.retry().MaxAttempts
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
@@ -1238,7 +1238,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 		return
 	}
 
-	maxAttempts := r.options.RetryConfig.MaxAttempts
+	maxAttempts := r.streamClient.retry().MaxAttempts
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
@@ -1401,7 +1401,7 @@ func (r *AppendSession) scheduleRetry(err error) {
 	attempt := r.currentAttempt
 	r.stateMu.RUnlock()
 
-	delay := retryDelay(r.options.RetryConfig, attempt, err)
+	delay := retryDelay(r.streamClient.retry(), attempt, err)
 
 	logDebug(r.streamClient.logger, "append session scheduling retry",
 		"stream", string(r.streamClient.name),
@@ -1539,7 +1539,7 @@ func (r *AppendSession) endOnAckTimeout(session *transportAppendSession) bool {
 }
 
 func (r *AppendSession) requiresNoSideEffectsRetries() bool {
-	return r.options.RetryConfig != nil && r.options.RetryConfig.AppendRetryPolicy.isNoSideEffects()
+	return r.streamClient.retry().AppendRetryPolicy.isNoSideEffects()
 }
 
 type inflightEntry struct {

@@ -48,11 +48,11 @@ type ReadOptions struct {
 type ReadRetryPolicy string
 
 const (
-	// Stop once the client's retry budget, RetryConfig.MaxAttempts, is spent
-	// (default).
+	// Stop once the stream handle's retry budget, RetryConfig.MaxAttempts,
+	// is spent (default).
 	ReadRetryPolicyBudgeted ReadRetryPolicy = "budgeted"
 	// Ignore RetryConfig.MaxAttempts and retry every retryable failure, with
-	// the client's backoff, until the read succeeds, a failure is not
+	// the stream handle's backoff, until the read succeeds, a failure is not
 	// retryable, ctx is canceled, or the client or session is closed.
 	ReadRetryPolicyUnbounded ReadRetryPolicy = "unbounded"
 )
@@ -138,7 +138,7 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 	}
 
 	unbounded := opts != nil && opts.RetryPolicy == ReadRetryPolicyUnbounded
-	batch, err := withReadRetries(ctx, op, s.basinClient.retryConfig, s.logger, unbounded, func(ctx context.Context) (*ReadBatch, error) {
+	batch, err := withReadRetries(ctx, op, s.retry(), s.logger, unbounded, func(ctx context.Context) (*ReadBatch, error) {
 		httpClient := &httpClient{
 			client:      client,
 			baseURL:     s.basinClient.baseURL,

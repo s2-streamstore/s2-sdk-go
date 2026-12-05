@@ -173,7 +173,7 @@ func TestAppendSession_RetryAfterSendError(t *testing.T) {
 		return session, nil
 	}
 
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("append session failed: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestAppendSession_MaxAttemptsExhausted(t *testing.T) {
 		return newTransportSession(stream, &signalWriteCloser{err: errors.New("boom")}), nil
 	}
 
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("append session failed: %v", err)
 	}
@@ -292,7 +292,7 @@ func TestAppendSession_CloseDrainsInflight(t *testing.T) {
 		return transport, nil
 	}
 
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("append session failed: %v", err)
 	}
@@ -378,7 +378,7 @@ func TestAppendSession_CloseRejectsNewSubmits(t *testing.T) {
 		return newTransportSession(stream, &signalWriteCloser{}), nil
 	}
 
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("append session failed: %v", err)
 	}
@@ -411,7 +411,7 @@ func TestAppendSession_CloseRejectsLateReservedEnqueue(t *testing.T) {
 		return newTransportSession(stream, &signalWriteCloser{}), nil
 	}
 
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("append session failed: %v", err)
 	}
@@ -517,7 +517,7 @@ func TestAppendSession_CloseDuringRetry(t *testing.T) {
 		return transport, nil
 	}
 
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("append session failed: %v", err)
 	}
@@ -579,7 +579,7 @@ func TestAppendSession_NoSideEffectsWithMatchSeqNumDoesNotRetryWhenEffectSignall
 		return transport, nil
 	}
 
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("append session failed: %v", err)
 	}
@@ -643,7 +643,7 @@ func TestAppendSession_NoSideEffectsRetriesWhenEffectNotSignalled(t *testing.T) 
 		return transport, nil
 	}
 
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("append session failed: %v", err)
 	}
@@ -702,7 +702,7 @@ func TestAppendSession_AbortFailsSentBatchWithAbortedError(t *testing.T) {
 	}
 
 	sessionCtx, abort := context.WithCancel(ctx)
-	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(sessionCtx, nil)
 	if err != nil {
 		t.Fatalf("append session failed: %v", err)
 	}
@@ -766,7 +766,7 @@ func TestAppendSessionNoSideEffectsRetriesDefiniteErrorWithPipelinedBatches(t *t
 		return transport, nil
 	}
 
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("append session failed: %v", err)
 	}
@@ -833,7 +833,7 @@ func TestAppendSession_HandleSessionErrorIsIdempotentAcrossConcurrentCalls(t *te
 		return newTransportSession(stream, &signalWriteCloser{}), nil
 	}
 
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatalf("AppendSession: %v", err)
 	}
@@ -935,7 +935,7 @@ func TestAppendSession_WriteUnblockedByTerminalErrorUsesServerError(t *testing.T
 	failed := newTransportSession(stream, writer)
 	session := &AppendSession{
 		streamClient:   stream,
-		options:        &AppendSessionOptions{RetryConfig: retryCfg},
+		options:        &AppendSessionOptions{},
 		capacity:       newCapacityTracker(1024),
 		sessionRefs:    make(map[*transportAppendSession]int),
 		currentSession: failed,
@@ -1022,7 +1022,7 @@ func TestAppendSession_PersistentDrainExhaustsRetries(t *testing.T) {
 		transport.reportError(&ServerError{Status: 503, Code: "server_draining"})
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1065,7 +1065,7 @@ func TestAppendSession_NoSideEffectsRetriesRefusedConnection(t *testing.T) {
 		transports <- transport
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1183,7 +1183,7 @@ func TestAppendSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 			basin.client = &Client{streamingClient: &http.Client{Transport: rt}}
 			stream := &StreamClient{name: StreamName("test"), basinClient: basin}
 
-			session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+			session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1222,7 +1222,7 @@ func TestAppendSession_OverlappingAckIsProtocolError(t *testing.T) {
 		transports <- tr
 		return tr, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1271,7 +1271,7 @@ func TestAppendSessionUploadStallTimesOut(t *testing.T) {
 	stream.basinClient.requestTimeout = 50 * time.Millisecond
 	cfg := &RetryConfig{MaxAttempts: 1, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
 
-	session, err := stream.AppendSession(context.Background(), &AppendSessionOptions{RetryConfig: cfg})
+	session, err := withRetry(t, stream, cfg).AppendSession(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("open append session: %v", err)
 	}
@@ -1332,7 +1332,7 @@ func TestAppendSessionUploadStallTimesOutAfterEarlierAck(t *testing.T) {
 		return transport, nil
 	}
 
-	session, err := stream.AppendSession(context.Background(), &AppendSessionOptions{RetryConfig: cfg})
+	session, err := withRetry(t, stream, cfg).AppendSession(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("open append session: %v", err)
 	}
@@ -1391,7 +1391,7 @@ func testAppendSessionAckTimerTimesOldestBatch(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return transport, nil
 	}
-	session, err := stream.AppendSession(context.Background(), &AppendSessionOptions{RetryConfig: cfg})
+	session, err := withRetry(t, stream, cfg).AppendSession(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("open append session: %v", err)
 	}
@@ -1631,7 +1631,7 @@ func checkSecondSessionAck(t *testing.T, secondAck *AppendAck) {
 		transports <- transport
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{RetryConfig: retryCfg})
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

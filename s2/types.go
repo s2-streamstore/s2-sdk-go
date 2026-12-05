@@ -767,18 +767,12 @@ type ProducerOptions struct {
 	// batch, that may await acks before Submit waits for capacity. Defaults to
 	// 5 MiB; must be at least 1 MiB and at least twice MaxBatchBytes.
 	MaxUnackedBytes uint64
-	// Retry configuration for the session. Fields left unset keep the
-	// client's values.
-	RetryConfig *RetryConfig
 }
 
 type AppendSessionOptions struct {
 	// Metered bytes of accepted batches that may await acks before Submit
 	// waits for capacity. Defaults to 5 MiB; must be at least 1 MiB.
 	MaxUnackedBytes uint64
-	// Retry configuration for this session. Fields left unset keep the
-	// client's values.
-	RetryConfig *RetryConfig
 }
 
 type ListAccessTokensArgs struct {

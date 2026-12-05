@@ -249,7 +249,7 @@ func newAppendAckDrainSession(t *testing.T, retryCfg *RetryConfig, count int) (*
 	t.Cleanup(func() { transport.Close() })
 	session := &AppendSession{
 		streamClient:   stream,
-		options:        &AppendSessionOptions{RetryConfig: retryCfg},
+		options:        &AppendSessionOptions{},
 		capacity:       newCapacityTracker(1024),
 		sessionRefs:    make(map[*transportAppendSession]int),
 		currentSession: transport,

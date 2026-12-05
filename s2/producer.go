@@ -80,7 +80,7 @@ func (s *StreamClient) Producer(ctx context.Context, opts *ProducerOptions) (*Pr
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
-	sessionOpts, err = applyAppendSessionDefaults(sessionOpts, s.basinClient.retryConfig)
+	sessionOpts, err = applyAppendSessionDefaults(sessionOpts)
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
@@ -121,7 +121,6 @@ func applyProducerDefaults(opts *ProducerOptions) (batchingConfig, *AppendSessio
 	}
 	return config, &AppendSessionOptions{
 		MaxUnackedBytes: maxUnackedBytes,
-		RetryConfig:     opts.RetryConfig,
 	}, nil
 }
 
