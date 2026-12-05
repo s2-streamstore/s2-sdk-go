@@ -53,8 +53,8 @@ func main() {
 	{
 		// ANCHOR: simple-read
 		batch, _ := stream.Read(ctx, &s2.ReadOptions{
-			SeqNum: s2.Uint64(0),
-			Count:  s2.Uint64(100),
+			Start: s2.ReadFromSeqNum(0),
+			Count: s2.Uint64(100),
 		})
 
 		for _, record := range batch.Records {
@@ -119,7 +119,7 @@ func main() {
 
 	// ANCHOR: read-session
 	readSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),
+		Start: s2.ReadFromSeqNum(0),
 	})
 	defer readSession.Close()
 
@@ -135,7 +135,7 @@ func main() {
 	// ANCHOR: read-session-tail-offset
 	// Start reading from 10 records before the current tail
 	tailOffsetSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		TailOffset: s2.Uint64(10),
+		Start: s2.ReadFromTailOffset(10),
 	})
 	defer tailOffsetSession.Close()
 
@@ -149,7 +149,7 @@ func main() {
 	// Start reading from a specific timestamp
 	oneHourAgo := uint64(time.Now().Add(-time.Hour).UnixMilli())
 	timestampSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		Timestamp: &oneHourAgo,
+		Start: s2.ReadFromTimestamp(oneHourAgo),
 	})
 	defer timestampSession.Close()
 
@@ -163,8 +163,8 @@ func main() {
 	// Read records until a specific timestamp
 	oneHourAgo = uint64(time.Now().Add(-time.Hour).UnixMilli())
 	untilSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),
-		Until:  &oneHourAgo,
+		Start: s2.ReadFromSeqNum(0),
+		Until: &oneHourAgo,
 	})
 	defer untilSession.Close()
 
@@ -177,8 +177,8 @@ func main() {
 	// ANCHOR: read-session-wait
 	// Read all available records, and once reaching the current tail, wait an additional 30 seconds for new ones
 	waitSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),
-		Wait:   s2.Uint32(30),
+		Start: s2.ReadFromSeqNum(0),
+		Wait:  s2.Uint32(30),
 	})
 	defer waitSession.Close()
 

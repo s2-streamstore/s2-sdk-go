@@ -47,11 +47,8 @@ func TestReadSessionBuildAttemptOptions_AdjustsLimits(t *testing.T) {
 	if opts.Until == nil || *opts.Until != baseUntil {
 		t.Fatalf("expected until to remain %d, got %v", baseUntil, opts.Until)
 	}
-	if opts.SeqNum == nil || *opts.SeqNum != 7 {
-		t.Fatalf("expected seq_num 7, got %v", opts.SeqNum)
-	}
-	if opts.Timestamp != nil || opts.TailOffset != nil {
-		t.Fatalf("expected timestamp/tail_offset to be cleared when seq_num is set")
+	if opts.Start != ReadFromSeqNum(7) {
+		t.Fatalf("expected a start at seq_num 7, got %+v", opts.Start)
 	}
 }
 

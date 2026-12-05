@@ -55,7 +55,7 @@ func TestSpecVectorsErrors(t *testing.T) {
 		case "append":
 			_, err = stream.Append(context.Background(), &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
 		case "read":
-			_, err = stream.Read(context.Background(), &ReadOptions{SeqNum: Uint64(0)})
+			_, err = stream.Read(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0)})
 		default:
 			t.Fatalf("unknown call %q", c.Call)
 		}

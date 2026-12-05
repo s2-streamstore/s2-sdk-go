@@ -589,9 +589,9 @@ func TestReadSessionResumesBySeqNumAfterResolvingStart(t *testing.T) {
 	})
 	stream := newFrameServedStreamClient(rt)
 	session, err := stream.ReadSession(context.Background(), &ReadOptions{
-		Timestamp: Uint64(99),
-		Clamp:     Bool(true),
-		Wait:      Uint32(0),
+		Start: ReadFromTimestamp(99),
+		Clamp: Bool(true),
+		Wait:  Uint32(0),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1302,7 +1302,7 @@ func TestReadSessionWaitContinuesOnlyWhenCaughtUp(t *testing.T) {
 			stream := newFrameServedStreamClient(rt)
 			stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Duration(0)), MaxBaseDelay: Ptr(time.Duration(0))}
 			var err error
-			session, err = stream.ReadSession(context.Background(), &ReadOptions{SeqNum: Uint64(0), Wait: Uint32(10)})
+			session, err = stream.ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0), Wait: Uint32(10)})
 			if err != nil {
 				t.Fatalf("open read session: %v", err)
 			}
@@ -1346,7 +1346,7 @@ func TestReadSessionKnowsAnUnclampedStart(t *testing.T) {
 	rt := &staticStatusRoundTripper{status: http.StatusOK, body: behind}
 	stream := newFrameServedStreamClient(rt)
 
-	clamped, err := stream.ReadSession(context.Background(), &ReadOptions{SeqNum: Uint64(5), Clamp: Bool(true)})
+	clamped, err := stream.ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(5), Clamp: Bool(true)})
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
@@ -1355,7 +1355,7 @@ func TestReadSessionKnowsAnUnclampedStart(t *testing.T) {
 		t.Fatalf("expected a clamped start to be unknown, got %+v", pos)
 	}
 
-	session, err := stream.ReadSession(context.Background(), &ReadOptions{SeqNum: Uint64(5)})
+	session, err := stream.ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(5)})
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
@@ -1369,22 +1369,5 @@ func TestReadSessionKnowsAnUnclampedStart(t *testing.T) {
 	var protocolErr *ProtocolError
 	if !errors.As(session.Err(), &protocolErr) {
 		t.Fatalf("expected a heartbeat behind the start to fail with ProtocolError, got %v", session.Err())
-	}
-}
-
-// spec: r1 R1
-func TestReadRejectsMoreThanOneStart(t *testing.T) {
-	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("sent a request")
-		return nil, nil
-	})
-	stream := newFrameServedStreamClient(rt)
-	opts := &ReadOptions{SeqNum: Uint64(1), Timestamp: Uint64(2)}
-	var validationErr *ValidationError
-	if _, err := stream.ReadSession(context.Background(), opts); !errors.As(err, &validationErr) {
-		t.Fatalf("read session: expected ValidationError, got %v", err)
-	}
-	if _, err := stream.Read(context.Background(), opts); !errors.As(err, &validationErr) {
-		t.Fatalf("read: expected ValidationError, got %v", err)
 	}
 }

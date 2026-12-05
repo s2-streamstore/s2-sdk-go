@@ -97,7 +97,7 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 				// record is back.
 				var records []s2.SequencedRecord
 				for len(records) < len(bodies) {
-					batch, err := stream.Read(ctx, &s2.ReadOptions{SeqNum: s2.Uint64(uint64(len(records))), Count: s2.Uint64(uint64(len(bodies) - len(records)))})
+					batch, err := stream.Read(ctx, &s2.ReadOptions{Start: s2.ReadFromSeqNum(uint64(len(records))), Count: s2.Uint64(uint64(len(bodies) - len(records)))})
 					if err != nil {
 						t.Fatal(err)
 					}

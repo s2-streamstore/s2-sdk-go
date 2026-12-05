@@ -87,7 +87,7 @@ func TestReadReturnsTheBatchAsSent(t *testing.T) {
 				return okResponse(req, bytes.NewReader(body)), nil
 			})
 			stream := newUnaryTestStreamClient(&http.Client{Transport: rt}, 1)
-			got, err := stream.Read(context.Background(), &ReadOptions{SeqNum: Uint64(7)})
+			got, err := stream.Read(context.Background(), &ReadOptions{Start: ReadFromSeqNum(7)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -447,13 +447,13 @@ func TestRecordsRoundTripUnchangedOnEveryTransport(t *testing.T) {
 		t.Fatalf("append: %v", err)
 	}
 
-	batch, err := stream.Read(ctx, &ReadOptions{SeqNum: Uint64(0)})
+	batch, err := stream.Read(ctx, &ReadOptions{Start: ReadFromSeqNum(0)})
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
 	assertSameRecords(t, "read", batch.Records, want)
 
-	session, err := stream.ReadSession(ctx, &ReadOptions{SeqNum: Uint64(0), Count: Uint64(uint64(len(want)))})
+	session, err := stream.ReadSession(ctx, &ReadOptions{Start: ReadFromSeqNum(0), Count: Uint64(uint64(len(want)))})
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
@@ -480,5 +480,31 @@ func assertSameRecords(t *testing.T, call string, got, want []SequencedRecord) {
 	}
 	if !same {
 		t.Fatalf("%s returned %+v, want %+v", call, got, want)
+	}
+}
+
+// spec: r1 R1
+func TestReadSendsOnlyTheChosenStart(t *testing.T) {
+	for _, tc := range []struct {
+		start ReadStart
+		query string
+	}{
+		{ReadStart{}, ""},
+		{ReadFromSeqNum(5), "seq_num=5"},
+		{ReadFromTimestamp(6), "timestamp=6"},
+		{ReadFromTailOffset(7), "tail_offset=7"},
+	} {
+		var query string
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			query = req.URL.RawQuery
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody, Request: req}, nil
+		})
+		stream := newTestStreamClientWithTransport(rt)
+		if _, err := stream.Read(context.Background(), &ReadOptions{Start: tc.start}); err != nil {
+			t.Fatal(err)
+		}
+		if query != tc.query {
+			t.Errorf("start %+v: got query %q, want %q", tc.start, query, tc.query)
+		}
 	}
 }

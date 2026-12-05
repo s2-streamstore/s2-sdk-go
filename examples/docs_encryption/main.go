@@ -72,8 +72,8 @@ func main() {
 		})
 
 		batch, _ := stream.Read(ctx, &s2.ReadOptions{
-			SeqNum: s2.Uint64(0),
-			Count:  s2.Uint64(10),
+			Start: s2.ReadFromSeqNum(0),
+			Count: s2.Uint64(10),
 		})
 		// ANCHOR_END: append-read
 

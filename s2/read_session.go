@@ -158,9 +158,9 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 	// Its timestamp stays 0, so validation checks no timestamp until a
 	// record or heartbeat arrives. Other starts stay unknown until the
 	// server reports a position.
-	if opts != nil && opts.SeqNum != nil && (opts.Clamp == nil || !*opts.Clamp) {
-		r.nextSeq, r.hasNextSeq = *opts.SeqNum, true
-		r.position = &StreamPosition{SeqNum: *opts.SeqNum}
+	if seqNum, ok := opts.startSeqNum(); ok && (opts.Clamp == nil || !*opts.Clamp) {
+		r.nextSeq, r.hasNextSeq = seqNum, true
+		r.position = &StreamPosition{SeqNum: seqNum}
 	}
 	// A session that is closed or aborted while nobody iterates it stops
 	// watching the client right away.

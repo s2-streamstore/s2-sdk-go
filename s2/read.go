@@ -17,13 +17,57 @@ import (
 // It's a variable so tests can shorten it.
 var tailWatchdogTimeout = 20 * time.Second
 
+// ReadStart is where a read starts: a sequence number, a timestamp, or a
+// number of records before the tail. The zero value sets no start, so the
+// read starts at the tail.
+type ReadStart struct {
+	kind  readStartKind
+	value uint64
+}
+
+type readStartKind uint8
+
+const (
+	readStartTail readStartKind = iota
+	readStartSeqNum
+	readStartTimestamp
+	readStartTailOffset
+)
+
+// ReadFromSeqNum starts a read at a sequence number.
+func ReadFromSeqNum(seqNum uint64) ReadStart {
+	return ReadStart{kind: readStartSeqNum, value: seqNum}
+}
+
+// ReadFromTimestamp starts a read at a timestamp.
+func ReadFromTimestamp(timestamp uint64) ReadStart {
+	return ReadStart{kind: readStartTimestamp, value: timestamp}
+}
+
+// ReadFromTailOffset starts a read a number of records before the tail.
+func ReadFromTailOffset(offset uint64) ReadStart {
+	return ReadStart{kind: readStartTailOffset, value: offset}
+}
+
+// SeqNum returns the sequence number the read starts at, if it starts at one.
+func (s ReadStart) SeqNum() (uint64, bool) {
+	return s.value, s.kind == readStartSeqNum
+}
+
+// Timestamp returns the timestamp the read starts at, if it starts at one.
+func (s ReadStart) Timestamp() (uint64, bool) {
+	return s.value, s.kind == readStartTimestamp
+}
+
+// TailOffset returns the number of records before the tail the read starts
+// at, if it starts at one.
+func (s ReadStart) TailOffset() (uint64, bool) {
+	return s.value, s.kind == readStartTailOffset
+}
+
 type ReadOptions struct {
-	// Start from a sequence number.
-	SeqNum *uint64 `json:"seq_num,omitempty"`
-	// Start from a timestamp.
-	Timestamp *uint64 `json:"timestamp,omitempty"`
-	// Start from number of records before the next sequence number.
-	TailOffset *uint64 `json:"tail_offset,omitempty"`
+	// Where to start. Defaults to the tail.
+	Start ReadStart `json:"-"`
 	// Record count limit.
 	// Non-streaming reads are capped by the default limit of 1000 records.
 	Count *uint64 `json:"count,omitempty"`
@@ -62,14 +106,13 @@ func buildReadQueryParams(opts *ReadOptions) string {
 		return ""
 	}
 	params := url.Values{}
-	if opts.SeqNum != nil {
-		params.Set("seq_num", strconv.FormatUint(*opts.SeqNum, 10))
-	}
-	if opts.Timestamp != nil {
-		params.Set("timestamp", strconv.FormatUint(*opts.Timestamp, 10))
-	}
-	if opts.TailOffset != nil {
-		params.Set("tail_offset", strconv.FormatUint(*opts.TailOffset, 10))
+	switch opts.Start.kind {
+	case readStartSeqNum:
+		params.Set("seq_num", strconv.FormatUint(opts.Start.value, 10))
+	case readStartTimestamp:
+		params.Set("timestamp", strconv.FormatUint(opts.Start.value, 10))
+	case readStartTailOffset:
+		params.Set("tail_offset", strconv.FormatUint(opts.Start.value, 10))
 	}
 	if opts.Count != nil {
 		params.Set("count", strconv.FormatUint(*opts.Count, 10))
@@ -89,18 +132,17 @@ func buildReadQueryParams(opts *ReadOptions) string {
 	return params.Encode()
 }
 
+// startSeqNum returns the sequence number opts start at, if any.
+func (opts *ReadOptions) startSeqNum() (uint64, bool) {
+	if opts == nil {
+		return 0, false
+	}
+	return opts.Start.SeqNum()
+}
+
 func validateReadOptions(opts *ReadOptions) error {
 	if opts == nil {
 		return nil
-	}
-	starts := 0
-	for _, set := range []bool{opts.SeqNum != nil, opts.Timestamp != nil, opts.TailOffset != nil} {
-		if set {
-			starts++
-		}
-	}
-	if starts > 1 {
-		return newValidationError("set at most one of seq_num, timestamp, and tail_offset")
 	}
 	// Retry policies are only sent by callers, so they are closed (spec F3).
 	switch opts.RetryPolicy {
@@ -190,10 +232,7 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 	}
 
 	if hasNextSeq {
-		seq := nextSeq
-		opts.SeqNum = &seq
-		opts.Timestamp = nil
-		opts.TailOffset = nil
+		opts.Start = ReadFromSeqNum(nextSeq)
 		opts.Clamp = nil
 	}
 
@@ -237,7 +276,7 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 		}
 	}
 
-	if opts.Count == nil && opts.Bytes == nil && opts.Wait == nil && opts.SeqNum == nil && opts.Timestamp == nil && opts.TailOffset == nil && opts.Until == nil && opts.Clamp == nil {
+	if opts.Count == nil && opts.Bytes == nil && opts.Wait == nil && opts.Start == (ReadStart{}) && opts.Until == nil && opts.Clamp == nil {
 		return nil
 	}
 	return opts

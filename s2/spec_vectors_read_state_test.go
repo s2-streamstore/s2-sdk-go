@@ -127,14 +127,13 @@ func (c readStateVector) expectedRequests() int {
 func (c readStateVector) readOptions(t *testing.T) *ReadOptions {
 	t.Helper()
 	opts := &ReadOptions{Clamp: c.Start.Clamp}
-	if v := c.Start.SeqNum; v != nil {
-		opts.SeqNum = Uint64(v.uint64Value(t))
-	}
-	if v := c.Start.Timestamp; v != nil {
-		opts.Timestamp = Uint64(v.uint64Value(t))
-	}
-	if v := c.Start.TailOffset; v != nil {
-		opts.TailOffset = Uint64(v.uintValue(t, "tail_offset", 64, true))
+	switch {
+	case c.Start.SeqNum != nil:
+		opts.Start = ReadFromSeqNum(c.Start.SeqNum.uint64Value(t))
+	case c.Start.Timestamp != nil:
+		opts.Start = ReadFromTimestamp(c.Start.Timestamp.uint64Value(t))
+	case c.Start.TailOffset != nil:
+		opts.Start = ReadFromTailOffset(c.Start.TailOffset.uintValue(t, "tail_offset", 64, true))
 	}
 	if stop := c.Stop; stop != nil {
 		if v := stop.Count; v != nil {

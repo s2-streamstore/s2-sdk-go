@@ -20,8 +20,8 @@ func ExampleStreamClient_ReadSession() {
 	defer cancel()
 
 	session, err := stream.ReadSession(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),  // Start from beginning
-		Wait:   s2.Uint32(10), // Wait up to 10s for new records
+		Start: s2.ReadFromSeqNum(0), // Start from beginning
+		Wait:  s2.Uint32(10),        // Wait up to 10s for new records
 	})
 	if err != nil {
 		log.Fatalf("open read session: %v", err)
@@ -474,8 +474,8 @@ func ExampleStreamClient_Read() {
 	ctx := context.Background()
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		SeqNum: s2.Uint64(0),
-		Count:  s2.Uint64(100),
+		Start: s2.ReadFromSeqNum(0),
+		Count: s2.Uint64(100),
 	})
 	if err != nil {
 		log.Fatalf("read: %v", err)

@@ -24,7 +24,7 @@ func TestLiteProxy(t *testing.T) {
 	if ack.Start.SeqNum != 0 || ack.End.SeqNum != 1 {
 		t.Fatalf("unexpected ack: %+v", ack)
 	}
-	batch, err := stream.Read(ctx, &s2.ReadOptions{SeqNum: s2.Uint64(0)})
+	batch, err := stream.Read(ctx, &s2.ReadOptions{Start: s2.ReadFromSeqNum(0)})
 	if err != nil {
 		t.Fatal(err)
 	}

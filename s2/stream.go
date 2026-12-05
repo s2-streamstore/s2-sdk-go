@@ -544,18 +544,6 @@ func cloneReadSessionOptions(opts *ReadOptions) *ReadOptions {
 
 	clone := *opts
 
-	if opts.SeqNum != nil {
-		val := *opts.SeqNum
-		clone.SeqNum = &val
-	}
-	if opts.Timestamp != nil {
-		val := *opts.Timestamp
-		clone.Timestamp = &val
-	}
-	if opts.TailOffset != nil {
-		val := *opts.TailOffset
-		clone.TailOffset = &val
-	}
 	if opts.Count != nil {
 		val := *opts.Count
 		clone.Count = &val

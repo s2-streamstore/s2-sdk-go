@@ -239,7 +239,7 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 				}
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header), Request: req}, nil
 			})
-			session, err := newScriptedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{SeqNum: Uint64(0), Count: Uint64(4)})
+			session, err := newScriptedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0), Count: Uint64(4)})
 			if err != nil {
 				t.Fatal(err)
 			}

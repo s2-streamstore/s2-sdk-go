@@ -69,13 +69,13 @@ func TestSpecVectorsNumbers(t *testing.T) {
 
 		case "read.start.seq_num":
 			v := c.Value.uint64Value(t)
-			read(&ReadOptions{SeqNum: &v})
+			read(&ReadOptions{Start: ReadFromSeqNum(v)})
 		case "read.start.timestamp":
 			v := c.Value.uint64Value(t)
-			read(&ReadOptions{Timestamp: &v})
+			read(&ReadOptions{Start: ReadFromTimestamp(v)})
 		case "read.start.tail_offset":
 			v := c.Value.uintValue(t, "ReadOptions.TailOffset", 64, want == outcomeValid)
-			read(&ReadOptions{TailOffset: &v})
+			read(&ReadOptions{Start: ReadFromTailOffset(v)})
 		case "read.stop.count":
 			v := c.Value.uint64Value(t)
 			read(&ReadOptions{Count: &v})
