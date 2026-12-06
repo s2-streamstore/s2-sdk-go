@@ -52,9 +52,9 @@ func (b *BasinClient) Stream(name StreamName) *StreamClient {
 type StreamOptions struct {
 	// Client-supplied encryption key material for append and read operations.
 	EncryptionKey *EncryptionKey
-	// Stream configuration to apply if the stream is created on append or
-	// read. Sent on every append and read, including each request of a
-	// session. Unset fields inherit the basin's default stream configuration.
+	// Stream configuration to apply if the stream is created on append, read,
+	// or check-tail. Sent on every append, read and check-tail, including
+	// each request of a session. Unset fields inherit the basin's default stream configuration.
 	// Ignored if the stream already exists.
 	StreamConfig *StreamConfig
 	// Retry configuration for calls and sessions on this stream handle.
@@ -159,6 +159,15 @@ func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 	}
 
 	path := fmt.Sprintf("/streams/%s/records/tail", url.PathEscape(string(s.name)))
+	// The stream config applies if the call creates the stream (spec C4).
+	var headers map[string]string
+	if s.streamConfig != nil {
+		encoded, err := marshalRequestJSON(s.streamConfig, "stream config")
+		if err != nil {
+			return StreamPosition{}, op.fail(err, 0)
+		}
+		headers = map[string]string{s2StreamConfigHeader: string(encoded)}
+	}
 
 	return withRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (StreamPosition, error) {
 		httpClient := &httpClient{
@@ -171,7 +180,7 @@ func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 		}
 
 		var result tailResponse
-		if err := httpClient.request(ctx, "GET", path, nil, &result); err != nil {
+		if err := httpClient.requestWithHeaders(ctx, "GET", path, nil, &result, headers); err != nil {
 			return StreamPosition{}, err
 		}
 

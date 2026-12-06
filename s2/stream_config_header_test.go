@@ -278,3 +278,61 @@ func newTestStreamClientWithTransport(rt http.RoundTripper) *StreamClient {
 
 	return basin.Stream("test")
 }
+
+// spec: r1 C4
+func TestCheckTailSendsStreamConfigButNotEncryptionKey(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config *StreamConfig
+		header string
+	}{
+		{name: "config", config: testStreamConfig(), header: testStreamConfigHeader},
+		{name: "no config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
+			var requests []*http.Request
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests = append(requests, req)
+				status, body := http.StatusOK, `{"tail":{"seq_num":1,"timestamp":2}}`
+				if len(requests) == 1 {
+					status, body = http.StatusServiceUnavailable, ""
+				}
+				return &http.Response{
+					StatusCode: status,
+					Body:       io.NopCloser(bytes.NewReader([]byte(body))),
+					Header:     make(http.Header),
+					Request:    req,
+				}, nil
+			})
+			client.httpClient = &http.Client{Transport: rt}
+			client.streamingClient = &http.Client{Transport: rt}
+			key, err := NewEncryptionKey("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := client.Basin("my-basin").StreamWithOptions("s", &StreamOptions{
+				EncryptionKey: &key,
+				StreamConfig:  tc.config,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := stream.CheckTail(context.Background()); err != nil {
+				t.Fatalf("check tail: %v", err)
+			}
+			if len(requests) != 2 {
+				t.Fatalf("got %d requests, want 2", len(requests))
+			}
+			for i, req := range requests {
+				if got := req.Header.Get(s2StreamConfigHeader); got != tc.header {
+					t.Errorf("request %d: stream config header %q, want %q", i+1, got, tc.header)
+				}
+				if _, present := req.Header[http.CanonicalHeaderKey(s2EncryptionKeyHeader)]; present {
+					t.Errorf("request %d: sent the encryption key", i+1)
+				}
+			}
+		})
+	}
+}
