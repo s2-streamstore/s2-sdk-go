@@ -359,21 +359,11 @@ func TestReadSessionDecodesCompressedErrorResponse(t *testing.T) {
 
 func TestReadSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 	oversizedPayload := make([]byte, internalframing.MaxDecompressedSize+1)
-	oversizedGzip, err := internalframing.Compress(oversizedPayload, internalframing.CompressionGzip)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	tests := []struct {
 		name   string
 		status int
-		header http.Header
 		body   []byte
-		// redirect sends the response through userAgentRoundTripper, which
-		// fails a 3xx inside RoundTrip, so the error arrives in a *url.Error.
-		redirect bool
-		// afterTimeout answers only once the request timer has fired.
-		afterTimeout bool
 	}{
 		{
 			name:   "oversized s2s frame header",
@@ -395,55 +385,22 @@ func TestReadSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 			status: http.StatusOK,
 			body:   internalframing.CreateFrame(oversizedPayload, false, internalframing.CompressionGzip),
 		},
-		{
-			name:   "oversized compressed 500 error response",
-			status: http.StatusInternalServerError,
-			header: http.Header{"Content-Encoding": {"gzip"}},
-			body:   oversizedGzip,
-		},
-		{
-			name:     "oversized compressed redirect response",
-			status:   http.StatusTemporaryRedirect,
-			header:   http.Header{"Content-Encoding": {"gzip"}},
-			body:     oversizedGzip,
-			redirect: true,
-		},
-		{
-			name:         "oversized compressed 500 error response after request timeout",
-			status:       http.StatusInternalServerError,
-			header:       http.Header{"Content-Encoding": {"gzip"}},
-			body:         oversizedGzip,
-			afterTimeout: true,
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
-			var rt http.RoundTripper = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
-				if tt.afterTimeout {
-					<-req.Context().Done()
-				}
-				hdr := make(http.Header)
-				if tt.header != nil {
-					hdr = tt.header.Clone()
-				}
 				return &http.Response{
 					StatusCode: tt.status,
-					Header:     hdr,
+					Header:     make(http.Header),
 					Body:       io.NopCloser(bytes.NewReader(tt.body)),
 					Request:    req,
 				}, nil
 			})
-			if tt.redirect {
-				rt = userAgentRoundTripper{base: rt}
-			}
 			stream := newFrameServedStreamClient(rt)
 			stream.basinClient.retryConfig.MaxAttempts = 3
-			if tt.afterTimeout {
-				stream.basinClient.requestTimeout = 10 * time.Millisecond
-			}
 
 			session, err := stream.ReadSession(context.Background(), nil)
 			if err != nil {

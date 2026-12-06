@@ -200,9 +200,8 @@ func parseHTTPError(resp *http.Response) error {
 	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" {
 		decompressed, err := internalframing.Decompress(body, internalframing.ParseContentEncoding(encoding))
 		if err != nil {
-			if errors.Is(err, internalframing.ErrDecompressedTooLarge) {
-				return makeProtocolError(err, "error response body decompression")
-			}
+			// A body that cannot be decompressed is treated as empty, so
+			// the call still fails with this status (spec E2).
 			return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
 		}
 		body = decompressed

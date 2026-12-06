@@ -460,3 +460,46 @@ func TestDecodeAPIError_InvalidUTF8BodyIsPlain(t *testing.T) {
 		t.Fatalf("expected a plain 412 with message \"412\", got %v", err)
 	}
 }
+
+// spec: r1 E2
+func TestDecodeAPIErrorMatchesOnlyTheErrorObject(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		body        string
+		wantCode    string
+		wantMessage string
+	}{
+		{"empty message", 429, `{"code":"rate_limited","message":""}`, "rate_limited", ""},
+		{"no code", 503, `{"message":"boom"}`, "", `{"message":"boom"}`},
+		{"null code", 503, `{"code":null,"message":"m"}`, "", `{"code":null,"message":"m"}`},
+		{"other casing", 429, `{"Code":"rate_limited","Message":"m"}`, "", `{"Code":"rate_limited","Message":"m"}`},
+		{"text body kept verbatim", 502, "  Bad Gateway\n", "", "  Bad Gateway\n"},
+		{"blank body kept verbatim", 504, "  \n", "", "  \n"},
+		{"empty body", 504, "", "", "504"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var serverErr *ServerError
+			if !errors.As(decodeAPIError(tc.status, []byte(tc.body)), &serverErr) {
+				t.Fatal("want a ServerError")
+			}
+			if serverErr.Code != tc.wantCode || serverErr.Message != tc.wantMessage {
+				t.Fatalf("got code %q message %q, want code %q message %q", serverErr.Code, serverErr.Message, tc.wantCode, tc.wantMessage)
+			}
+		})
+	}
+}
+
+func TestDecodeAPIErrorTypesA412OnlyWithOneCondition(t *testing.T) {
+	body := `{"seq_num_mismatch":1,"fencing_token_mismatch":"t"}`
+	err := decodeAPIError(http.StatusPreconditionFailed, []byte(body))
+	var seqErr *SeqNumMismatchError
+	var fenceErr *FencingTokenMismatchError
+	if errors.As(err, &seqErr) || errors.As(err, &fenceErr) {
+		t.Fatalf("got %T, want a plain ServerError", err)
+	}
+	var serverErr *ServerError
+	if !errors.As(err, &serverErr) || serverErr.Status != http.StatusPreconditionFailed || serverErr.Message != body {
+		t.Fatalf("got %v, want a 412 ServerError with the body as its message", err)
+	}
+}
