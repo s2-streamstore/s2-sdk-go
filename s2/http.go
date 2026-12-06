@@ -115,10 +115,8 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 			req.Header.Set("Content-Encoding", h.compression.ContentEncoding())
 		}
 	}
-	if result != nil {
-		if encoding := h.compression.AcceptEncoding(); encoding != "" {
-			req.Header.Set("Accept-Encoding", encoding)
-		}
+	if encoding := h.compression.AcceptEncoding(); encoding != "" {
+		req.Header.Set("Accept-Encoding", encoding)
 	}
 
 	if h.basinName != "" {

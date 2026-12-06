@@ -166,6 +166,34 @@ func TestZeroBaseDelayRetriesWithoutWaiting(t *testing.T) {
 	}
 }
 
+// spec: r1 C6
+func TestClientAdvertisesOnlyItsCompressionOnCallsWithoutAResponseBody(t *testing.T) {
+	var gotAcceptEncoding string
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotAcceptEncoding = req.Header.Get("Accept-Encoding")
+		body, err := internalframing.Compress([]byte(`{"code":"permission_denied","message":"no"}`), internalframing.CompressionZstd)
+		if err != nil {
+			return nil, err
+		}
+		header := make(http.Header)
+		header.Set("Content-Type", "application/json")
+		header.Set("Content-Encoding", CompressionZstd.ContentEncoding())
+		return &http.Response{StatusCode: http.StatusForbidden, Header: header, Body: io.NopCloser(bytes.NewReader(body)), Request: req}, nil
+	})
+	client := newTestClient(t, &ClientOptions{
+		HTTPClient:  &http.Client{Transport: rt},
+		Compression: CompressionZstd,
+	})
+	err := client.Basin("my-basin").Streams.Delete(context.Background(), "s")
+	if want := CompressionZstd.AcceptEncoding(); gotAcceptEncoding != want {
+		t.Errorf("got Accept-Encoding %q, want %q", gotAcceptEncoding, want)
+	}
+	var serverErr *ServerError
+	if !errors.As(err, &serverErr) || serverErr.Code != "permission_denied" {
+		t.Fatalf("got %v, want a ServerError with code permission_denied", err)
+	}
+}
+
 func TestClient_CompressesJSONRequests(t *testing.T) {
 	var gotContentEncoding, gotAcceptEncoding string
 	var gotBody []byte
