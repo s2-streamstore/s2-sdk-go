@@ -171,12 +171,14 @@ func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 
 	return withRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (StreamPosition, error) {
 		httpClient := &httpClient{
-			client:      s.basinClient.httpClient,
-			baseURL:     s.basinClient.baseURL,
-			accessToken: s.basinClient.accessToken,
-			logger:      s.logger,
-			basinName:   s.basinClient.basinHeaderValue(),
-			compression: s.basinClient.compression,
+			client:            s.basinClient.httpClient,
+			requestTimeout:    s.basinClient.requestTimeout,
+			connectionTimeout: s.basinClient.connectionTimeout,
+			baseURL:           s.basinClient.baseURL,
+			accessToken:       s.basinClient.accessToken,
+			logger:            s.logger,
+			basinName:         s.basinClient.basinHeaderValue(),
+			compression:       s.basinClient.compression,
 		}
 
 		var result tailResponse

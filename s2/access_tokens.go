@@ -34,11 +34,13 @@ func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAcce
 
 	return withRetries(ctx, op, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*ListAccessTokensResponse, error) {
 		httpClient := &httpClient{
-			client:      a.client.httpClient,
-			baseURL:     a.client.baseURL,
-			accessToken: a.client.accessToken,
-			logger:      a.client.logger,
-			compression: a.client.compression,
+			client:            a.client.httpClient,
+			requestTimeout:    a.client.requestTimeout,
+			connectionTimeout: a.client.connectionTimeout,
+			baseURL:           a.client.baseURL,
+			accessToken:       a.client.accessToken,
+			logger:            a.client.logger,
+			compression:       a.client.compression,
 		}
 
 		var result ListAccessTokensResponse
@@ -103,11 +105,13 @@ func (a *AccessTokensClient) Issue(ctx context.Context, args IssueAccessTokenArg
 	}
 	return withDefiniteRetries(ctx, op, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*IssueAccessTokenResponse, error) {
 		httpClient := &httpClient{
-			client:      a.client.httpClient,
-			baseURL:     a.client.baseURL,
-			accessToken: a.client.accessToken,
-			logger:      a.client.logger,
-			compression: a.client.compression,
+			client:            a.client.httpClient,
+			requestTimeout:    a.client.requestTimeout,
+			connectionTimeout: a.client.connectionTimeout,
+			baseURL:           a.client.baseURL,
+			accessToken:       a.client.accessToken,
+			logger:            a.client.logger,
+			compression:       a.client.compression,
 		}
 
 		var result IssueAccessTokenResponse
@@ -134,11 +138,13 @@ func (a *AccessTokensClient) Revoke(ctx context.Context, args RevokeAccessTokenA
 
 	_, err := withRetries(ctx, op, a.client.retryConfig, a.client.logger, func(ctx context.Context) (*struct{}, error) {
 		httpClient := &httpClient{
-			client:      a.client.httpClient,
-			baseURL:     a.client.baseURL,
-			accessToken: a.client.accessToken,
-			logger:      a.client.logger,
-			compression: a.client.compression,
+			client:            a.client.httpClient,
+			requestTimeout:    a.client.requestTimeout,
+			connectionTimeout: a.client.connectionTimeout,
+			baseURL:           a.client.baseURL,
+			accessToken:       a.client.accessToken,
+			logger:            a.client.logger,
+			compression:       a.client.compression,
 		}
 
 		err := httpClient.request(ctx, "DELETE", path, nil, nil)

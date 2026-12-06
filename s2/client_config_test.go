@@ -348,33 +348,34 @@ func TestRequestsSendSDKUserAgent(t *testing.T) {
 	}
 }
 
-// A client without its own HTTPClient sends unary calls through the shared
-// pool, which still applies RequestTimeout.
-//
 // spec: r1 T7b
-func TestDefaultClientTimesOutUnaryCalls(t *testing.T) {
-	release := make(chan struct{})
-	defer close(release)
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		<-release
+func TestRequestTimeoutAppliesToUnaryCalls(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
 	}))
 	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(true)
 	srv.Config.Protocols = protocols
 	srv.Start()
 	defer srv.Close()
 
-	client := newTestClient(t, &ClientOptions{
-		Endpoints:      &Endpoints{Account: srv.URL, Basin: srv.URL},
-		RequestTimeout: 100 * time.Millisecond,
-		RetryConfig:    &RetryConfig{MaxAttempts: 1},
-	})
-	defer client.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err := client.Locations.List(ctx)
-	var timeoutErr *TimeoutError
-	if !errors.As(err, &timeoutErr) {
-		t.Fatalf("expected TimeoutError, got %T: %v", err, err)
+	for name, httpClient := range map[string]*http.Client{"SDK pool": nil, "caller HTTPClient": {}} {
+		t.Run(name, func(t *testing.T) {
+			client := newTestClient(t, &ClientOptions{
+				Endpoints:      &Endpoints{Account: srv.URL, Basin: srv.URL},
+				HTTPClient:     httpClient,
+				RequestTimeout: 100 * time.Millisecond,
+				RetryConfig:    &RetryConfig{MaxAttempts: 1},
+			})
+			defer client.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, err := client.Locations.List(ctx)
+			var timeoutErr *TimeoutError
+			if !errors.As(err, &timeoutErr) {
+				t.Fatalf("expected TimeoutError, got %T: %v", err, err)
+			}
+		})
 	}
 }

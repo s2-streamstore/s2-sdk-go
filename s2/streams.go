@@ -34,12 +34,14 @@ func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsAr
 
 	return withRetries(ctx, op, s.basin.retryConfig, s.basin.logger, func(ctx context.Context) (*ListStreamsResponse, error) {
 		httpClient := &httpClient{
-			client:      s.basin.httpClient,
-			baseURL:     s.basin.baseURL,
-			accessToken: s.basin.accessToken,
-			logger:      s.basin.logger,
-			basinName:   s.basin.basinHeaderValue(),
-			compression: s.basin.compression,
+			client:            s.basin.httpClient,
+			requestTimeout:    s.basin.requestTimeout,
+			connectionTimeout: s.basin.connectionTimeout,
+			baseURL:           s.basin.baseURL,
+			accessToken:       s.basin.accessToken,
+			logger:            s.basin.logger,
+			basinName:         s.basin.basinHeaderValue(),
+			compression:       s.basin.compression,
 		}
 
 		var result ListStreamsResponse
@@ -97,12 +99,14 @@ func (s *StreamsClient) Create(ctx context.Context, args CreateStreamArgs) (*Str
 	}
 	return withRetries(ctx, op, s.basin.retryConfig, s.basin.logger, func(ctx context.Context) (*StreamInfo, error) {
 		httpClient := &httpClient{
-			client:      s.basin.httpClient,
-			baseURL:     s.basin.baseURL,
-			accessToken: s.basin.accessToken,
-			logger:      s.basin.logger,
-			basinName:   s.basin.basinHeaderValue(),
-			compression: s.basin.compression,
+			client:            s.basin.httpClient,
+			requestTimeout:    s.basin.requestTimeout,
+			connectionTimeout: s.basin.connectionTimeout,
+			baseURL:           s.basin.baseURL,
+			accessToken:       s.basin.accessToken,
+			logger:            s.basin.logger,
+			basinName:         s.basin.basinHeaderValue(),
+			compression:       s.basin.compression,
 		}
 
 		headers := map[string]string{
@@ -147,12 +151,14 @@ func (s *StreamsClient) Ensure(ctx context.Context, args EnsureStreamArgs) (*Ens
 	}
 	return withRetries(ctx, op, s.basin.retryConfig, s.basin.logger, func(ctx context.Context) (*EnsureStreamResponse, error) {
 		httpClient := &httpClient{
-			client:      s.basin.httpClient,
-			baseURL:     s.basin.baseURL,
-			accessToken: s.basin.accessToken,
-			logger:      s.basin.logger,
-			basinName:   s.basin.basinHeaderValue(),
-			compression: s.basin.compression,
+			client:            s.basin.httpClient,
+			requestTimeout:    s.basin.requestTimeout,
+			connectionTimeout: s.basin.connectionTimeout,
+			baseURL:           s.basin.baseURL,
+			accessToken:       s.basin.accessToken,
+			logger:            s.basin.logger,
+			basinName:         s.basin.basinHeaderValue(),
+			compression:       s.basin.compression,
 		}
 
 		var stream StreamInfo
@@ -182,12 +188,14 @@ func (s *StreamsClient) Delete(ctx context.Context, streamName StreamName) error
 
 	_, err := withRetries(ctx, op, s.basin.retryConfig, s.basin.logger, func(ctx context.Context) (*struct{}, error) {
 		httpClient := &httpClient{
-			client:      s.basin.httpClient,
-			baseURL:     s.basin.baseURL,
-			accessToken: s.basin.accessToken,
-			logger:      s.basin.logger,
-			basinName:   s.basin.basinHeaderValue(),
-			compression: s.basin.compression,
+			client:            s.basin.httpClient,
+			requestTimeout:    s.basin.requestTimeout,
+			connectionTimeout: s.basin.connectionTimeout,
+			baseURL:           s.basin.baseURL,
+			accessToken:       s.basin.accessToken,
+			logger:            s.basin.logger,
+			basinName:         s.basin.basinHeaderValue(),
+			compression:       s.basin.compression,
 		}
 
 		err := httpClient.request(ctx, "DELETE", path, nil, nil)
@@ -213,12 +221,14 @@ func (s *StreamsClient) GetConfig(ctx context.Context, streamName StreamName) (*
 
 	return withRetries(ctx, op, s.basin.retryConfig, s.basin.logger, func(ctx context.Context) (*StreamConfig, error) {
 		httpClient := &httpClient{
-			client:      s.basin.httpClient,
-			baseURL:     s.basin.baseURL,
-			accessToken: s.basin.accessToken,
-			logger:      s.basin.logger,
-			basinName:   s.basin.basinHeaderValue(),
-			compression: s.basin.compression,
+			client:            s.basin.httpClient,
+			requestTimeout:    s.basin.requestTimeout,
+			connectionTimeout: s.basin.connectionTimeout,
+			baseURL:           s.basin.baseURL,
+			accessToken:       s.basin.accessToken,
+			logger:            s.basin.logger,
+			basinName:         s.basin.basinHeaderValue(),
+			compression:       s.basin.compression,
 		}
 
 		var result StreamConfig
@@ -249,12 +259,14 @@ func (s *StreamsClient) Reconfigure(ctx context.Context, args ReconfigureStreamA
 	}
 	return withRetries(ctx, op, s.basin.retryConfig, s.basin.logger, func(ctx context.Context) (*StreamConfig, error) {
 		httpClient := &httpClient{
-			client:      s.basin.httpClient,
-			baseURL:     s.basin.baseURL,
-			accessToken: s.basin.accessToken,
-			logger:      s.basin.logger,
-			basinName:   s.basin.basinHeaderValue(),
-			compression: s.basin.compression,
+			client:            s.basin.httpClient,
+			requestTimeout:    s.basin.requestTimeout,
+			connectionTimeout: s.basin.connectionTimeout,
+			baseURL:           s.basin.baseURL,
+			accessToken:       s.basin.accessToken,
+			logger:            s.basin.logger,
+			basinName:         s.basin.basinHeaderValue(),
+			compression:       s.basin.compression,
 		}
 
 		var result StreamConfig

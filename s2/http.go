@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
 	"google.golang.org/protobuf/proto"
@@ -30,6 +31,10 @@ type httpClient struct {
 	logger      *slog.Logger
 	basinName   string
 	compression CompressionType
+	// requestTimeout and connectionTimeout bound each request (spec T7a,
+	// T7b). The client's own Timeout, if any, also applies.
+	requestTimeout    time.Duration
+	connectionTimeout time.Duration
 }
 
 type responseMeta struct {
@@ -100,9 +105,11 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	}
 
 	url := h.baseURL + path
+	reqCtx, done := withRequestTimeout(ctx, h.requestTimeout, h.connectionTimeout)
+	defer done()
 	// On the session pool, record which connection serves the request so a
 	// server_draining or hot_server response can retire it (spec T6c).
-	reqCtx, connection := capturePoisonHandle(ctx)
+	reqCtx, connection := capturePoisonHandle(reqCtx)
 	req, err := http.NewRequestWithContext(reqCtx, method, url, reqBody)
 	if err != nil {
 		return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
@@ -130,6 +137,9 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	resp, err := h.client.Do(req)
 	if err != nil {
 		logDebug(h.logger, "s2 http perform error", "error", err, "method", method, "path", path)
+		if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
+			return nil, timeoutErr
+		}
 		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 			return nil, timeoutErr
 		}
@@ -152,6 +162,9 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
 			logDebug(h.logger, "s2 http read response error", "error", err, "method", method, "path", path)
+			if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
+				return nil, timeoutErr
+			}
 			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 				return nil, timeoutErr
 			}
@@ -222,9 +235,11 @@ func (h *httpClient) requestProto(
 	}
 
 	url := h.baseURL + path
+	reqCtx, done := withRequestTimeout(ctx, h.requestTimeout, h.connectionTimeout)
+	defer done()
 	// On the session pool, record which connection serves the request so a
 	// server_draining or hot_server response can retire it (spec T6c).
-	reqCtx, connection := capturePoisonHandle(ctx)
+	reqCtx, connection := capturePoisonHandle(reqCtx)
 	req, err := http.NewRequestWithContext(reqCtx, method, url, reqBody)
 	if err != nil {
 		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
@@ -255,6 +270,9 @@ func (h *httpClient) requestProto(
 	resp, err := h.client.Do(req)
 	if err != nil {
 		logDebug(h.logger, "s2 http proto perform error", "error", err, "method", method, "path", path)
+		if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
+			return timeoutErr
+		}
 		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 			return timeoutErr
 		}
@@ -276,6 +294,9 @@ func (h *httpClient) requestProto(
 	if result != nil && resp.StatusCode != http.StatusNoContent {
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
+			if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
+				return timeoutErr
+			}
 			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 				return timeoutErr
 			}

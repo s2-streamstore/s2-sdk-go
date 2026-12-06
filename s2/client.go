@@ -37,17 +37,23 @@ type ClientOptions struct {
 	// Account and basin endpoints. Defaults to S2 Cloud: "a.s2.dev" and
 	// "{basin}.b.s2.dev".
 	Endpoints *Endpoints
-	// HTTP client used for unary requests. Sessions reuse its transport's
-	// TLS and proxy settings. If nil, unary calls share the SDK's HTTP/2
-	// connection pool with sessions, which connects directly and doesn't use
+	// HTTP client used for unary requests. RequestTimeout and
+	// ConnectionTimeout still apply to each unary request, and so does the
+	// client's own Timeout, if set. Sessions reuse its transport's TLS and
+	// proxy settings, but not its Timeout.
+	// If nil, unary calls share the SDK's HTTP/2 connection pool with
+	// sessions, which connects directly and doesn't use
 	// http.DefaultTransport or proxy environment variables.
 	HTTPClient *http.Client
 	// Retry configuration.
 	RetryConfig *RetryConfig
 	// Get SDK level logs.
 	Logger *slog.Logger
-	// Overall timeout for HTTP requests. Must not be negative.
-	// Defaults to 5 seconds.
+	// Timeout for the server to respond, timed from when a request has a
+	// connection. On a unary call it covers the whole response, plus Wait on
+	// a read. On a session it lasts until the response begins, and on an
+	// append session it also bounds each acknowledgement. Each attempt gets
+	// its own timeout. Must not be negative. Defaults to 5 seconds.
 	RequestTimeout time.Duration
 	// Timeout for establishing a connection, including any proxy CONNECT
 	// and, for HTTPS, the TLS handshake. Must not be negative.
@@ -169,7 +175,7 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	}
 	streamingClient := createStreamingClient(connectionTimeout, streamingTLSConfig, streamingProxy, life)
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: requestTimeout, Transport: streamingClient.Transport}
+		httpClient = &http.Client{Transport: streamingClient.Transport}
 	}
 
 	c := &Client{

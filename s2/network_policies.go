@@ -13,11 +13,13 @@ type NetworkPoliciesClient struct {
 
 func (n *NetworkPoliciesClient) http() *httpClient {
 	return &httpClient{
-		client:      n.client.httpClient,
-		baseURL:     n.client.baseURL,
-		accessToken: n.client.accessToken,
-		logger:      n.client.logger,
-		compression: n.client.compression,
+		client:            n.client.httpClient,
+		requestTimeout:    n.client.requestTimeout,
+		connectionTimeout: n.client.connectionTimeout,
+		baseURL:           n.client.baseURL,
+		accessToken:       n.client.accessToken,
+		logger:            n.client.logger,
+		compression:       n.client.compression,
 	}
 }
 
