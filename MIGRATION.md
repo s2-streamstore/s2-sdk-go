@@ -64,6 +64,11 @@ fmt.Println(tail.SeqNum)
 - `AppendRetryPolicyNoSideEffects` is now `"no_side_effects"`. The old value `"noSideEffects"` fails with `*ValidationError`.
 - `MeteredBytes` methods on `AppendRecord`, `AppendInput` and `SequencedRecord` replace `MeteredPayloadBytes`, `MeteredBatchBytes` and `MeteredSequencedRecordBytes`. All return `uint64`; `MeteredBatchBytes` returned `int64`. For a slice of records, write `s2.AppendInput{Records: records}.MeteredBytes()`.
 - Removed: `DefaultRetryConfig` (`New` applies the defaults), `ErrorInfo`, and the `Int32` and `Int64` helpers (use `s2.Ptr`).
+- `RequestTimeout` now starts once a call has a connection, so connecting no longer uses it up. A call that gets no connection within `ConnectionTimeout` fails with `*ConnectError`.
+- `RequestTimeout` and `ConnectionTimeout` now also apply to calls made through `ClientOptions.HTTPClient`. Before, only that client's own `Timeout` applied.
+- A `ServerError` has a `Code` only when the body is the API's error object, with string `code` and `message` fields. Any other body is the `Message` as sent, no longer trimmed.
+- `Stream` and `StreamWithOptions` now reject a stream name over 253 bytes, `"."` or `".."`. Before, they rejected only an empty name, and the server rejected the rest.
+- These inputs now fail with `*ValidationError` before a request is sent: a negative list `Limit`, a fence command with a token over 36 bytes, and an invalid basin name in an access token's scope.
 
 ## Upgrading to v0.30.0
 
