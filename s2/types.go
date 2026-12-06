@@ -679,13 +679,10 @@ func (r SequencedRecord) IsCommandRecord() bool {
 
 type ReadBatch struct {
 	// Records that are durably sequenced on the stream, retrieved based on the requested criteria.
-	// This can only be empty in response to a unary read (i.e. not SSE),
-	// if the request cannot be satisfied without violating an explicit bound (`count`, `bytes`, `until`, or `wait`).
+	// Never empty on an SSE `batch` event. On a single-batch read, empty when no records match before reaching the tail (including after `wait` elapses) or hitting a `count`, `bytes`, or `until` bound.
 	Records []SequencedRecord `json:"records"`
 	// Sequence number that will be assigned to the next record on the stream, and timestamp of the last record.
-	// Present only when reading recent records or upon reaching the tail.
-	// On a `200` unary read that reaches the tail without exhausting the effective `count` or `bytes` limit, `tail` is always populated.
-	// On a streaming read, reaching the tail without exhausting `count` or `bytes` is always signaled by either a `batch` with `tail.seq_num` one past its last record or an immediate `ping` event carrying `tail` (both when switching to live following and as a final message before `[DONE]` when ending cleanly at the tail).
+	// Included whenever a read reaches the tail without hitting a `count` or `bytes` limit (for read sessions, on the batch or a `ping` event), as well as on non-empty batches serving recent records.
 	Tail *StreamPosition `json:"tail,omitempty"`
 }
 
