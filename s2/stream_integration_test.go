@@ -19,6 +19,7 @@ const (
 	testStorageClassStandard = "standard"
 	testStorageClassExpress  = "express"
 
+	errCodeInvalid               = "invalid"
 	errCodeResourceAlreadyExists = "resource_already_exists"
 )
 
@@ -110,7 +111,7 @@ func deleteStream(ctx context.Context, basin *s2.BasinClient, name s2.StreamName
 
 func isStreamFreeTierLimitation(err error) bool {
 	var s2Err *s2.ServerError
-	if errors.As(err, &s2Err) && s2Err.Code == "invalid" {
+	if errors.As(err, &s2Err) && s2Err.Code == errCodeInvalid {
 		msg := strings.ToLower(s2Err.Message)
 		return strings.Contains(msg, "free tier")
 	}
@@ -1521,7 +1522,7 @@ func assertEmptyOrZeroLimitInvalid(t *testing.T, batch *s2.ReadBatch, err error)
 	t.Helper()
 	if err != nil {
 		var s2Err *s2.ServerError
-		if !errors.As(err, &s2Err) || s2Err.Status != 422 || s2Err.Code != "invalid" {
+		if !errors.As(err, &s2Err) || s2Err.Status != 422 || s2Err.Code != errCodeInvalid {
 			t.Fatalf("Expected empty batch or 422 invalid error, got: %v", err)
 		}
 		return

@@ -70,7 +70,7 @@ func waitForBasinActive(ctx context.Context, t *testing.T, client *s2.Client, na
 
 func isFreeTierLimitation(err error) bool {
 	var s2Err *s2.ServerError
-	if errors.As(err, &s2Err) && s2Err.Code == "invalid" {
+	if errors.As(err, &s2Err) && s2Err.Code == errCodeInvalid {
 		msg := strings.ToLower(s2Err.Message)
 		return strings.Contains(msg, "free tier")
 	}
