@@ -19,6 +19,7 @@ const (
 	testStorageClassStandard = "standard"
 	testStorageClassExpress  = "express"
 
+	errCodeInvalid               = "invalid"
 	errCodeResourceAlreadyExists = "resource_already_exists"
 )
 
@@ -110,7 +111,7 @@ func deleteStream(ctx context.Context, basin *s2.BasinClient, name s2.StreamName
 
 func isStreamFreeTierLimitation(err error) bool {
 	var s2Err *s2.ServerError
-	if errors.As(err, &s2Err) && s2Err.Code == "invalid" {
+	if errors.As(err, &s2Err) && s2Err.Code == errCodeInvalid {
 		msg := strings.ToLower(s2Err.Message)
 		return strings.Contains(msg, "free tier")
 	}
@@ -1458,7 +1459,7 @@ func TestRead_WithBytesOverMax(t *testing.T) {
 func TestRead_WithCountZero(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
-	t.Log("Testing: Read with count=0 (expect empty records)")
+	t.Log("Testing: Read with count=0 (expect 422 invalid or empty records during rollout)")
 
 	basin := getSharedBasin(t)
 	streamName := uniqueStreamName("test-rdcz")
@@ -1481,20 +1482,14 @@ func TestRead_WithCountZero(t *testing.T) {
 		Start: s2.ReadFromSeqNum(0),
 		Count: s2.Ptr[uint64](0),
 	})
-	if err != nil {
-		t.Fatalf("Read failed: %v", err)
-	}
-
-	if len(batch.Records) != 0 {
-		t.Errorf("Expected 0 records, got %d", len(batch.Records))
-	}
-	t.Log("Read returned empty records as expected")
+	assertEmptyOrZeroLimitInvalid(t, batch, err)
+	t.Log("Read with count=0 handled as expected")
 }
 
 func TestRead_WithBytesZero(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
-	t.Log("Testing: Read with bytes=0 (expect empty records)")
+	t.Log("Testing: Read with bytes=0 (expect 422 invalid or empty records during rollout)")
 
 	basin := getSharedBasin(t)
 	streamName := uniqueStreamName("test-rdbz")
@@ -1517,14 +1512,24 @@ func TestRead_WithBytesZero(t *testing.T) {
 		Start: s2.ReadFromSeqNum(0),
 		Bytes: s2.Ptr[uint64](0),
 	})
-	if err != nil {
-		t.Fatalf("Read failed: %v", err)
-	}
+	assertEmptyOrZeroLimitInvalid(t, batch, err)
+	t.Log("Read with bytes=0 handled as expected")
+}
 
+// assertEmptyOrZeroLimitInvalid accepts either a 422 invalid error (newer servers)
+// or an empty 200 batch (older servers during rollout).
+func assertEmptyOrZeroLimitInvalid(t *testing.T, batch *s2.ReadBatch, err error) {
+	t.Helper()
+	if err != nil {
+		var s2Err *s2.ServerError
+		if !errors.As(err, &s2Err) || s2Err.Status != 422 || s2Err.Code != errCodeInvalid {
+			t.Fatalf("Expected empty batch or 422 invalid error, got: %v", err)
+		}
+		return
+	}
 	if len(batch.Records) != 0 {
 		t.Errorf("Expected 0 records, got %d", len(batch.Records))
 	}
-	t.Log("Read returned empty records as expected")
 }
 
 // assertEmptyAtTail accepts either an empty 200 batch with the expected tail (newer servers)
