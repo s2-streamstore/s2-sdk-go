@@ -420,6 +420,11 @@ func validateAppendInput(input *AppendInput) (int64, error) {
 	if input.FencingToken != nil && len(*input.FencingToken) > MaxFencingTokenLength {
 		return 0, newValidationError(fmt.Sprintf("fencing token exceeds %d bytes in length", MaxFencingTokenLength))
 	}
+	for _, record := range input.Records {
+		if isFenceCommand(record) && len(record.Body) > MaxFencingTokenLength {
+			return 0, newValidationError(fmt.Sprintf("fence command token exceeds %d bytes in length", MaxFencingTokenLength))
+		}
+	}
 
 	if input.MatchSeqNum != nil && uint64(len(input.Records)) > math.MaxUint64-*input.MatchSeqNum {
 		return 0, newValidationError("match_seq_num plus the number of records exceeds the largest uint64")
@@ -430,6 +435,11 @@ func validateAppendInput(input *AppendInput) (int64, error) {
 		return 0, newValidationError(fmt.Sprintf("batch size %d bytes exceeds maximum %d bytes (1 MiB)", size, MaxBatchMeteredBytes))
 	}
 	return int64(size), nil
+}
+
+// isFenceCommand reports whether record is a fence command record.
+func isFenceCommand(record AppendRecord) bool {
+	return len(record.Headers) == 1 && len(record.Headers[0].Name) == 0 && string(record.Headers[0].Value) == "fence"
 }
 
 func prepareAppendInput(input *AppendInput) (*AppendInput, int64, error) {
