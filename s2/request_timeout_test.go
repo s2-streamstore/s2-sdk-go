@@ -1,0 +1,235 @@
+package s2
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	pb "github.com/s2-streamstore/s2-sdk-go/generated"
+	"github.com/s2-streamstore/s2-sdk-go/internal/framing"
+)
+
+// newSlowHandshakeClients returns clients of a server that takes handshake to
+// finish each TLS handshake and then answers at once. The "SDK pool" client
+// sends unary calls as New does without an HTTPClient; the "caller
+// HTTPClient" client sends them through the test server's client. Both trust
+// the test certificate.
+func newSlowHandshakeClients(t *testing.T, handshake, connectionTimeout, requestTimeout time.Duration) map[string]*Client {
+	t.Helper()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/streams/s/records/tail":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tail":{"seq_num":0,"timestamp":0}}`))
+		case "/v1/metrics":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"values":[]}`))
+		default:
+			if r.Header.Get("Content-Type") == "s2s/proto" {
+				// A read session: one heartbeat, then a clean end.
+				frame, _ := framing.MarshalProtoFrame(&pb.ReadBatch{Tail: &pb.StreamPosition{}}, framing.CompressionNone)
+				_, _ = w.Write(frame)
+				return
+			}
+			w.Header().Set("Content-Type", "application/protobuf")
+		}
+	}))
+	server.EnableHTTP2 = true
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.Listener = &slowHandshakeListener{Listener: server.Listener, delay: handshake}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	opts := func(httpClient *http.Client) *ClientOptions {
+		return &ClientOptions{
+			Endpoints:         &Endpoints{Account: server.URL, Basin: server.URL},
+			HTTPClient:        httpClient,
+			ConnectionTimeout: connectionTimeout,
+			RequestTimeout:    requestTimeout,
+			RetryConfig:       &RetryConfig{MaxAttempts: 1},
+		}
+	}
+	callerClient := newTestClient(t, opts(server.Client()))
+	// New's own unary client, on a pool that trusts the test certificate.
+	poolClient := newTestClient(t, opts(server.Client()))
+	unary := *newTestClient(t, opts(nil)).httpClient
+	unary.Transport = poolClient.streamingClient.Transport
+	poolClient.httpClient = &unary
+	for _, client := range []*Client{callerClient, poolClient} {
+		t.Cleanup(func() { _ = client.Close() })
+	}
+	return map[string]*Client{"SDK pool": poolClient, "caller HTTPClient": callerClient}
+}
+
+var slowHandshakeClientNames = []string{"SDK pool", "caller HTTPClient"}
+
+var unaryCalls = map[string]func(context.Context, *Client) error{
+	"check tail": func(ctx context.Context, c *Client) error {
+		_, err := c.Basin("my-basin").Stream("s").CheckTail(ctx)
+		return err
+	},
+	"read": func(ctx context.Context, c *Client) error {
+		_, err := c.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Count: Ptr(uint64(1))})
+		return err
+	},
+	"metrics": func(ctx context.Context, c *Client) error {
+		_, err := c.Metrics.Account(ctx, &AccountMetricsArgs{Set: AccountMetricSetActiveBasins})
+		return err
+	},
+}
+
+// spec: r1 T7a, T7b
+func TestUnaryRequestTimeoutExcludesConnecting(t *testing.T) {
+	for _, clientName := range slowHandshakeClientNames {
+		for callName, call := range unaryCalls {
+			t.Run(clientName+"/"+callName, func(t *testing.T) {
+				// A new server for each call, so each one waits for a handshake.
+				client := newSlowHandshakeClients(t, 500*time.Millisecond, 5*time.Second, 300*time.Millisecond)[clientName]
+				if err := call(context.Background(), client); err != nil {
+					t.Fatalf("call after a slow handshake: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// spec: r1 T7a
+func TestUnarySlowConnectFailsWithConnectError(t *testing.T) {
+	for _, clientName := range slowHandshakeClientNames {
+		for callName, call := range unaryCalls {
+			t.Run(clientName+"/"+callName, func(t *testing.T) {
+				// A new server for each call, so a dial an earlier call gave up
+				// on cannot serve it.
+				client := newSlowHandshakeClients(t, 600*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond)[clientName]
+				err := call(context.Background(), client)
+				var connectErr *ConnectError
+				if !errors.As(err, &connectErr) {
+					t.Fatalf("got %T (%v), want ConnectError", err, err)
+				}
+			})
+		}
+	}
+}
+
+func readSessionToEnd(t *testing.T, client *Client) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := client.Basin("my-basin").Stream("s").ReadSession(ctx, &ReadOptions{Start: ReadFromSeqNum(0), Wait: Ptr(uint32(0))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	for session.Next() {
+	}
+	return session.Err()
+}
+
+// spec: r1 T7a, T7b
+func TestReadSessionRequestTimeoutExcludesConnecting(t *testing.T) {
+	client := newSlowHandshakeClients(t, 500*time.Millisecond, 5*time.Second, 300*time.Millisecond)["SDK pool"]
+	if err := readSessionToEnd(t, client); err != nil {
+		t.Fatalf("read session after a slow handshake: %v", err)
+	}
+}
+
+// spec: r1 T7a
+func TestReadSessionSlowConnectFailsWithConnectError(t *testing.T) {
+	client := newSlowHandshakeClients(t, 600*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond)["SDK pool"]
+	err := readSessionToEnd(t, client)
+	var connectErr *ConnectError
+	if !errors.As(err, &connectErr) {
+		t.Fatalf("got %T (%v), want ConnectError", err, err)
+	}
+}
+
+// spec: r1 T7b
+func TestUnaryReadWithWaitExtendsRequestTimeout(t *testing.T) {
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+		return okResponse(req, http.NoBody), nil
+	})
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:      testEndpoints,
+		HTTPClient:     &http.Client{Transport: rt},
+		RequestTimeout: 100 * time.Millisecond,
+		RetryConfig:    &RetryConfig{MaxAttempts: 1},
+	})
+	_, err := client.Basin("my-basin").Stream("s").Read(context.Background(), &ReadOptions{Count: Ptr(uint64(1)), Wait: Ptr(uint32(1))})
+	if err != nil {
+		t.Fatalf("read with wait: %v", err)
+	}
+}
+
+// spec: r1 C8, T7
+func TestRedirectWithStalledBodyKeepsItsStatus(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://elsewhere.test/")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+		_, _ = w.Write([]byte("moved"))
+		_ = http.NewResponseController(w).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	server.Config.Protocols = protocols
+	server.Start()
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	calls := map[string]func(context.Context, *Client) error{
+		"append session": func(ctx context.Context, c *Client) error {
+			session, err := c.Basin("my-basin").Stream("s").AppendSession(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer session.Close()
+			ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+			if err != nil {
+				return err
+			}
+			_, err = ticket.Ack(ctx)
+			return err
+		},
+	}
+	for name, call := range unaryCalls {
+		calls[name] = call
+	}
+	for _, clientName := range []string{"SDK pool", "caller HTTPClient"} {
+		for callName, call := range calls {
+			t.Run(clientName+"/"+callName, func(t *testing.T) {
+				opts := &ClientOptions{
+					Endpoints:      &Endpoints{Account: server.URL, Basin: server.URL},
+					RequestTimeout: 200 * time.Millisecond,
+					RetryConfig:    &RetryConfig{MaxAttempts: 1},
+				}
+				if clientName == "caller HTTPClient" {
+					opts.HTTPClient = &http.Client{}
+				}
+				client := newTestClient(t, opts)
+				t.Cleanup(func() { _ = client.Close() })
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+
+				err := call(ctx, client)
+				var serverErr *ServerError
+				if !errors.As(err, &serverErr) || serverErr.Status != http.StatusTemporaryRedirect {
+					t.Fatalf("got %v, want a ServerError with status 307", err)
+				}
+			})
+		}
+	}
+}

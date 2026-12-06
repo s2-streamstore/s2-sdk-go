@@ -212,3 +212,27 @@ func TestBatchAccumulator(t *testing.T) {
 		t.Fatalf("got match_seq_num %d after Clear, want 7", got)
 	}
 }
+
+// spec: r1 C10
+func TestBatchIterKeepsMatchSeqNumFromWhenCalled(t *testing.T) {
+	opts := &BatchingOptions{MatchSeqNum: Ptr(uint64(5))}
+	batches, err := BatchIter(slices.Values([]AppendRecord{{Body: []byte("x")}}), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*opts.MatchSeqNum = 99
+	for range 2 {
+		for batch, err := range batches {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if batch.MatchSeqNum == nil {
+				t.Fatal("got no match_seq_num, want 5")
+			}
+			if *batch.MatchSeqNum != 5 {
+				t.Fatalf("got match_seq_num %d, want 5", *batch.MatchSeqNum)
+			}
+		}
+		opts.MatchSeqNum = nil
+	}
+}

@@ -17,11 +17,13 @@ func (l *LocationsClient) List(ctx context.Context) ([]LocationInfo, error) {
 
 	return withRetries(ctx, op, l.client.retryConfig, l.client.logger, func(ctx context.Context) ([]LocationInfo, error) {
 		httpClient := &httpClient{
-			client:      l.client.httpClient,
-			baseURL:     l.client.baseURL,
-			accessToken: l.client.accessToken,
-			logger:      l.client.logger,
-			compression: l.client.compression,
+			client:            l.client.httpClient,
+			requestTimeout:    l.client.requestTimeout,
+			connectionTimeout: l.client.connectionTimeout,
+			baseURL:           l.client.baseURL,
+			accessToken:       l.client.accessToken,
+			logger:            l.client.logger,
+			compression:       l.client.compression,
 		}
 
 		var result []LocationInfo
@@ -41,11 +43,13 @@ func (l *LocationsClient) GetDefault(ctx context.Context) (*LocationInfo, error)
 
 	return withRetries(ctx, op, l.client.retryConfig, l.client.logger, func(ctx context.Context) (*LocationInfo, error) {
 		httpClient := &httpClient{
-			client:      l.client.httpClient,
-			baseURL:     l.client.baseURL,
-			accessToken: l.client.accessToken,
-			logger:      l.client.logger,
-			compression: l.client.compression,
+			client:            l.client.httpClient,
+			requestTimeout:    l.client.requestTimeout,
+			connectionTimeout: l.client.connectionTimeout,
+			baseURL:           l.client.baseURL,
+			accessToken:       l.client.accessToken,
+			logger:            l.client.logger,
+			compression:       l.client.compression,
 		}
 
 		var result LocationInfo
@@ -68,11 +72,13 @@ func (l *LocationsClient) SetDefault(ctx context.Context, location LocationName)
 
 	return withRetries(ctx, op, l.client.retryConfig, l.client.logger, func(ctx context.Context) (*LocationInfo, error) {
 		httpClient := &httpClient{
-			client:      l.client.httpClient,
-			baseURL:     l.client.baseURL,
-			accessToken: l.client.accessToken,
-			logger:      l.client.logger,
-			compression: l.client.compression,
+			client:            l.client.httpClient,
+			requestTimeout:    l.client.requestTimeout,
+			connectionTimeout: l.client.connectionTimeout,
+			baseURL:           l.client.baseURL,
+			accessToken:       l.client.accessToken,
+			logger:            l.client.logger,
+			compression:       l.client.compression,
 		}
 
 		var result LocationInfo

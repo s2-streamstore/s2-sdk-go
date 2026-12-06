@@ -50,11 +50,6 @@ type ServerError struct {
 	retryAfter time.Duration
 }
 
-type errorInfo struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
 type errorCodeInfo struct {
 	status        int
 	retryable     bool
@@ -456,63 +451,88 @@ func (e *ReadUnwrittenError) Unwrap() error {
 }
 
 func decodeAPIError(status int, body []byte) error {
-	trimmed := bytes.TrimSpace(body)
-	// Spec E2: a body that is not valid UTF-8 carries no payload or code.
-	if !utf8.Valid(trimmed) {
-		trimmed = nil
-	}
-
-	if status == http.StatusPreconditionFailed && len(trimmed) > 0 {
-		var payload struct {
-			SeqNumMismatch       *uint64 `json:"seq_num_mismatch"`
-			FencingTokenMismatch *string `json:"fencing_token_mismatch"`
+	// Spec E2: an empty or non-UTF-8 body carries no payload or code.
+	if len(body) == 0 || !utf8.Valid(body) {
+		return &ServerError{
+			Message: statusFallbackMessage(status),
+			Status:  status,
 		}
-		if json.Unmarshal(trimmed, &payload) == nil {
-			if payload.SeqNumMismatch != nil {
-				return newSeqNumMismatchError(status, string(trimmed), *payload.SeqNumMismatch)
-			}
-			if payload.FencingTokenMismatch != nil {
-				return newFencingTokenMismatchError(status, string(trimmed), *payload.FencingTokenMismatch)
-			}
+	}
+	message := string(body)
+	var fields map[string]json.RawMessage
+	isObject := json.Unmarshal(body, &fields) == nil
+
+	if status == http.StatusPreconditionFailed && isObject {
+		if err := decodeAppendConditionFailed(status, message, fields); err != nil {
+			return err
 		}
 	}
 
 	// A 416 without a tail is a plain server error: callers rely on Tail
 	// to reposition, so it must never be fabricated.
-	if status == http.StatusRequestedRangeNotSatisfiable && len(trimmed) > 0 {
+	if status == http.StatusRequestedRangeNotSatisfiable && isObject {
 		var payload struct {
 			Tail *struct {
 				SeqNum    *uint64 `json:"seq_num"`
 				Timestamp *uint64 `json:"timestamp"`
 			} `json:"tail"`
 		}
-		if json.Unmarshal(trimmed, &payload) == nil && payload.Tail != nil && payload.Tail.SeqNum != nil && payload.Tail.Timestamp != nil {
-			return newReadUnwrittenError(status, string(trimmed), StreamPosition{
+		if json.Unmarshal(body, &payload) == nil && payload.Tail != nil && payload.Tail.SeqNum != nil && payload.Tail.Timestamp != nil {
+			return newReadUnwrittenError(status, message, StreamPosition{
 				SeqNum:    *payload.Tail.SeqNum,
 				Timestamp: *payload.Tail.Timestamp,
 			})
 		}
 	}
 
-	if len(trimmed) > 0 && utf8.Valid(trimmed) {
-		var apiErr errorInfo
-		if json.Unmarshal(trimmed, &apiErr) == nil && apiErr.Message != "" {
+	// The API's error object has a string code and a string message.
+	if isObject {
+		code, hasCode := jsonString(fields["code"])
+		errMessage, hasMessage := jsonString(fields["message"])
+		if hasCode && hasMessage {
 			return &ServerError{
-				Message: apiErr.Message,
-				Code:    apiErr.Code,
+				Message: errMessage,
+				Code:    code,
 				Status:  status,
 			}
 		}
-		return &ServerError{
-			Message: string(trimmed),
-			Status:  status,
-		}
 	}
-
 	return &ServerError{
-		Message: statusFallbackMessage(status),
+		Message: message,
 		Status:  status,
 	}
+}
+
+// decodeAppendConditionFailed returns the typed error for a 412 body that
+// sets exactly one condition, or nil.
+func decodeAppendConditionFailed(status int, message string, fields map[string]json.RawMessage) error {
+	seqNum, hasSeqNum := nonNullJSON(fields["seq_num_mismatch"])
+	token, hasToken := nonNullJSON(fields["fencing_token_mismatch"])
+	switch {
+	case hasSeqNum && !hasToken:
+		var v uint64
+		if json.Unmarshal(seqNum, &v) == nil {
+			return newSeqNumMismatchError(status, message, v)
+		}
+	case hasToken && !hasSeqNum:
+		if v, ok := jsonString(token); ok {
+			return newFencingTokenMismatchError(status, message, v)
+		}
+	}
+	return nil
+}
+
+func nonNullJSON(raw json.RawMessage) (json.RawMessage, bool) {
+	return raw, len(raw) > 0 && !bytes.Equal(raw, jsonNull)
+}
+
+// jsonString decodes raw if it is a JSON string.
+func jsonString(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 || raw[0] != '"' {
+		return "", false
+	}
+	var s string
+	return s, json.Unmarshal(raw, &s) == nil
 }
 
 // statusFallbackMessage is the message for an empty or non-UTF-8 error body:

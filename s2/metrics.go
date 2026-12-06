@@ -183,9 +183,11 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 	rawQuery := q.Encode()
 
 	return withRetries(ctx, op, m.client.retryConfig, m.client.logger, func(ctx context.Context) (*MetricSetResponse, error) {
+		reqCtx, done := withRequestTimeout(ctx, m.client.requestTimeout, m.client.connectionTimeout)
+		defer done()
 		// Lets a server_draining or hot_server response retire the
 		// connection (spec T6c).
-		reqCtx, connection := capturePoisonHandle(ctx)
+		reqCtx, connection := capturePoisonHandle(reqCtx)
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
@@ -200,6 +202,9 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 
 		resp, err := m.client.httpClient.Do(req)
 		if err != nil {
+			if timeoutErr := requestTimeoutError(reqCtx, err, "request", m.client.requestTimeout, m.client.connectionTimeout); timeoutErr != nil {
+				return nil, timeoutErr
+			}
 			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 				return nil, timeoutErr
 			}
@@ -217,6 +222,9 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
+			if timeoutErr := requestTimeoutError(reqCtx, err, "request", m.client.requestTimeout, m.client.connectionTimeout); timeoutErr != nil {
+				return nil, timeoutErr
+			}
 			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 				return nil, timeoutErr
 			}

@@ -33,18 +33,20 @@ func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := validateListFilters("basin", args.Prefix, args.StartAfter, basinNameFilterProblem); err != nil {
+	if err := validateListFilters("basin", args.Prefix, args.StartAfter, args.Limit, basinNameFilterProblem); err != nil {
 		return nil, op.fail(err, 0)
 	}
 	path := "/basins" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
 
 	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*ListBasinsResponse, error) {
 		httpClient := &httpClient{
-			client:      b.client.httpClient,
-			baseURL:     b.client.baseURL,
-			accessToken: b.client.accessToken,
-			logger:      b.client.logger,
-			compression: b.client.compression,
+			client:            b.client.httpClient,
+			requestTimeout:    b.client.requestTimeout,
+			connectionTimeout: b.client.connectionTimeout,
+			baseURL:           b.client.baseURL,
+			accessToken:       b.client.accessToken,
+			logger:            b.client.logger,
+			compression:       b.client.compression,
 		}
 
 		var result ListBasinsResponse
@@ -102,11 +104,13 @@ func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*Basin
 	}
 	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*BasinInfo, error) {
 		httpClient := &httpClient{
-			client:      b.client.httpClient,
-			baseURL:     b.client.baseURL,
-			accessToken: b.client.accessToken,
-			logger:      b.client.logger,
-			compression: b.client.compression,
+			client:            b.client.httpClient,
+			requestTimeout:    b.client.requestTimeout,
+			connectionTimeout: b.client.connectionTimeout,
+			baseURL:           b.client.baseURL,
+			accessToken:       b.client.accessToken,
+			logger:            b.client.logger,
+			compression:       b.client.compression,
 		}
 
 		var result BasinInfo
@@ -152,11 +156,13 @@ func (b *BasinsClient) Ensure(ctx context.Context, args EnsureBasinArgs) (*Ensur
 	}
 	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*EnsureBasinResponse, error) {
 		httpClient := &httpClient{
-			client:      b.client.httpClient,
-			baseURL:     b.client.baseURL,
-			accessToken: b.client.accessToken,
-			logger:      b.client.logger,
-			compression: b.client.compression,
+			client:            b.client.httpClient,
+			requestTimeout:    b.client.requestTimeout,
+			connectionTimeout: b.client.connectionTimeout,
+			baseURL:           b.client.baseURL,
+			accessToken:       b.client.accessToken,
+			logger:            b.client.logger,
+			compression:       b.client.compression,
 		}
 
 		var basin BasinInfo
@@ -186,11 +192,13 @@ func (b *BasinsClient) Delete(ctx context.Context, basinName BasinName) error {
 
 	_, err := withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*struct{}, error) {
 		httpClient := &httpClient{
-			client:      b.client.httpClient,
-			baseURL:     b.client.baseURL,
-			accessToken: b.client.accessToken,
-			logger:      b.client.logger,
-			compression: b.client.compression,
+			client:            b.client.httpClient,
+			requestTimeout:    b.client.requestTimeout,
+			connectionTimeout: b.client.connectionTimeout,
+			baseURL:           b.client.baseURL,
+			accessToken:       b.client.accessToken,
+			logger:            b.client.logger,
+			compression:       b.client.compression,
 		}
 
 		err := httpClient.request(ctx, "DELETE", path, nil, nil)
@@ -216,11 +224,13 @@ func (b *BasinsClient) GetConfig(ctx context.Context, basinName BasinName) (*Bas
 
 	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*BasinConfig, error) {
 		httpClient := &httpClient{
-			client:      b.client.httpClient,
-			baseURL:     b.client.baseURL,
-			accessToken: b.client.accessToken,
-			logger:      b.client.logger,
-			compression: b.client.compression,
+			client:            b.client.httpClient,
+			requestTimeout:    b.client.requestTimeout,
+			connectionTimeout: b.client.connectionTimeout,
+			baseURL:           b.client.baseURL,
+			accessToken:       b.client.accessToken,
+			logger:            b.client.logger,
+			compression:       b.client.compression,
 		}
 
 		var result BasinConfig
@@ -251,11 +261,13 @@ func (b *BasinsClient) Reconfigure(ctx context.Context, args ReconfigureBasinArg
 	}
 	return withRetries(ctx, op, b.client.retryConfig, b.client.logger, func(ctx context.Context) (*BasinConfig, error) {
 		httpClient := &httpClient{
-			client:      b.client.httpClient,
-			baseURL:     b.client.baseURL,
-			accessToken: b.client.accessToken,
-			logger:      b.client.logger,
-			compression: b.client.compression,
+			client:            b.client.httpClient,
+			requestTimeout:    b.client.requestTimeout,
+			connectionTimeout: b.client.connectionTimeout,
+			baseURL:           b.client.baseURL,
+			accessToken:       b.client.accessToken,
+			logger:            b.client.logger,
+			compression:       b.client.compression,
 		}
 
 		var result BasinConfig
