@@ -257,11 +257,9 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 			}
 			opts.Bytes = Uint64(remaining)
 		}
-		// Remaining wait budget for retry:
-		// During catchup (tail not yet observed), the full wait is sent.
-		// Once tailing, the wait budget is depleted based on time since
-		// the last batch with tail info, which approximates how long the
-		// server has been in its long polling state.
+		// A resumed request sends the wait left on the wait clock. The
+		// clock starts at the first record or heartbeat, and restarts on
+		// every record and when a reduced-wait request ends with wait left.
 		if r.baseOpts.Wait != nil {
 			waitSecs := *r.baseOpts.Wait
 			if !lastTailAt.IsZero() {

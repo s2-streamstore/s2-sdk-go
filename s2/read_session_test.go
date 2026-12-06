@@ -1319,6 +1319,56 @@ func TestReadSessionWaitContinuesOnlyWhenCaughtUp(t *testing.T) {
 	}
 }
 
+// spec: r1 R10d
+func TestReadSessionWaitContinuationSendsFullWait(t *testing.T) {
+	var session *ReadSession
+	setWaitClock := func(ago time.Duration) {
+		session.reader.stateMu.Lock()
+		session.reader.lastTailAt = time.Now().Add(-ago)
+		session.reader.stateMu.Unlock()
+	}
+	first := buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 0}}, &pb.StreamPosition{SeqNum: 1})
+	second := buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 1}}, &pb.StreamPosition{SeqNum: 2})
+	var waits []string
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		waits = append(waits, req.URL.Query().Get("wait"))
+		var body io.ReadCloser
+		switch len(waits) {
+		case 1:
+			// The connection breaks 3s after the first record.
+			body = &hookedBody{data: first, onEnd: func() error {
+				setWaitClock(3 * time.Second)
+				return io.ErrUnexpectedEOF
+			}}
+		case 2:
+			// The request ends cleanly 7s after the second record.
+			body = &hookedBody{data: second, onEnd: func() error {
+				setWaitClock(7 * time.Second)
+				return io.EOF
+			}}
+		default:
+			body = io.NopCloser(bytes.NewReader(nil))
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
+	})
+	stream := newFrameServedStreamClient(rt)
+	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Duration(0)), MaxBaseDelay: Ptr(time.Duration(0))}
+	var err error
+	session, err = stream.ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0), Wait: Uint32(10)})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+	for session.Next() {
+	}
+	if err := session.Err(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := []string{"10", "7", "10"}; !slices.Equal(waits, want) {
+		t.Fatalf("waits sent: got %v, want %v", waits, want)
+	}
+}
+
 // hookedBody returns data, then whatever onEnd returns.
 type hookedBody struct {
 	data  []byte

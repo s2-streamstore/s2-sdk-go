@@ -361,6 +361,10 @@ func (r *streamReader) attemptEnded(err error) {
 		// without backoff (spec R10d).
 		if r.IsCaughtUp() && r.shouldContinueAfterReducedWait(opts, r.recordsRead > r.recordsAtStart) {
 			if next := r.buildAttemptOptions(0); next != nil && next.Wait != nil && *next.Wait > 0 {
+				// The new request waits the full wait.
+				r.stateMu.Lock()
+				r.lastTailAt = time.Now()
+				r.stateMu.Unlock()
 				r.attempts = 0
 				return
 			}
