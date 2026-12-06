@@ -27,7 +27,7 @@ func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAcce
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := validateListFilters("access token", args.Prefix, args.StartAfter, accessTokenIDFilterProblem); err != nil {
+	if err := validateListFilters("access token", args.Prefix, args.StartAfter, args.Limit, accessTokenIDFilterProblem); err != nil {
 		return nil, op.fail(err, 0)
 	}
 	path := "/access-tokens" + buildQuery(args.Prefix, args.StartAfter, args.Limit)
@@ -85,9 +85,15 @@ func (a *AccessTokensClient) Issue(ctx context.Context, args IssueAccessTokenArg
 		return nil, op.fail(err, 0)
 	}
 	if args.ExpiresAt != nil {
-		year := args.ExpiresAt.UTC().Year()
-		if year < 0 || year > 9999 {
+		expiresAt := args.ExpiresAt.UTC()
+		if year := expiresAt.Year(); year < 0 || year > 9999 {
 			return nil, op.fail(newValidationError("access token expires_at year must be between 0000 and 9999"), 0)
+		}
+		args.ExpiresAt = &expiresAt
+	}
+	if basins := args.Scope.Basins; basins != nil && basins.Exact != nil && *basins.Exact != "" {
+		if err := validateBasinName(BasinName(*basins.Exact)); err != nil {
+			return nil, op.fail(err, 0)
 		}
 	}
 
@@ -151,6 +157,9 @@ func validateAccessTokenID(id AccessTokenID) error {
 	}
 	if strings.ContainsRune(string(id), 0) {
 		return newValidationError("access token ID must not contain NUL bytes")
+	}
+	if id == "." || id == ".." {
+		return newValidationError(`access token ID must not be "." or ".."`)
 	}
 	return nil
 }

@@ -33,7 +33,7 @@ type StreamClient struct {
 	invalidErr error
 }
 
-// Stream returns a handle for the named stream. If the name is empty, calls
+// Stream returns a handle for the named stream. If the name is invalid, calls
 // through the handle fail with a [ValidationError].
 func (b *BasinClient) Stream(name StreamName) *StreamClient {
 	s := &StreamClient{
@@ -42,8 +42,8 @@ func (b *BasinClient) Stream(name StreamName) *StreamClient {
 		logger:      b.logger,
 		invalidErr:  b.invalidNameErr,
 	}
-	if s.invalidErr == nil && name == "" {
-		s.invalidErr = newValidationError("stream name cannot be empty")
+	if s.invalidErr == nil {
+		s.invalidErr = validateStreamName(name)
 	}
 	return s
 }
@@ -63,11 +63,11 @@ type StreamOptions struct {
 }
 
 // StreamWithOptions returns a handle for the named stream with the given
-// options. It fails with a [ValidationError] if the name is empty or an
-// option is invalid.
+// options. It fails with a [ValidationError] if the name or an option is
+// invalid.
 func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*StreamClient, error) {
-	if name == "" {
-		return nil, newValidationError("stream name cannot be empty")
+	if err := validateStreamName(name); err != nil {
+		return nil, err
 	}
 	s := b.Stream(name)
 	if opts == nil {

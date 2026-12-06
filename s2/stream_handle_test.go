@@ -18,6 +18,7 @@ func TestStreamWithOptionsRejectsInvalidOptions(t *testing.T) {
 		opts   *StreamOptions
 	}{
 		{"empty name", "", nil},
+		{`name ".."`, "..", nil},
 		{"zero encryption key", "s", &StreamOptions{EncryptionKey: &EncryptionKey{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -30,7 +31,7 @@ func TestStreamWithOptionsRejectsInvalidOptions(t *testing.T) {
 	}
 }
 
-func TestStreamWithEmptyNameFailsEveryCall(t *testing.T) {
+func TestStreamWithInvalidNameFailsEveryCall(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
 	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Error("sent a request")
@@ -38,24 +39,26 @@ func TestStreamWithEmptyNameFailsEveryCall(t *testing.T) {
 	})
 	client.httpClient = &http.Client{Transport: rt}
 	client.streamingClient = &http.Client{Transport: rt}
-	stream := client.Basin("my-basin").Stream("")
 	ctx := context.Background()
 	input := &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}}
-	calls := map[string]func() error{
-		"Append":    func() error { _, err := stream.Append(ctx, input); return err },
-		"Read":      func() error { _, err := stream.Read(ctx, nil); return err },
-		"CheckTail": func() error { _, err := stream.CheckTail(ctx); return err },
-		"ReadSession": func() error {
-			_, err := stream.ReadSession(ctx, nil)
-			return err
-		},
-		"AppendSession": func() error { _, err := stream.AppendSession(ctx, nil); return err },
-		"Producer":      func() error { _, err := stream.Producer(ctx, nil); return err },
-	}
-	for name, call := range calls {
-		var validation *ValidationError
-		if err := call(); !errors.As(err, &validation) {
-			t.Errorf("%s: got %v, want a ValidationError", name, err)
+	for _, streamName := range []StreamName{"", ".", ".."} {
+		stream := client.Basin("my-basin").Stream(streamName)
+		calls := map[string]func() error{
+			"Append":    func() error { _, err := stream.Append(ctx, input); return err },
+			"Read":      func() error { _, err := stream.Read(ctx, nil); return err },
+			"CheckTail": func() error { _, err := stream.CheckTail(ctx); return err },
+			"ReadSession": func() error {
+				_, err := stream.ReadSession(ctx, nil)
+				return err
+			},
+			"AppendSession": func() error { _, err := stream.AppendSession(ctx, nil); return err },
+			"Producer":      func() error { _, err := stream.Producer(ctx, nil); return err },
+		}
+		for name, call := range calls {
+			var validation *ValidationError
+			if err := call(); !errors.As(err, &validation) {
+				t.Errorf("%q %s: got %v, want a ValidationError", streamName, name, err)
+			}
 		}
 	}
 }

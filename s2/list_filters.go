@@ -5,10 +5,13 @@ import (
 	"strings"
 )
 
-// validateListFilters validates a list call's prefix and start_after. check
-// returns why a value is invalid, or "" if it is valid. Empty values are
-// always valid.
-func validateListFilters(resource, prefix, startAfter string, check func(string) string) error {
+// validateListFilters validates a list call's prefix, start_after and limit.
+// check returns why a value is invalid, or "" if it is valid. Empty values
+// are always valid.
+func validateListFilters(resource, prefix, startAfter string, limit *int, check func(string) string) error {
+	if limit != nil && *limit < 0 {
+		return newValidationError(fmt.Sprintf("%s limit must not be negative", resource))
+	}
 	for _, filter := range []struct{ name, value string }{{"prefix", prefix}, {"start_after", startAfter}} {
 		if filter.value == "" {
 			continue
