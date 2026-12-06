@@ -407,7 +407,7 @@ type ReadBatch struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Records that are durably sequenced on the stream, retrieved based on the requested criteria.
 	// On a single-batch read, empty when no records match before reaching the tail (including after `wait` elapses) or hitting a `count`, `bytes`, or `until` bound.
-	// On a session, empty only as a heartbeat carrying `tail`—sent upon reaching the tail (when entering live following or before ending cleanly, if the last batch did not already report it) and at least every 15 seconds while waiting.
+	// On a session, empty only as a heartbeat carrying `tail`—emitted when caught up at the tail (guaranteed if the last batch did not already report it) and at least every 15 seconds while waiting.
 	Records []*SequencedRecord `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
 	// Sequence number that will be assigned to the next record on the stream, and timestamp of the last record.
 	// Included on session heartbeats, whenever a read reaches the tail without hitting a `count` or `bytes` limit (for sessions, on the batch or a heartbeat), and on non-empty batches serving recent records.
