@@ -68,16 +68,16 @@ func (s ReadStart) TailOffset() (uint64, bool) {
 type ReadOptions struct {
 	// Where to start. Defaults to the tail.
 	Start ReadStart `json:"-"`
-	// Record count limit.
-	// Non-streaming reads are capped by the default limit of 1000 records.
+	// Record count limit (must be at least 1).
+	// Single-batch reads cap values at 1000 records.
 	Count *uint64 `json:"count,omitempty"`
-	// Metered bytes limit.
-	// Non-streaming reads are capped by the default limit of 1 MiB.
+	// Metered bytes limit (must be at least 1).
+	// Single-batch reads cap values at 1 MiB.
 	Bytes *uint64 `json:"bytes,omitempty"`
-	// Duration in seconds to wait for new records.
-	// The default duration is 0 if there is a bound on `count`, `bytes`, or `until`, and otherwise infinite.
-	// Non-streaming reads are always bounded on `count` and `bytes`, so you can achieve long poll semantics by specifying a non-zero duration up to 60 seconds.
-	// In the context of an SSE or S2S streaming read, the duration will bound how much time can elapse between records throughout the lifetime of the session.
+	// Duration in seconds to wait for new records at the tail.
+	// Defaults to 0 when bounded by `count`, `bytes`, or `until`, and infinite otherwise.
+	// Single-batch reads are always bounded by `count` and `bytes`, and support long polling with `wait` up to 60 seconds (larger values are capped).
+	// Read sessions (SSE or S2S) apply `wait` as the maximum idle time between records across the session.
 	Wait *uint32 `json:"wait,omitempty"`
 	// Exclusive timestamp to read until.
 	Until *uint64 `json:"until,omitempty"`
