@@ -171,9 +171,10 @@ func (e *TimeoutError) HasNoSideEffects() bool {
 // client's Timeout expired (spec T7b). net/http reports that, while waiting
 // for the response or reading its body, as an error matching
 // context.DeadlineExceeded. So does the caller's own deadline, which is
-// excluded, and a dial timeout, which is a connect failure (T7a).
-func asRequestTimeout(ctx context.Context, err error) (*TimeoutError, bool) {
-	if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || isConnectError(err) {
+// excluded, and a dial or TLS handshake timeout, which is a connect failure
+// (T7a).
+func asRequestTimeout(callerCtx, reqCtx context.Context, err error) (*TimeoutError, bool) {
+	if callerCtx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || isConnectError(err) || failedConnecting(reqCtx) {
 		return nil, false
 	}
 	return &TimeoutError{Message: fmt.Sprintf("request timed out: %v", err)}, true
@@ -233,9 +234,9 @@ func (e *ServerError) HasNoSideEffects() bool {
 		return true
 	}
 
-	// Every 412 (append precondition failed) and 416 (read unwritten) response
-	// guarantees no mutation occurred (spec E4e, E2).
-	if e.Status == http.StatusPreconditionFailed || e.Status == http.StatusRequestedRangeNotSatisfiable {
+	// Every 412 (append precondition failed) response guarantees no mutation
+	// occurred (spec E4e).
+	if e.Status == http.StatusPreconditionFailed {
 		return true
 	}
 
@@ -477,19 +478,10 @@ func decodeAPIError(status int, body []byte) error {
 	}
 
 	// A 416 without a tail is a plain server error: callers rely on Tail
-	// to reposition, so it must never be fabricated.
+	// to reposition, so it must never be fabricated (spec E2b).
 	if status == http.StatusRequestedRangeNotSatisfiable && isObject {
-		var payload struct {
-			Tail *struct {
-				SeqNum    *uint64 `json:"seq_num"`
-				Timestamp *uint64 `json:"timestamp"`
-			} `json:"tail"`
-		}
-		if json.Unmarshal(body, &payload) == nil && payload.Tail != nil && payload.Tail.SeqNum != nil && payload.Tail.Timestamp != nil {
-			return newReadUnwrittenError(status, message, StreamPosition{
-				SeqNum:    *payload.Tail.SeqNum,
-				Timestamp: *payload.Tail.Timestamp,
-			})
+		if tail, ok := decodeTailObject(fields["tail"]); ok {
+			return newReadUnwrittenError(status, message, tail)
 		}
 	}
 
@@ -530,12 +522,37 @@ func decodeAppendConditionFailed(status int, message string, fields map[string]j
 	return nil
 }
 
+// decodeTailObject decodes a JSON object with exact required uint64 fields
+// "seq_num" and "timestamp".
+func decodeTailObject(raw json.RawMessage) (StreamPosition, bool) {
+	raw, ok := nonNullJSON(raw)
+	if !ok {
+		return StreamPosition{}, false
+	}
+	var tailFields map[string]json.RawMessage
+	if json.Unmarshal(raw, &tailFields) != nil {
+		return StreamPosition{}, false
+	}
+	seqRaw, hasSeq := nonNullJSON(tailFields["seq_num"])
+	tsRaw, hasTS := nonNullJSON(tailFields["timestamp"])
+	if !hasSeq || !hasTS {
+		return StreamPosition{}, false
+	}
+	var seqNum, timestamp uint64
+	if json.Unmarshal(seqRaw, &seqNum) != nil || json.Unmarshal(tsRaw, &timestamp) != nil {
+		return StreamPosition{}, false
+	}
+	return StreamPosition{SeqNum: seqNum, Timestamp: timestamp}, true
+}
+
 func nonNullJSON(raw json.RawMessage) (json.RawMessage, bool) {
+	raw = bytes.TrimSpace(raw)
 	return raw, len(raw) > 0 && !bytes.Equal(raw, jsonNull)
 }
 
 // jsonString decodes raw if it is a JSON string.
 func jsonString(raw json.RawMessage) (string, bool) {
+	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '"' {
 		return "", false
 	}

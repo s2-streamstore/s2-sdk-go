@@ -205,7 +205,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", m.client.requestTimeout, m.client.connectionTimeout); timeoutErr != nil {
 				return nil, timeoutErr
 			}
-			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+			if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
 				return nil, timeoutErr
 			}
 			return nil, transportError(reqCtx, err, "request")
@@ -225,7 +225,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", m.client.requestTimeout, m.client.connectionTimeout); timeoutErr != nil {
 				return nil, timeoutErr
 			}
-			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+			if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
 				return nil, timeoutErr
 			}
 			return nil, makeConnectionLostError(err, "response body read")

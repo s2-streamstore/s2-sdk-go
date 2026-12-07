@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -444,5 +446,56 @@ func TestRequestTimerRunsFromTheFirstConnection(t *testing.T) {
 	// Restarted at the second GotConn, it would expire at 350ms.
 	if elapsed := time.Since(start); elapsed >= 300*time.Millisecond {
 		t.Fatalf("the request timeout expired after %v, want about 200ms from the first connection", elapsed)
+	}
+}
+
+// When a caller-supplied HTTPClient.Timeout expires while establishing a TLS
+// connection, the call fails with a definite ConnectError, not TimeoutError.
+//
+// spec: r1 T7a, E3
+func TestHTTPClientTimeoutDuringTLSHandshakeIsConnectError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var connsMu sync.Mutex
+	var held []net.Conn
+	defer func() {
+		connsMu.Lock()
+		for _, c := range held {
+			_ = c.Close()
+		}
+		connsMu.Unlock()
+	}()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connsMu.Lock()
+			held = append(held, c)
+			connsMu.Unlock()
+		}
+	}()
+
+	endpoint := "https://" + ln.Addr().String()
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:         &Endpoints{Account: endpoint, Basin: endpoint},
+		ConnectionTimeout: time.Hour,
+		RequestTimeout:    time.Hour,
+		HTTPClient:        &http.Client{Timeout: 50 * time.Millisecond},
+		RetryConfig:       &RetryConfig{MaxAttempts: 1},
+	})
+	_, err = client.Basin("valid-basin").Stream("s").Append(context.Background(), &AppendInput{
+		Records: []AppendRecord{{Body: []byte("x")}},
+	})
+	var connectErr *ConnectError
+	if !errors.As(err, &connectErr) {
+		t.Fatalf("got %T (%v), want ConnectError", err, err)
+	}
+	if !connectErr.HasNoSideEffects() {
+		t.Fatal("ConnectError during TLS handshake should have HasNoSideEffects() == true")
 	}
 }

@@ -2,6 +2,7 @@ package s2
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -181,12 +182,16 @@ func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 			compression:       s.basinClient.compression,
 		}
 
-		var result tailResponse
-		if err := httpClient.requestWithHeaders(ctx, "GET", path, nil, &result, headers); err != nil {
+		var raw map[string]json.RawMessage
+		if err := httpClient.requestWithHeaders(ctx, "GET", path, nil, &raw, headers); err != nil {
 			return StreamPosition{}, err
 		}
+		tail, ok := decodeTailObject(raw["tail"])
+		if !ok {
+			return StreamPosition{}, makeProtocolError(errors.New("tail response missing required tail position"), "check_tail response decode")
+		}
 
-		return result.Tail, nil
+		return tail, nil
 	})
 }
 

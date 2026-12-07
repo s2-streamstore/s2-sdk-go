@@ -380,6 +380,7 @@ func TestErrorVectors(t *testing.T) {
 		Cases []struct {
 			Rule   string      `json:"rule"`
 			Name   string      `json:"name"`
+			Call   string      `json:"call"`
 			Status int         `json:"status"`
 			Body   string      `json:"body"`
 			Expect errorExpect `json:"expect"`
@@ -396,6 +397,9 @@ func TestErrorVectors(t *testing.T) {
 				want = *want.IfRepresentable
 			}
 			gotErr := decodeAPIError(tc.Status, []byte(tc.Body))
+			if tc.Call != "" {
+				gotErr = streamOp(tc.Call, "b", "s", tc.Call == "read").fail(gotErr, 1)
+			}
 			var s2Err *ServerError
 			if !errors.As(gotErr, &s2Err) {
 				t.Fatalf("expected *ServerError, got %T", gotErr)
@@ -550,5 +554,34 @@ func TestWrappedErrorMessagesNameTheCallOnce(t *testing.T) {
 				t.Fatalf("got %q\nwant %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A 416 response is definite on a read call (because reads have no side
+// effects) but indefinite on a side-effecting call; 416 tail decoding matches
+// exact JSON keys case-sensitively.
+//
+// spec: r1 E4e, E2b
+func TestHTTP416ClassificationAndExactKeyDecoding(t *testing.T) {
+	raw := []byte(`{"tail":{"seq_num":42,"timestamp":1767996832000}}`)
+
+	readErr := streamOp("read", "b", "s", true).fail(decodeAPIError(http.StatusRequestedRangeNotSatisfiable, raw), 1)
+	if !hasNoSideEffects(readErr) {
+		t.Fatal("416 on read should have HasNoSideEffects() == true")
+	}
+	appendErr := streamOp("append", "b", "s", false).fail(decodeAPIError(http.StatusRequestedRangeNotSatisfiable, raw), 1)
+	if hasNoSideEffects(appendErr) {
+		t.Fatal("416 on side-effecting append should have HasNoSideEffects() == false")
+	}
+
+	// Differently cased keys must fall back to a plain ServerError.
+	wrongCase := decodeAPIError(http.StatusRequestedRangeNotSatisfiable, []byte(`{"TAIL":{"SEQ_NUM":42,"TIMESTAMP":1767996832000}}`))
+	var unwritten *ReadUnwrittenError
+	if errors.As(wrongCase, &unwritten) {
+		t.Fatalf("expected plain ServerError for differently cased 416 keys, got %+v", unwritten)
+	}
+	var srvErr *ServerError
+	if !errors.As(wrongCase, &srvErr) || srvErr.Status != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("got %T (%v), want plain 416 ServerError", wrongCase, wrongCase)
 	}
 }

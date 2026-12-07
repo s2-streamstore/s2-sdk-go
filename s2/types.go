@@ -314,10 +314,6 @@ type StreamPosition struct {
 	Timestamp uint64 `json:"timestamp"`
 }
 
-type tailResponse struct {
-	Tail StreamPosition `json:"tail"`
-}
-
 type BasinReconfiguration struct {
 	// Create a stream on append.
 	CreateStreamOnAppend *bool `json:"create_stream_on_append,omitempty"`
