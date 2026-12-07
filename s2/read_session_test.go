@@ -1449,3 +1449,52 @@ func TestReadSessionKeepsAResponseEndThatArrivesWithTheHeartbeatTimeout(t *testi
 		})
 	}
 }
+
+// spec: r1 R9c
+func TestReadSessionUntilCaughtUpYieldsAFailureOnce(t *testing.T) {
+	rt := &staticStatusRoundTripper{status: http.StatusBadRequest, body: []byte(`{"code":"invalid","message":"bad"}`)}
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+	errorsYielded := func() int {
+		n := 0
+		for _, err := range session.UntilCaughtUp() {
+			if err != nil {
+				n++
+			}
+		}
+		return n
+	}
+	if n := errorsYielded(); n != 1 {
+		t.Fatalf("first loop yielded %d errors, want 1", n)
+	}
+	if n := errorsYielded(); n != 0 {
+		t.Fatalf("second loop yielded %d errors, want 0", n)
+	}
+	var serverErr *ServerError
+	if !errors.As(session.Err(), &serverErr) {
+		t.Fatalf("Err: got %v, want the ServerError", session.Err())
+	}
+}
+
+// spec: r1 R9b
+func TestReadSessionUntilCaughtUpFailsEveryLoopAfterClose(t *testing.T) {
+	rt := &staticStatusRoundTripper{status: http.StatusOK}
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	_ = session.Close()
+	for i := range 2 {
+		var got error
+		for _, err := range session.UntilCaughtUp() {
+			got = err
+		}
+		var closed *SessionClosedError
+		if !errors.As(got, &closed) {
+			t.Fatalf("loop %d: got %v, want a SessionClosedError", i+1, got)
+		}
+	}
+}
