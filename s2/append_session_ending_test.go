@@ -334,3 +334,204 @@ func TestAppendSessionResponseAfterRequestTimeoutIsATimeout(t *testing.T) {
 		}
 	})
 }
+
+// Once Flush returns, the covered batch's ticket has already settled and
+// returns its ack even if awaited with an already-canceled context.
+//
+// spec: r1 A7
+func TestAppendSessionFlushSettlesTicketBeforeReturning(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+
+	for range 200 {
+		stream := newTestStreamClientForAppend(defaultRetryConfig)
+		writer := &ackingWriter{}
+		stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+			transport := newTransportSession(stream, writer)
+			writer.transport.Store(transport)
+			return transport, nil
+		}
+		session, err := stream.AppendSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Flush(ctx); err != nil {
+			t.Fatalf("Flush failed: %v", err)
+		}
+		ack, err := ticket.Ack(canceledCtx)
+		if err != nil {
+			t.Fatalf("ticket.Ack after Flush returned %v, want settled ack", err)
+		}
+		if ack == nil || ack.End.SeqNum != 1 {
+			t.Fatalf("unexpected ack: %+v", ack)
+		}
+		_ = session.Close()
+	}
+}
+
+// A waiting Submit rejected when the session fails terminally observes
+// IsOpen() == false and zero unacked counts immediately on return.
+//
+// spec: r1 A9
+func TestAppendSessionRejectedSubmitSeesClosedState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	batch := &AppendInput{Records: []AppendRecord{{Body: make([]byte, MaxBatchMeteredBytes-MinRecordMeteredBytes)}}}
+	for range 20 {
+		stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
+		written := make(chan struct{}, 1)
+		failCh := make(chan error, 1)
+		stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+			transport := newTransportSession(stream, &notifyWriteCloser{onWrite: func() {
+				select {
+				case written <- struct{}{}:
+				default:
+				}
+			}})
+			go func() {
+				if err := <-failCh; err != nil {
+					transport.errorsCh <- err
+				}
+			}()
+			return transport, nil
+		}
+		session, err := stream.AppendSession(ctx, &AppendSessionOptions{
+			MaxUnackedBytes: MaxBatchMeteredBytes,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := session.Submit(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+		<-written
+
+		submitDone := make(chan error, 1)
+		go func() {
+			_, err := session.Submit(ctx, batch)
+			if err != nil {
+				if session.IsOpen() {
+					submitDone <- errors.New("IsOpen() was true after waiting Submit was rejected")
+					return
+				}
+				if got := session.UnackedBytes(); got != 0 {
+					submitDone <- fmt.Errorf("UnackedBytes() = %d, want 0", got)
+					return
+				}
+				if got := session.UnackedBatches(); got != 0 {
+					submitDone <- fmt.Errorf("UnackedBatches() = %d, want 0", got)
+					return
+				}
+			}
+			submitDone <- err
+		}()
+		// Yield briefly so the second Submit blocks in capacity.reserve.
+		time.Sleep(time.Millisecond)
+		failCh <- &FencingTokenMismatchError{ServerError: &ServerError{Status: http.StatusPreconditionFailed, Code: "fencing_token_mismatch"}}
+
+		err = <-submitDone
+		var closedErr *SessionClosedError
+		if !errors.As(err, &closedErr) {
+			t.Fatalf("waiting Submit returned %v, want SessionClosedError", err)
+		}
+		var mismatch *FencingTokenMismatchError
+		if !errors.As(closedErr.Failure(), &mismatch) {
+			t.Fatalf("SessionClosedError.Failure() = %v, want FencingTokenMismatchError", closedErr.Failure())
+		}
+		_ = session.Close()
+	}
+}
+
+type notifyWriteCloser struct {
+	onWrite func()
+}
+
+func (n *notifyWriteCloser) Write(p []byte) (int, error) {
+	if n.onWrite != nil {
+		n.onWrite()
+	}
+	return len(p), nil
+}
+
+func (n *notifyWriteCloser) Close() error { return nil }
+
+// Once an idle request is closed, a late ack buffered on that request is
+// ignored rather than failing the session with ProtocolError.
+//
+// spec: r1 T10
+func TestAppendSessionIgnoresLateAckAfterIdleClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := newTestStreamClientForAppend(defaultRetryConfig)
+		var transports []*transportAppendSession
+		var mu sync.Mutex
+		var nextSeq uint64
+		stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+			var transport *transportAppendSession
+			transport = newTransportSession(stream, &notifyWriteCloser{onWrite: func() {
+				mu.Lock()
+				seq := nextSeq
+				nextSeq++
+				mu.Unlock()
+				transport.acksCh <- &AppendAck{
+					Start: StreamPosition{SeqNum: seq},
+					End:   StreamPosition{SeqNum: seq + 1},
+					Tail:  StreamPosition{SeqNum: seq + 1},
+				}
+			}})
+			mu.Lock()
+			transports = append(transports, transport)
+			mu.Unlock()
+			return transport, nil
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		session, err := stream.AppendSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+
+		t1, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := t1.Ack(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		// Wait past the idle timeout so closeIdleRequest takes the request out of use.
+		time.Sleep(appendIdleTimeout + time.Second)
+		synctest.Wait()
+
+		// A late ack arriving on the closed idle request must be ignored.
+		mu.Lock()
+		first := transports[0]
+		mu.Unlock()
+		first.acksCh <- &AppendAck{
+			Start: StreamPosition{SeqNum: 1},
+			End:   StreamPosition{SeqNum: 2},
+			Tail:  StreamPosition{SeqNum: 2},
+		}
+		synctest.Wait()
+
+		if !session.IsOpen() {
+			t.Fatalf("session closed after late ack on idle request: %v", session.Close())
+		}
+		t2, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("b")}}})
+		if err != nil {
+			t.Fatalf("Submit after idle close failed: %v", err)
+		}
+		ack2, err := t2.Ack(ctx)
+		if err != nil || ack2.End.SeqNum != 2 {
+			t.Fatalf("second batch got %+v, %v; want seq_num 2", ack2, err)
+		}
+	})
+}

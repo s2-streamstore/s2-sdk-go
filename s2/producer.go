@@ -528,7 +528,7 @@ func (t *RecordTicket) Ack(ctx context.Context) (*RecordAck, error) {
 		return nil, t.op.fail(err, 0)
 	}
 	if outcome == nil {
-		return nil, makeProtocolError(errors.New("record ticket resolved without a payload"), "ticket")
+		return nil, t.op.fail(makeProtocolError(errors.New("record ticket resolved without a payload"), "ticket"), 0)
 	}
 	return outcome.ack, outcome.err
 }
