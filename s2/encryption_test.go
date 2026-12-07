@@ -3,12 +3,12 @@ package s2
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -79,18 +79,30 @@ func TestNewEncryptionKeyFromBytesEncodesRawMaterial(t *testing.T) {
 	}
 }
 
-func TestNewEncryptionKeyFromBytesReportsRawLength(t *testing.T) {
-	_, err := NewEncryptionKeyFromBytes(make([]byte, 34))
-	if err == nil {
-		t.Fatal("expected length validation error")
+// spec: r1 C4
+func TestEncryptionKeyLengthIsLeftToTheServer(t *testing.T) {
+	long := make([]byte, 64)
+	for i := range long {
+		long[i] = byte(i)
+	}
+	encoded := base64.StdEncoding.EncodeToString(long)
+	fromText, err := NewEncryptionKey(encoded)
+	if err != nil {
+		t.Fatalf("NewEncryptionKey: %v", err)
+	}
+	fromBytes, err := NewEncryptionKeyFromBytes(long)
+	if err != nil {
+		t.Fatalf("NewEncryptionKeyFromBytes: %v", err)
+	}
+	for _, key := range []EncryptionKey{fromText, fromBytes} {
+		if got := key.headerValue(); got != encoded {
+			t.Fatalf("header value %q, want %q", got, encoded)
+		}
 	}
 
 	var validationErr *ValidationError
-	if !errors.As(err, &validationErr) {
-		t.Fatalf("expected ValidationError, got %T", err)
-	}
-	if !strings.Contains(validationErr.Message, "34") {
-		t.Fatalf("expected raw byte length in error message, got %q", validationErr.Message)
+	if _, err := NewEncryptionKeyFromBytes(nil); !errors.As(err, &validationErr) {
+		t.Fatalf("empty key: got %v, want a ValidationError", err)
 	}
 }
 
