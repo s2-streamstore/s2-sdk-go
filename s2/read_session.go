@@ -446,7 +446,7 @@ func (r *streamReader) openAttempt() error {
 	}
 	connectionTimeout := r.streamClient.basinClient.connectionTimeout
 	traceCtx, stopTimer := timeRequest(attemptCtx, cancel, requestTimeout, connectionTimeout)
-	defer stopTimer()
+	defer func() { _ = stopTimer() }()
 	req = req.WithContext(traceCtx)
 	// An error decoded in full before the timer fired is kept, and so is a
 	// non-2xx response whose body the timer cut off (spec T7).
@@ -481,10 +481,10 @@ func (r *streamReader) openAttempt() error {
 		_ = resp.Body.Close()
 		return fail(makeProtocolError(fmt.Errorf("expected status 200, got %d", resp.StatusCode), "read session"))
 	}
-	if !stopTimer() {
-		// The request timeout fired as the response began.
+	if fired := stopTimer(); fired != nil {
+		// A timeout expired as the response began.
 		_ = resp.Body.Close()
-		return fail(&TimeoutError{Message: fmt.Sprintf("read session request timed out after %v", requestTimeout)})
+		return fail(timeoutError(traceCtx, fired, "read session request", requestTimeout, connectionTimeout))
 	}
 	// Closing, aborting, or a heartbeat timeout cancels attemptCtx from
 	// another goroutine; closing the body unblocks a pending read even on a

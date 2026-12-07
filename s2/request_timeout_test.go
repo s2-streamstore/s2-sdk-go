@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"strings"
 	"testing"
 	"time"
 
@@ -251,7 +252,7 @@ func TestRequestTimerReportsTheTimeoutThatExpired(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(context.Background())
 			defer cancel(nil)
 			ctx, stop := timeRequest(ctx, cancel, 20*time.Millisecond, tc.connectionTimeout)
-			defer stop()
+			defer func() { _ = stop() }()
 			trace := httptrace.ContextClientTrace(ctx)
 			trace.GetConn("host:443")
 			if tc.gotConn {
@@ -274,7 +275,10 @@ func TestRequestTimerReportsTheTimeoutThatExpired(t *testing.T) {
 //
 // spec: r1 E3
 func TestFailedConnectingOnlyBeforeTheFirstConnection(t *testing.T) {
-	ctx := trackConnection(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ctx, stop := timeRequest(ctx, cancel, time.Hour, time.Hour)
+	defer func() { _ = stop() }()
 	trace := httptrace.ContextClientTrace(ctx)
 	trace.GetConn("host:443")
 	if !failedConnecting(ctx) {
@@ -295,7 +299,7 @@ func TestConnectionTimeoutRacingAConnectionIsNotDefinite(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	ctx, stop := timeRequest(ctx, cancel, time.Hour, 10*time.Millisecond)
-	defer stop()
+	defer func() { _ = stop() }()
 	trace := httptrace.ContextClientTrace(ctx)
 	trace.GetConn("host:443")
 	<-ctx.Done()
@@ -305,5 +309,140 @@ func TestConnectionTimeoutRacingAConnectionIsNotDefinite(t *testing.T) {
 	var timeoutErr *TimeoutError
 	if !errors.As(err, &timeoutErr) || timeoutErr.HasNoSideEffects() {
 		t.Fatalf("got %v, want a TimeoutError that may have taken effect", err)
+	}
+}
+
+// A timer that fired keeps the cause it fired with, so stop reports it even
+// when the request gets a connection afterward, and the timer isn't re-armed.
+//
+// spec: r1 T7a, T7b
+func TestRequestTimerStopReportsTheTimeoutThatFired(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ctx, stop := timeRequest(ctx, cancel, time.Hour, 10*time.Millisecond)
+	trace := httptrace.ContextClientTrace(ctx)
+	trace.GetConn("host:443")
+	<-ctx.Done()
+	trace.GotConn(httptrace.GotConnInfo{})
+	for i := range 2 {
+		if fired := stop(); !errors.Is(fired, errNoConnection) {
+			t.Fatalf("stop %d: got %v, want errNoConnection", i+1, fired)
+		}
+	}
+}
+
+// The request timeout runs from the request's first connection: a second
+// GetConn, such as when net/http resends a request, doesn't restart the
+// connection timeout.
+//
+// spec: r1 T7a, T7b
+func TestRequestTimerIgnoresConnectionsAfterTheFirst(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ctx, stop := timeRequest(ctx, cancel, time.Hour, 10*time.Millisecond)
+	trace := httptrace.ContextClientTrace(ctx)
+	trace.GetConn("host:443")
+	trace.GotConn(httptrace.GotConnInfo{})
+	trace.GetConn("host:443")
+	select {
+	case <-ctx.Done():
+		t.Fatalf("a timeout expired: %v", context.Cause(ctx))
+	case <-time.After(50 * time.Millisecond):
+	}
+	if fired := stop(); fired != nil {
+		t.Fatalf("stop: got %v, want nil", fired)
+	}
+}
+
+// A stopped timer stays stopped, even if the request gets a connection while
+// no connection timeout runs.
+//
+// spec: r1 T7b
+func TestRequestTimerStaysStopped(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ctx, stop := timeRequest(ctx, cancel, 10*time.Millisecond, 0)
+	trace := httptrace.ContextClientTrace(ctx)
+	trace.GetConn("host:443")
+	if fired := stop(); fired != nil {
+		t.Fatalf("stop: got %v, want nil", fired)
+	}
+	trace.GotConn(httptrace.GotConnInfo{})
+	select {
+	case <-ctx.Done():
+		t.Fatalf("the stopped timer fired: %v", context.Cause(ctx))
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// A timeout that fired as the response began is reported as itself, even
+// before the timer's callback canceled the request.
+//
+// spec: r1 T7b
+func TestAppendSessionReportsATimeoutThatFiredAsTheResponseBegan(t *testing.T) {
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header), Request: req}, nil
+	})
+	stream.basinClient.client = &Client{streamingClient: &http.Client{Transport: rt}}
+	session := newTransportSession(stream, nil)
+	session.resolved = make(chan struct{})
+	// The timer fired, but its callback hasn't canceled the request yet.
+	session.stopTimer = func() error { return errRequestTimedOut }
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://example.test/v1/streams/s/records", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pipeWriter := io.Pipe()
+
+	session.connectAndRead(req, pipeWriter, time.Second, time.Second)
+	select {
+	case err := <-session.errorsCh:
+		var timeoutErr *TimeoutError
+		if !errors.As(err, &timeoutErr) {
+			t.Fatalf("got %v, want a TimeoutError", err)
+		}
+	default:
+		t.Fatal("reported no error")
+	}
+}
+
+// stop returns the same result each time it is called.
+//
+// spec: r1 T7b
+func TestRequestTimerStopIsIdempotent(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	_, stop := timeRequest(ctx, cancel, time.Hour, time.Hour)
+	for i := range 2 {
+		if fired := stop(); fired != nil {
+			t.Fatalf("stop %d: got %v, want nil", i+1, fired)
+		}
+	}
+}
+
+// A second GotConn, such as when net/http resends a request on a new
+// connection, doesn't restart the request timeout.
+//
+// spec: r1 T7b
+func TestRequestTimerRunsFromTheFirstConnection(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ctx, stop := timeRequest(ctx, cancel, 200*time.Millisecond, time.Hour)
+	defer func() { _ = stop() }()
+	trace := httptrace.ContextClientTrace(ctx)
+	trace.GetConn("host:443")
+	trace.GotConn(httptrace.GotConnInfo{})
+	start := time.Now()
+	time.Sleep(150 * time.Millisecond)
+	trace.GotConn(httptrace.GotConnInfo{})
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the request timeout never expired")
+	}
+	// Restarted at the second GotConn, it would expire at 350ms.
+	if elapsed := time.Since(start); elapsed >= 300*time.Millisecond {
+		t.Fatalf("the request timeout expired after %v, want about 200ms from the first connection", elapsed)
 	}
 }
