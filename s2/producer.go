@@ -16,6 +16,8 @@ type Producer struct {
 	op      opScope
 	session *AppendSession
 	config  batchingConfig
+	// afterFunc starts each batch's linger timer. Tests replace it.
+	afterFunc func(time.Duration, func()) *time.Timer
 
 	// waitTail is closed once the latest Submit has stopped waiting for
 	// capacity. Each Submit waits on the one before it, so capacity is
@@ -92,6 +94,7 @@ func (s *StreamClient) Producer(ctx context.Context, opts *ProducerOptions) (*Pr
 		op:              op,
 		session:         session,
 		config:          config,
+		afterFunc:       time.AfterFunc,
 		nextMatchSeqNum: cloneUint64Ptr(opts.MatchSeqNum),
 	}
 	p.stop, p.cancelStop = context.WithCancel(context.Background())
@@ -261,15 +264,6 @@ func (p *Producer) acceptLocked(record AppendRecord, size uint64) *RecordTicket 
 			done:        make(chan struct{}),
 		}
 		p.partial, p.last = b, b
-		if p.config.linger > 0 {
-			b.timer = time.AfterFunc(p.config.linger, func() {
-				p.mu.Lock()
-				defer p.mu.Unlock()
-				if p.partial == b && !p.closed {
-					p.sendLocked()
-				}
-			})
-		}
 	}
 	outcome := make(chan *recordOutcome, 1)
 	b.records = append(b.records, record)
@@ -277,8 +271,19 @@ func (p *Producer) acceptLocked(record AppendRecord, size uint64) *RecordTicket 
 	b.bytes += size
 	p.lingeringBytes += size
 	p.unackedRecords++
-	if p.config.linger == 0 || len(b.records) == p.config.maxBatchRecords || p.config.maxBatchBytes-b.bytes < minBatchBytesRemaining {
+	if len(b.records) == p.config.maxBatchRecords || p.config.maxBatchBytes-b.bytes < minBatchBytesRemaining {
 		p.sendLocked()
+	} else if b.timer == nil {
+		// Linger starts with the batch's first record, unless that record
+		// fills it. A linger of 0 still sends from the timer, so records
+		// submitted before it runs join the batch (spec A5).
+		b.timer = p.afterFunc(p.config.linger, func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.partial == b && !p.closed {
+				p.sendLocked()
+			}
+		})
 	}
 	return &RecordTicket{ackCh: outcome, op: p.op}
 }

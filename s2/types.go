@@ -745,8 +745,9 @@ type BatchingOptions struct {
 // ProducerOptions configures a [Producer] and the append session it opens.
 type ProducerOptions struct {
 	// How long a batch waits for more records after its first record is
-	// accepted. Defaults to 5ms; 0 sends each batch as soon as it is started.
-	// Must not be negative.
+	// accepted. Defaults to 5ms; 0 sends each batch as soon as the Producer
+	// can, so records submitted together can share a batch. Must not be
+	// negative.
 	Linger *time.Duration
 	// Maximum number of records in a batch. Defaults to 1000; must be 1 to
 	// 1000.
