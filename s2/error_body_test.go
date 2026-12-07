@@ -131,3 +131,23 @@ func TestErrorBodyTooLargeToReadFailsWithItsStatus(t *testing.T) {
 		})
 	}
 }
+
+// spec: r1 C6, E2
+func TestUnsupportedContentEncoding(t *testing.T) {
+	hdr := http.Header{"Content-Encoding": []string{"br"}}
+	err := parseHTTPError(&http.Response{
+		StatusCode: http.StatusBadGateway,
+		Header:     hdr,
+		Body:       io.NopCloser(strings.NewReader("not-plain-text")),
+	})
+	var serverErr *ServerError
+	if !errors.As(err, &serverErr) || serverErr.Status != http.StatusBadGateway || serverErr.Message != "502" {
+		t.Fatalf("parseHTTPError: got %v, want 502 ServerError with status message", err)
+	}
+
+	_, err = decompressResponseBody(&http.Response{Header: hdr}, []byte("raw"))
+	var protoErr *ProtocolError
+	if !errors.As(err, &protoErr) {
+		t.Fatalf("decompressResponseBody: got %v, want ProtocolError", err)
+	}
+}

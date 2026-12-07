@@ -205,7 +205,11 @@ func parseHTTPError(resp *http.Response) error {
 	// Requests that set Accept-Encoding themselves get compressed error
 	// bodies back as-is.
 	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" {
-		decompressed, err := internalframing.Decompress(body, internalframing.ParseContentEncoding(encoding))
+		comp, ok := internalframing.ParseContentEncoding(encoding)
+		if !ok {
+			return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
+		}
+		decompressed, err := internalframing.Decompress(body, comp)
 		if err != nil {
 			// A body that cannot be decompressed is treated as empty, so
 			// the call still fails with this status (spec E2).
@@ -258,7 +262,11 @@ func decompressResponseBody(resp *http.Response, data []byte) ([]byte, error) {
 	if encoding == "" {
 		return data, nil
 	}
-	decompressed, err := internalframing.DecompressUnlimited(data, internalframing.ParseContentEncoding(encoding))
+	comp, ok := internalframing.ParseContentEncoding(encoding)
+	if !ok {
+		return nil, makeProtocolError(fmt.Errorf("unsupported Content-Encoding %q", encoding), "response body decompression")
+	}
+	decompressed, err := internalframing.DecompressUnlimited(data, comp)
 	if err != nil {
 		return nil, makeProtocolError(err, "response body decompression")
 	}

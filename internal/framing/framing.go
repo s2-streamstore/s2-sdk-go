@@ -328,17 +328,19 @@ func CreateFrameWithStatus(data []byte, terminal bool, compression CompressionTy
 	actualCompression := CompressionNone
 
 	if !terminal && compression != CompressionNone && len(data) >= compressionThreshold {
+		// Fall back to uncompressed if compression expands the payload or
+		// pushes it past the s2s wire body limit (spec C6, s2s.md).
+		var compressed []byte
+		var err error
 		switch compression {
 		case CompressionZstd:
-			if compressed, err := compressZstd(data); err == nil {
-				compressedData = compressed
-				actualCompression = CompressionZstd
-			}
+			compressed, err = compressZstd(data)
 		case CompressionGzip:
-			if compressed, err := compressGzip(data); err == nil {
-				compressedData = compressed
-				actualCompression = CompressionGzip
-			}
+			compressed, err = compressGzip(data)
+		}
+		if err == nil && len(compressed) < len(data) && len(compressed) <= MaxDecompressedSize {
+			compressedData = compressed
+			actualCompression = compression
 		}
 	}
 
