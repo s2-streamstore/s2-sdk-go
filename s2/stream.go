@@ -400,6 +400,9 @@ func checkAppendAck(ack *AppendAck, count int, matchSeqNum *uint64, prev *Append
 }
 
 const (
+	// Minimum metered size in bytes of a record: one with no body or
+	// headers.
+	MinRecordMeteredBytes = 8
 	// Maximum number of records allowed in a single append batch.
 	MaxBatchRecords = 1000
 	// Maximum metered size in bytes for a single append batch (1 MiB).

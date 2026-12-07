@@ -271,7 +271,7 @@ func (p *Producer) acceptLocked(record AppendRecord, size uint64) *RecordTicket 
 	b.bytes += size
 	p.lingeringBytes += size
 	p.unackedRecords++
-	if len(b.records) == p.config.maxBatchRecords || p.config.maxBatchBytes-b.bytes < minBatchBytesRemaining {
+	if len(b.records) == p.config.maxBatchRecords || p.config.maxBatchBytes-b.bytes < MinRecordMeteredBytes {
 		p.sendLocked()
 	} else if b.timer == nil {
 		// Linger starts with the batch's first record, unless that record

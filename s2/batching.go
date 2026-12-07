@@ -8,12 +8,7 @@ import (
 	"time"
 )
 
-const (
-	defaultLinger = 5 * time.Millisecond
-	// minBatchBytesRemaining is the smallest record, one with no body or
-	// headers. A batch with less room than this is complete (spec A5).
-	minBatchBytesRemaining = 8
-)
+const defaultLinger = 5 * time.Millisecond
 
 // batchingConfig is validated batching options, shared by [Producer],
 // [Batch], [BatchIter], and [BatchAccumulator].
@@ -44,8 +39,8 @@ func newBatchingConfig(linger *time.Duration, maxBatchRecords int, maxBatchBytes
 		config.maxBatchRecords = maxBatchRecords
 	}
 	if maxBatchBytes != 0 {
-		if maxBatchBytes < minBatchBytesRemaining || maxBatchBytes > MaxBatchMeteredBytes {
-			return config, newValidationError(fmt.Sprintf("MaxBatchBytes must be %d to %d", minBatchBytesRemaining, MaxBatchMeteredBytes))
+		if maxBatchBytes < MinRecordMeteredBytes || maxBatchBytes > MaxBatchMeteredBytes {
+			return config, newValidationError(fmt.Sprintf("MaxBatchBytes must be %d to %d", MinRecordMeteredBytes, MaxBatchMeteredBytes))
 		}
 		config.maxBatchBytes = maxBatchBytes
 	}
@@ -175,7 +170,7 @@ func (a *BatchAccumulator) MeteredBytes() uint64 {
 
 // IsFull reports whether no further record could fit in the buffered batch.
 func (a *BatchAccumulator) IsFull() bool {
-	return len(a.records) == a.config.maxBatchRecords || a.config.maxBatchBytes-a.bytes < minBatchBytesRemaining
+	return len(a.records) == a.config.maxBatchRecords || a.config.maxBatchBytes-a.bytes < MinRecordMeteredBytes
 }
 
 // Clear drops the buffered records. The next batch keeps the match_seq_num

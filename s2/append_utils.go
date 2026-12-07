@@ -180,7 +180,7 @@ func (i AppendInput) MeteredBytes() uint64 {
 }
 
 func meteredRecordBytes(headers []Header, body []byte) uint64 {
-	size := 8 + 2*len(headers) + len(body)
+	size := MinRecordMeteredBytes + 2*len(headers) + len(body)
 	for _, header := range headers {
 		size += len(header.Name) + len(header.Value)
 	}

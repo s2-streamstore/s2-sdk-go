@@ -236,3 +236,10 @@ func TestBatchIterKeepsMatchSeqNumFromWhenCalled(t *testing.T) {
 		opts.MatchSeqNum = nil
 	}
 }
+
+// spec: r1 D3
+func TestMinRecordMeteredBytesIsTheSmallestRecord(t *testing.T) {
+	if got := (AppendRecord{}).MeteredBytes(); got != MinRecordMeteredBytes {
+		t.Fatalf("empty record is %d metered bytes, want %d", got, MinRecordMeteredBytes)
+	}
+}
