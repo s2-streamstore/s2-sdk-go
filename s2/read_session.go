@@ -126,12 +126,6 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 	if err := validateReadOptions(opts); err != nil {
 		return nil, err
 	}
-	if opts != nil && opts.Count != nil && *opts.Count == 0 {
-		return nil, newValidationError("read session count must be at least 1")
-	}
-	if opts != nil && opts.Bytes != nil && *opts.Bytes == 0 {
-		return nil, newValidationError("read session bytes must be at least 1")
-	}
 
 	retryCfg := s.retry()
 

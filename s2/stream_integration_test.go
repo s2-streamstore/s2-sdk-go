@@ -1459,7 +1459,7 @@ func TestRead_WithBytesOverMax(t *testing.T) {
 func TestRead_WithCountZero(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
-	t.Log("Testing: Read with count=0 (expect 422 invalid)")
+	t.Log("Testing: Read with count=0 (expect ValidationError)")
 
 	basin := getSharedBasin(t)
 	streamName := uniqueStreamName("test-rdcz")
@@ -1482,9 +1482,9 @@ func TestRead_WithCountZero(t *testing.T) {
 		Start: s2.ReadFromSeqNum(0),
 		Count: s2.Ptr[uint64](0),
 	})
-	var s2Err *s2.ServerError
-	if !errors.As(err, &s2Err) || s2Err.Status != 422 || s2Err.Code != errCodeInvalid {
-		t.Fatalf("Expected 422 invalid error, got: %v", err)
+	var validationErr *s2.ValidationError
+	if !errors.As(err, &validationErr) {
+		t.Fatalf("Expected ValidationError, got: %v", err)
 	}
 	t.Log("Read with count=0 rejected as expected")
 }
@@ -1492,7 +1492,7 @@ func TestRead_WithCountZero(t *testing.T) {
 func TestRead_WithBytesZero(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
 	defer cancel()
-	t.Log("Testing: Read with bytes=0 (expect 422 invalid)")
+	t.Log("Testing: Read with bytes=0 (expect ValidationError)")
 
 	basin := getSharedBasin(t)
 	streamName := uniqueStreamName("test-rdbz")
@@ -1515,9 +1515,9 @@ func TestRead_WithBytesZero(t *testing.T) {
 		Start: s2.ReadFromSeqNum(0),
 		Bytes: s2.Ptr[uint64](0),
 	})
-	var s2Err *s2.ServerError
-	if !errors.As(err, &s2Err) || s2Err.Status != 422 || s2Err.Code != errCodeInvalid {
-		t.Fatalf("Expected 422 invalid error, got: %v", err)
+	var validationErr *s2.ValidationError
+	if !errors.As(err, &validationErr) {
+		t.Fatalf("Expected ValidationError, got: %v", err)
 	}
 	t.Log("Read with bytes=0 rejected as expected")
 }

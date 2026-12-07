@@ -150,6 +150,13 @@ func validateReadOptions(opts *ReadOptions) error {
 	default:
 		return newValidationError(fmt.Sprintf("unknown ReadRetryPolicy %q", opts.RetryPolicy))
 	}
+	// Spec R2.
+	if opts.Count != nil && *opts.Count == 0 {
+		return newValidationError("read count must be at least 1")
+	}
+	if opts.Bytes != nil && *opts.Bytes == 0 {
+		return newValidationError("read bytes must be at least 1")
+	}
 	return nil
 }
 
