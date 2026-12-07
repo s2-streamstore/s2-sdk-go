@@ -101,10 +101,10 @@ func (a *readAttempt) close() {
 
 // fetchedBatch is a received batch whose records iteration delivers.
 type fetchedBatch struct {
-	// records are the batch's records after command records are filtered.
+	// records are the batch's records.
 	records []SequencedRecord
 	tail    *StreamPosition
-	// end is the cursor after the whole batch, filtered records included.
+	// end is the cursor after the whole batch.
 	end StreamPosition
 }
 
@@ -310,7 +310,7 @@ func (r *streamReader) afterBatch() {
 }
 
 // applyBatchEnd sets the state for a batch whose records have all been
-// delivered or filtered out.
+// delivered.
 func (r *streamReader) applyBatchEnd(b *fetchedBatch) {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
@@ -592,8 +592,9 @@ type ReadSession struct {
 
 // Opens a streaming read session. It sends no request until you call Next or
 // iterate UntilCaughtUp.
-// Call Close when done consuming records. A Count or Bytes of 0 fails with a
-// [ValidationError].
+// Call Close when done consuming records. Canceling ctx aborts the session,
+// so pass a context that lasts as long as the session. A Count or Bytes of 0
+// fails with a [ValidationError].
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
 	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if err := s.invalidErr; err != nil {
@@ -741,8 +742,8 @@ func (s *ReadSession) IsOpen() bool {
 }
 
 // IsCaughtUp reports whether the latest message the session received showed
-// it had read up to the stream's tail. Ignored command records
-// count toward progress. Use [StreamClient.CheckTail] for the current tail.
+// it had read up to the stream's tail. Use [StreamClient.CheckTail] for the
+// current tail.
 func (s *ReadSession) IsCaughtUp() bool {
 	if s == nil || s.reader == nil {
 		return false

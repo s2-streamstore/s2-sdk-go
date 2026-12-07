@@ -130,6 +130,8 @@ func (s *StreamsClient) Create(ctx context.Context, args CreateStreamArgs) (*Str
 //
 // It returns [ProvisionResultCreated] with the stream info if the stream was newly created,
 // [ProvisionResultUpdated] if its config changed, or [ProvisionResultNoop] if no write was needed.
+// The result is the last attempt's, so after a retry, a stream this call created
+// may be reported as updated or noop.
 func (s *StreamsClient) Ensure(ctx context.Context, args EnsureStreamArgs) (*EnsureStreamResponse, error) {
 	op := streamOp("ensure_stream", BasinName(s.basin.name), args.Stream, false).on(s.basin.client)
 	if ctx == nil {
