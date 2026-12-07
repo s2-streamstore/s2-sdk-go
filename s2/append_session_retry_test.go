@@ -1141,6 +1141,10 @@ func TestAppendSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				requests.Add(1)
 				if req.Body != nil {
+					// Read the batch frame before answering 200 so the batch is
+					// in flight when the malformed response arrives.
+					buf := make([]byte, 1)
+					_, _ = req.Body.Read(buf)
 					go func() {
 						_, _ = io.Copy(io.Discard, req.Body)
 						_ = req.Body.Close()
@@ -1276,11 +1280,116 @@ func TestAppendSessionUploadStallTimesOut(t *testing.T) {
 		// Closing a hung session would hang too.
 		t.Fatal("append session hung on a stalled upload")
 	}
-	_ = session.Close()
+	closeErr := session.Close()
+	// Because the server never read req.Body, the batch was never sent:
+	// the ticket fails with SessionClosedError wrapping TimeoutError while
+	// Close reports the session's TimeoutError (spec A6a).
+	var closedErr *SessionClosedError
 	var timeoutErr *TimeoutError
-	if !errors.As(err, &timeoutErr) {
-		t.Fatalf("expected TimeoutError, got %v", err)
+	if !errors.As(err, &closedErr) || !errors.As(closedErr.Failure(), &timeoutErr) {
+		t.Fatalf("expected SessionClosedError wrapping TimeoutError, got %v", err)
 	}
+	if !errors.As(closeErr, &timeoutErr) {
+		t.Fatalf("expected Close to return TimeoutError, got %v", closeErr)
+	}
+}
+
+// A batch whose bytes were never read by the transport is not in flight:
+// an indefinite pre-send timeout retries under AppendRetryPolicyNoSideEffects,
+// and a pre-send connection loss is definite (HasNoSideEffects() == true).
+//
+// spec: r1 T2c, E3, A6a
+func TestAppendSessionPreSendFailuresAreUnsent(t *testing.T) {
+	t.Run("timeout retries under noSideEffects", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const requestTimeout = 50 * time.Millisecond
+			var attempts atomic.Int32
+			ackBytes, err := proto.Marshal(&pb.AppendAck{
+				Start: &pb.StreamPosition{SeqNum: 0},
+				End:   &pb.StreamPosition{SeqNum: 1},
+				Tail:  &pb.StreamPosition{SeqNum: 1},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if attempts.Add(1) == 1 {
+					// Never read req.Body: time out before any byte leaves the SDK.
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				}
+				buf := make([]byte, 1)
+				_, _ = req.Body.Read(buf)
+				go func() {
+					_, _ = io.Copy(io.Discard, req.Body)
+					_ = req.Body.Close()
+				}()
+				body := io.NopCloser(bytes.NewReader(internalframing.CreateFrame(ackBytes, false, internalframing.CompressionNone)))
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body, Request: req}, nil
+			})
+			stream := newFrameServedStreamClient(rt)
+			stream.basinClient.requestTimeout = requestTimeout
+			cfg := &RetryConfig{
+				MaxAttempts:       2,
+				MinBaseDelay:      Ptr(time.Millisecond),
+				MaxBaseDelay:      Ptr(time.Millisecond),
+				AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			session, err := withRetry(t, stream, cfg).AppendSession(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+
+			ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ack, err := ticket.Ack(ctx)
+			if err != nil || ack == nil || ack.End.SeqNum != 1 {
+				t.Fatalf("got ack %+v, err %v; want seq_num 1 after pre-send retry", ack, err)
+			}
+			if got := attempts.Load(); got != 2 {
+				t.Fatalf("attempts = %d, want 2", got)
+			}
+		})
+	})
+
+	t.Run("pre-send connection loss is definite", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				// Fail before reading any byte from req.Body.
+				return nil, io.ErrUnexpectedEOF
+			})
+			stream := newFrameServedStreamClient(rt)
+			cfg := &RetryConfig{MaxAttempts: 1}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			session, err := withRetry(t, stream, cfg).AppendSession(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, ticketErr := ticket.Ack(ctx)
+			closeErr := session.Close()
+
+			var lost *ConnectionLostError
+			if !errors.As(closeErr, &lost) || !lost.HasNoSideEffects() {
+				t.Fatalf("Close returned %T (%v), HasNoSideEffects=%v; want definite ConnectionLostError", closeErr, closeErr, lost != nil && lost.HasNoSideEffects())
+			}
+			// A definite error on the oldest pending batch settles that batch
+			// with the definite error itself (spec A6a).
+			var ticketLost *ConnectionLostError
+			if !errors.As(ticketErr, &ticketLost) || !ticketLost.HasNoSideEffects() {
+				t.Fatalf("ticket.Ack returned %T (%v), want definite ConnectionLostError", ticketErr, ticketErr)
+			}
+		})
+	})
 }
 
 // stallAfterFirstWrite accepts the first write and blocks later ones until

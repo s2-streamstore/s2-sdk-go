@@ -567,16 +567,14 @@ func (r *AppendSession) nextPumpDeadline() time.Time {
 	return deadline
 }
 
-// responseBegan starts the ack timers of the batches already sent once a 200
+// responseBegan starts the ack timers of all pending batches once a 200
 // response begins. Until then they wait on the request, which has its own
 // timeout, not on their acks (spec T7b, T7c).
 func (r *AppendSession) responseBegan() {
 	now := time.Now()
 	r.inflightMu.Lock()
 	for _, entry := range r.inflightQueue {
-		if len(entry.sentOnSessions) > 0 {
-			entry.attemptStart = now
-		}
+		entry.attemptStart = now
 	}
 	r.inflightMu.Unlock()
 	r.wakeupPump()
@@ -838,17 +836,71 @@ func (r *AppendSession) submitInflightBatches() {
 			session.failSend(err)
 			return
 		}
-		entry.sentOnSessions = append(entry.sentOnSessions, session)
-		r.sessionRefs[session]++
 		if entry.attemptStart.IsZero() && !session.awaitingResponse.Load() {
 			entry.attemptStart = time.Now()
 		}
+		// For mock io.WriteCloser writers (no pipe reader), mark sent before
+		// handing the frame to Write, because mock writers may deliver acks
+		// synchronously inside Write. For real HTTP requests backed by
+		// appendRequestBody, mark sent inside Read right before the first byte
+		// leaves the SDK, atomically with attempt end (spec Terms, T10).
+		_, isRequestBody := writer.(*appendRequestBody)
+		if !isRequestBody {
+			entry.sentOnSessions = append(entry.sentOnSessions, session)
+			r.sessionRefs[session]++
+			session.markWriteSignalled()
+		}
 		r.inflightMu.Unlock()
 
+		var onRead func() error
+		if isRequestBody {
+			entry := entry
+			onRead = func() error {
+				r.inflightMu.Lock()
+				if session.claimed.Load() || r.pumpCtx.Err() != nil {
+					r.inflightMu.Unlock()
+					return errAppendRequestClosed
+				}
+				r.closedMu.RLock()
+				closed := r.closed
+				r.closedMu.RUnlock()
+				if closed {
+					r.inflightMu.Unlock()
+					return errAppendRequestClosed
+				}
+				if session.isHalfClosed() {
+					r.inflightMu.Unlock()
+					return errAppendHalfClosed
+				}
+				if atomic.LoadInt32(&entry.completed) != 0 || entry.wasSentOnSessionLocked(session) {
+					r.inflightMu.Unlock()
+					return nil
+				}
+				entry.sentOnSessions = append(entry.sentOnSessions, session)
+				r.sessionRefs[session]++
+				startedTimer := false
+				if entry.attemptStart.IsZero() && !session.awaitingResponse.Load() {
+					entry.attemptStart = time.Now()
+					startedTimer = true
+				}
+				session.markWriteSignalled()
+				r.inflightMu.Unlock()
+				if startedTimer {
+					r.wakeupPump()
+				}
+				return nil
+			}
+		}
+
 		stopWatch := r.watchTimeouts()
-		err = session.writeFrame(writer, frame)
+		err = session.writeFrame(writer, frame, onRead)
 		stopWatch()
 		if err != nil {
+			if errors.Is(err, errAppendHalfClosed) {
+				// Reconnect advice arrived before any byte was read; remaining
+				// entries go on the next request.
+				return
+			}
 			// The server may have ended the response, which closes the
 			// request. Its acks and final error come first (spec T10), so
 			// the reader ends the attempt, not this write.

@@ -58,6 +58,11 @@ func TestClosedClientFailsCallsWithClientClosedError(t *testing.T) {
 func TestClientCloseAbortsWhatIsRunning(t *testing.T) {
 	started := make(chan struct{}, 4)
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPost && req.Body != nil {
+			// Read the submitted batch so it is in flight before client.Close().
+			var buf [1]byte
+			_, _ = req.Body.Read(buf[:])
+		}
 		started <- struct{}{}
 		if req.URL.Path == "/v1/basins" {
 			// The call then waits an hour to retry.
