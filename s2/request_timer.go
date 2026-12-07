@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptrace"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
@@ -31,29 +31,46 @@ func timeRequest(ctx context.Context, cancel context.CancelCauseFunc, requestTim
 	if requestTimeout <= 0 {
 		return ctx, func() bool { return true }
 	}
-	var connecting atomic.Bool
+	// cause is why the timer cancels the request. It changes only while the
+	// timer is stopped, so a timer that fires reports its own timeout.
+	// paused is set while no timeout runs: waiting for a connection with no
+	// connection timeout.
+	var mu sync.Mutex
+	cause := errRequestTimedOut
+	paused := false
 	timer := time.AfterFunc(requestTimeout, func() {
-		if connecting.Load() {
-			cancel(errNoConnection)
-		} else {
-			cancel(errRequestTimedOut)
+		mu.Lock()
+		fired := cause
+		mu.Unlock()
+		cancel(fired)
+	})
+	// stop stops the timer and reports whether it had not fired.
+	stop := func() bool {
+		return timer.Stop() || paused
+	}
+	// restart runs the timer for d, canceling with newCause, unless it has
+	// already fired. A d of 0 or less pauses it.
+	restart := func(newCause error, d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !stop() {
+			return
 		}
-	})
+		cause = newCause
+		paused = d <= 0
+		if !paused {
+			timer.Reset(d)
+		}
+	}
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GetConn: func(string) {
-			connecting.Store(true)
-			if connectionTimeout > 0 {
-				timer.Reset(connectionTimeout)
-			} else {
-				timer.Stop()
-			}
-		},
-		GotConn: func(httptrace.GotConnInfo) {
-			connecting.Store(false)
-			timer.Reset(requestTimeout)
-		},
+		GetConn: func(string) { restart(errNoConnection, connectionTimeout) },
+		GotConn: func(httptrace.GotConnInfo) { restart(errRequestTimedOut, requestTimeout) },
 	})
-	return ctx, timer.Stop
+	return ctx, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return stop()
+	}
 }
 
 // requestTimeoutError returns the error for a request that timeRequest

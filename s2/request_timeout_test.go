@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"testing"
 	"time"
 
@@ -231,5 +232,39 @@ func TestRedirectWithStalledBodyKeepsItsStatus(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// spec: r1 T7a, T7b
+func TestRequestTimerReportsTheTimeoutThatExpired(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		connectionTimeout time.Duration
+		gotConn           bool
+		want              error
+	}{
+		{name: "no connection", connectionTimeout: 20 * time.Millisecond, want: errNoConnection},
+		{name: "connected", connectionTimeout: time.Hour, gotConn: true, want: errRequestTimedOut},
+		{name: "connected with no connection timeout", gotConn: true, want: errRequestTimedOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			ctx, stop := timeRequest(ctx, cancel, 20*time.Millisecond, tc.connectionTimeout)
+			defer stop()
+			trace := httptrace.ContextClientTrace(ctx)
+			trace.GetConn("host:443")
+			if tc.gotConn {
+				trace.GotConn(httptrace.GotConnInfo{})
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("no timeout expired")
+			}
+			if cause := context.Cause(ctx); !errors.Is(cause, tc.want) {
+				t.Fatalf("got %v, want %v", cause, tc.want)
+			}
+		})
 	}
 }
