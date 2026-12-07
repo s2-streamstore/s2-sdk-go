@@ -268,7 +268,7 @@ func TestAppendSession_MaxAttemptsExhausted(t *testing.T) {
 	if !errors.As(err, &closed) || closed.Failure() != S2Error(lost) {
 		t.Fatalf("expected a SessionClosedError carrying the session's failure, got %v", err)
 	}
-	if want := "append_session (stream=test): session closed: append_session (stream=test): connection lost"; !strings.HasPrefix(err.Error(), want) {
+	if want := "append_session (stream=test): session closed: connection lost"; !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("expected the message to start with %q, got %q", want, err.Error())
 	}
 }
@@ -1509,7 +1509,7 @@ func TestAppendSession_AbortClosesOnUnsentBatch(t *testing.T) {
 	if !errors.As(err, &closed) || !isAborted(closed.Failure(), context.Canceled) {
 		t.Fatalf("expected a SessionClosedError whose failure is the abort, got %v", err)
 	}
-	if want := "append_session (stream=test): session closed: append_session (stream=test): aborted: context canceled"; err.Error() != want {
+	if want := "append_session (stream=test): session closed: aborted: context canceled"; err.Error() != want {
 		t.Fatalf("message: got %q, want %q", err.Error(), want)
 	}
 }
