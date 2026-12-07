@@ -68,16 +68,16 @@ func (s ReadStart) TailOffset() (uint64, bool) {
 type ReadOptions struct {
 	// Where to start. Defaults to the tail.
 	Start ReadStart `json:"-"`
-	// Record count limit (must be at least 1).
-	// Single-batch reads cap values at 1000 records.
+	// Record count limit. Must be at least 1 if set.
+	// Single-batch reads cap at 1000 records.
 	Count *uint64 `json:"count,omitempty"`
-	// Metered bytes limit (must be at least 1).
-	// Single-batch reads cap values at 1 MiB.
+	// Metered bytes limit. Must be at least 1 if set.
+	// Single-batch reads cap at 1 MiB.
 	Bytes *uint64 `json:"bytes,omitempty"`
 	// Duration in seconds to wait for new records at the tail.
 	// Defaults to 0 when bounded by `count`, `bytes`, or `until`, and infinite otherwise.
-	// Single-batch reads are always bounded by `count` and `bytes`, and support long polling with `wait` up to 60 seconds (larger values are capped).
-	// Read sessions (SSE or S2S) apply `wait` as the maximum idle time between records across the session.
+	// Single-batch reads are always bounded and support long polling with `wait` capped at 60 seconds.
+	// Read sessions apply `wait` as the maximum idle time between records.
 	Wait *uint32 `json:"wait,omitempty"`
 	// Exclusive timestamp to read until.
 	Until *uint64 `json:"until,omitempty"`
@@ -149,6 +149,13 @@ func validateReadOptions(opts *ReadOptions) error {
 	case "", ReadRetryPolicyBudgeted, ReadRetryPolicyUnbounded:
 	default:
 		return newValidationError(fmt.Sprintf("unknown ReadRetryPolicy %q", opts.RetryPolicy))
+	}
+	// Spec R2.
+	if opts.Count != nil && *opts.Count == 0 {
+		return newValidationError("read count must be at least 1")
+	}
+	if opts.Bytes != nil && *opts.Bytes == 0 {
+		return newValidationError("read bytes must be at least 1")
 	}
 	return nil
 }
