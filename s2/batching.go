@@ -70,6 +70,15 @@ func newBatchingOpConfig(opts *BatchingOptions) (batchingConfig, error) {
 	return newBatchingConfig(opts.Linger, opts.MaxBatchRecords, opts.MaxBatchBytes, opts.FencingToken)
 }
 
+// newSyncBatchingConfig is newBatchingOpConfig for synchronous batching,
+// which has no linger, so Linger is neither used nor checked (spec A5c).
+func newSyncBatchingConfig(opts *BatchingOptions) (batchingConfig, error) {
+	if opts == nil {
+		opts = &BatchingOptions{}
+	}
+	return newBatchingConfig(nil, opts.MaxBatchRecords, opts.MaxBatchBytes, opts.FencingToken)
+}
+
 func batchingOp(operation string) opScope {
 	// Batching sends nothing, so none of its errors have side effects.
 	return opScope{operation: operation, readOnly: true}
@@ -87,11 +96,11 @@ type BatchAccumulator struct {
 	bytes           uint64
 }
 
-// NewBatchAccumulator returns an empty [BatchAccumulator]. opts.Linger has
-// no effect, but must not be negative.
+// NewBatchAccumulator returns an empty [BatchAccumulator]. It ignores
+// opts.Linger.
 func NewBatchAccumulator(opts *BatchingOptions) (*BatchAccumulator, error) {
 	op := batchingOp("batch_accumulator")
-	config, err := newBatchingOpConfig(opts)
+	config, err := newSyncBatchingConfig(opts)
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
@@ -184,12 +193,12 @@ func (a *BatchAccumulator) Clear() {
 // yielded once it is full, or before a record that does not fit in it, and
 // the last batch at the end of records. An invalid record ends iteration with
 // a [ValidationError] and drops the batch it would have joined. BatchIter
-// fails at once if opts is invalid. opts.Linger has no effect, but must not
-// be negative. Each range over the result starts again from the first record
-// and the opts.MatchSeqNum passed to BatchIter.
+// fails at once if opts is invalid. It ignores opts.Linger. Each range over
+// the result starts again from the first record and the opts.MatchSeqNum
+// passed to BatchIter.
 func BatchIter(records iter.Seq[AppendRecord], opts *BatchingOptions) (iter.Seq2[*AppendInput, error], error) {
 	op := batchingOp("batch_iter")
-	config, err := newBatchingOpConfig(opts)
+	config, err := newSyncBatchingConfig(opts)
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}

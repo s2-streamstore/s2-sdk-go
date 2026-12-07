@@ -155,6 +155,21 @@ func expectBatchingOpens(t *testing.T, opts BatchingOptions, want string) {
 	expectOutcome(t, "Producer", openOutcome(err), want)
 }
 
+// expectLingerOpens checks a linger on Batch and Producer, the batchers that
+// linger. Synchronous batching has no linger (spec A5c).
+func expectLingerOpens(t *testing.T, linger time.Duration, want string) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := Batch(ctx, nil, &BatchingOptions{Linger: &linger})
+	expectOutcome(t, "Batch", openOutcome(err), want)
+	client, _ := newRecordingClient(t)
+	producer, err := client.Basin("my-basin").Stream("s").Producer(ctx, &ProducerOptions{Linger: &linger})
+	if producer != nil {
+		_ = producer.Close()
+	}
+	expectOutcome(t, "Producer", openOutcome(err), want)
+}
+
 // expect takes the if_representable branch, since a uint64 represents every
 // value in these cases.
 func (c batcherVector) expect(t *testing.T) batcherExpect {

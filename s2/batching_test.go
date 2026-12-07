@@ -243,3 +243,17 @@ func TestMinRecordMeteredBytesIsTheSmallestRecord(t *testing.T) {
 		t.Fatalf("empty record is %d metered bytes, want %d", got, MinRecordMeteredBytes)
 	}
 }
+
+// spec: r1 A5c
+func TestSyncBatchingIgnoresLinger(t *testing.T) {
+	opts := &BatchingOptions{Linger: Ptr(-time.Millisecond)}
+	if _, err := NewBatchAccumulator(opts); err != nil {
+		t.Errorf("NewBatchAccumulator: %v", err)
+	}
+	if _, err := BatchIter(slices.Values([]AppendRecord{{Body: []byte("a")}}), opts); err != nil {
+		t.Errorf("BatchIter: %v", err)
+	}
+	if _, err := Batch(context.Background(), nil, opts); err == nil {
+		t.Error("Batch accepted a negative Linger")
+	}
+}
