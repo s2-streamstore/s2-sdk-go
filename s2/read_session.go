@@ -82,12 +82,13 @@ type streamReader struct {
 
 // readAttempt is one request of a read session.
 type readAttempt struct {
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	body    io.ReadCloser
-	frames  *internalframing.FrameReader
-	capture *poisonCapture
-	opts    *ReadOptions
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
+	stopClose func() bool
+	body      io.ReadCloser
+	frames    *internalframing.FrameReader
+	capture   *poisonCapture
+	opts      *ReadOptions
 	// expired is set when the heartbeat timer fired as a frame arrived.
 	expired bool
 	// lastFrame is the latest frame read, checked for reconnect advice.
@@ -95,8 +96,14 @@ type readAttempt struct {
 }
 
 func (a *readAttempt) close() {
-	a.cancel(nil)
+	if a.stopClose != nil {
+		a.stopClose()
+	}
+	// Close the body before canceling attemptCtx so net/http removes the
+	// HTTP/2 stream before CloseIdleConnections runs on a retired connection
+	// (spec C13c).
 	_ = a.body.Close()
+	a.cancel(nil)
 }
 
 // fetchedBatch is a received batch whose records iteration delivers.
@@ -489,14 +496,15 @@ func (r *streamReader) openAttempt() error {
 	// Closing, aborting, or a heartbeat timeout cancels attemptCtx from
 	// another goroutine; closing the body unblocks a pending read even on a
 	// transport that ignores cancellation.
-	context.AfterFunc(attemptCtx, func() { _ = resp.Body.Close() })
+	stopClose := context.AfterFunc(attemptCtx, func() { _ = resp.Body.Close() })
 	r.attempt = &readAttempt{
-		ctx:     attemptCtx,
-		cancel:  cancel,
-		body:    resp.Body,
-		frames:  internalframing.NewFrameReader(resp.Body),
-		capture: capture,
-		opts:    opts,
+		ctx:       attemptCtx,
+		cancel:    cancel,
+		stopClose: stopClose,
+		body:      resp.Body,
+		frames:    internalframing.NewFrameReader(resp.Body),
+		capture:   capture,
+		opts:      opts,
 	}
 	return nil
 }

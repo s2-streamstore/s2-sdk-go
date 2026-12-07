@@ -192,6 +192,21 @@ func TestSpreadTransportPoolsPerScheme(t *testing.T) {
 	if got := transports.Load(); got != 2 {
 		t.Fatalf("http and https requests to one host and port used %d connections, want 2", got)
 	}
+	// Equivalent origins (case and default port) share one pool entry.
+	for _, rawURL := range []string{"https://A.TEST:443/records", "https://a.test/records"} {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, rawURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := pool.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if got := transports.Load(); got != 3 {
+		t.Fatalf("equivalent origins with different casing or default port used %d connections, want 3", got)
+	}
 }
 
 // pipeH2 serves h2c over net.Pipe so tests can run the SDK's streaming
@@ -399,6 +414,133 @@ func TestStreamingTransportPausedStreamsDoNotStallOthers(t *testing.T) {
 		}
 		for _, p := range paused {
 			p.Body.Close()
+		}
+	})
+}
+
+// A retired HTTP/2 connection closes as soon as its last stream ends, without
+// waiting for the 90 s idle timeout, even when the request context is canceled
+// before Body.Close.
+//
+// spec: r1 C13c
+func TestSpreadTransportClosesRetiredHTTP2ConnectionImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newPipeH2(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		})
+		defer h.close()
+
+		pool := newSpreadTransport(func() http.RoundTripper { return h.rt })
+
+		ctx1, capture := capturePoisonHandle(context.Background())
+		req1, _ := http.NewRequestWithContext(ctx1, http.MethodGet, "http://pipe/", nil)
+		resp1, err := pool.RoundTrip(req1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, "http://pipe/", nil)
+		resp2, err := pool.RoundTrip(req2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		capture.poison()
+		_ = resp1.Body.Close()
+		synctest.Wait()
+		select {
+		case <-h.closeCh:
+			t.Fatal("retired connection closed while a second stream was still open")
+		default:
+		}
+
+		// Cancel the last stream's context before closing its body: net/http's
+		// HTTP/2 Body.Close returns early on a canceled context, yet the
+		// retired socket must still close at once.
+		start := time.Now()
+		cancel2()
+		synctest.Wait()
+		_ = resp2.Body.Close()
+		<-h.closeCh
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("retired connection closed after %v, want immediately", elapsed)
+		}
+	})
+}
+
+// Dead pooled HTTP/2 connections are evicted and redialed transparently.
+//
+// spec: r1 C13
+func TestStreamingTransportRedialsDeadPooledConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ln := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
+		protocols := new(http.Protocols)
+		protocols.SetUnencryptedHTTP2(true)
+		srv := &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("ok"))
+			}),
+			Protocols: protocols,
+		}
+		go func() { _ = srv.Serve(ln) }()
+		defer func() { _ = srv.Close() }()
+
+		var dials atomic.Int32
+		var serverConnsMu sync.Mutex
+		var serverConns []net.Conn
+		rt := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*schemeAwareTransport).h2c
+		defer rt.CloseIdleConnections()
+		rt.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			dials.Add(1)
+			client, server := net.Pipe()
+			serverConnsMu.Lock()
+			serverConns = append(serverConns, server)
+			serverConnsMu.Unlock()
+			select {
+			case ln.conns <- server:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return client, nil
+		}
+
+		do := func(body io.Reader) {
+			t.Helper()
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://pipe/", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.GetBody = nil
+			resp, err := rt.RoundTrip(req)
+			if err != nil {
+				t.Fatalf("RoundTrip failed: %v", err)
+			}
+			got, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || string(got) != "ok" {
+				t.Fatalf("got %q, %v; want ok", got, err)
+			}
+		}
+
+		do(strings.NewReader("first"))
+		if got := dials.Load(); got != 1 {
+			t.Fatalf("dials after first request = %d, want 1", got)
+		}
+
+		// Close the idle connection from the server side so the client's
+		// readLoop observes EOF and marks the pooled connection unusable.
+		serverConnsMu.Lock()
+		_ = serverConns[0].Close()
+		serverConnsMu.Unlock()
+		synctest.Wait()
+
+		do(strings.NewReader("second"))
+		if got := dials.Load(); got != 2 {
+			t.Fatalf("dials after dead connection = %d, want 2", got)
 		}
 	})
 }

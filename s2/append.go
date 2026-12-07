@@ -535,15 +535,17 @@ func (p *transportAppendSession) Close() error {
 		cancelRequest := p.cancelRequest
 		p.mu.Unlock()
 
-		if cancelRequest != nil {
-			cancelRequest()
-		}
-
 		if requestWriter != nil {
 			requestWriter.Close()
 		}
+		// Close the response body before canceling the request context so
+		// net/http removes the HTTP/2 stream before CloseIdleConnections runs
+		// on a retired connection (spec C13c).
 		if conn != nil {
 			conn.Body.Close()
+		}
+		if cancelRequest != nil {
+			cancelRequest()
 		}
 	})
 	return nil
