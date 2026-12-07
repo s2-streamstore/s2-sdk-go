@@ -251,6 +251,22 @@ func NewFrameReader(reader io.Reader) *FrameReader {
 	}
 }
 
+// TryReadFrame returns a frame or buffered end-of-stream error already present
+// in the parser buffer without reading from the underlying reader.
+func (fr *FrameReader) TryReadFrame() (*S2SFrame, error, bool) {
+	frame, err := fr.parser.ParseFrame()
+	if err != nil {
+		return nil, err, true
+	}
+	if frame != nil {
+		return frame, nil, true
+	}
+	if fr.pendingErr != nil {
+		return nil, fr.endErr(), true
+	}
+	return nil, nil, false
+}
+
 // ReadFrame reads the next frame from the underlying reader.
 func (fr *FrameReader) ReadFrame() (*S2SFrame, error) {
 	for {
