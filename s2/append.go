@@ -257,7 +257,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 		return
 	}
 	if err != nil {
-		err = transportError(err, "append session")
+		err = transportError(req.Context(), err, "append session")
 		pipeWriter.CloseWithError(err)
 		logDebug(p.streamClient.logger, "pipelined append session connect error",
 			"stream", string(p.streamClient.name),

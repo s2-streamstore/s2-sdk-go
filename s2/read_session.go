@@ -451,7 +451,7 @@ func (r *streamReader) openAttempt() error {
 	// An error decoded in full before the timer fired is kept, and so is a
 	// non-2xx response whose body the timer cut off (spec T7).
 	timedOut := func(err error) error {
-		return requestTimeoutError(attemptCtx, err, "read session request", requestTimeout, connectionTimeout)
+		return requestTimeoutError(traceCtx, err, "read session request", requestTimeout, connectionTimeout)
 	}
 
 	resp, err := r.streamClient.getHTTPClient().Do(req)
@@ -463,7 +463,7 @@ func (r *streamReader) openAttempt() error {
 			return fail(r.ctx.Err())
 		}
 		logDebug(r.logger, "s2 read session connect error", "stream", string(r.streamClient.name), "error", err)
-		return fail(transportError(err, "read session"))
+		return fail(transportError(req.Context(), err, "read session"))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		logDebug(r.logger, "s2 read session http status", "stream", string(r.streamClient.name), "status", resp.StatusCode)

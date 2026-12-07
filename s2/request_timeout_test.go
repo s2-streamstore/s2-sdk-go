@@ -268,3 +268,42 @@ func TestRequestTimerReportsTheTimeoutThatExpired(t *testing.T) {
 		})
 	}
 }
+
+// A request that had a connection may have been sent, so a later failure to
+// connect, such as when net/http resends it, doesn't make it definite.
+//
+// spec: r1 E3
+func TestFailedConnectingOnlyBeforeTheFirstConnection(t *testing.T) {
+	ctx := trackConnection(context.Background())
+	trace := httptrace.ContextClientTrace(ctx)
+	trace.GetConn("host:443")
+	if !failedConnecting(ctx) {
+		t.Fatal("waiting for the first connection: want failedConnecting")
+	}
+	trace.GotConn(httptrace.GotConnInfo{})
+	trace.GetConn("host:443")
+	if failedConnecting(ctx) {
+		t.Fatal("waiting for a second connection: want not failedConnecting")
+	}
+}
+
+// A connection timeout that fires just as the request gets a connection may
+// let the request go out, so the error is not a definite ConnectError.
+//
+// spec: r1 E3, T7a
+func TestConnectionTimeoutRacingAConnectionIsNotDefinite(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ctx, stop := timeRequest(ctx, cancel, time.Hour, 10*time.Millisecond)
+	defer stop()
+	trace := httptrace.ContextClientTrace(ctx)
+	trace.GetConn("host:443")
+	<-ctx.Done()
+	trace.GotConn(httptrace.GotConnInfo{})
+
+	err := requestTimeoutError(ctx, nil, "request", time.Hour, 10*time.Millisecond)
+	var timeoutErr *TimeoutError
+	if !errors.As(err, &timeoutErr) || timeoutErr.HasNoSideEffects() {
+		t.Fatalf("got %v, want a TimeoutError that may have taken effect", err)
+	}
+}

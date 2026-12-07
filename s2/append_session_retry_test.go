@@ -1091,7 +1091,7 @@ func TestAppendSession_NoSideEffectsRetriesRefusedConnection(t *testing.T) {
 	}
 	// The batch was handed to the request body, but the connection was
 	// refused, so none of it left the client.
-	next().reportError(transportError(dialRefusedError(), "append session"))
+	next().reportError(transportError(context.Background(), dialRefusedError(), "append session"))
 	next().acksCh <- &AppendAck{
 		Start: StreamPosition{SeqNum: 0},
 		End:   StreamPosition{SeqNum: 1},

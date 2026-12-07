@@ -332,13 +332,6 @@ func isExpectedFrameReadError(err error) bool {
 		return true
 	}
 
-	// http2 package returns string errors for body closed
-	errStr := err.Error()
-	if strings.Contains(errStr, "response body closed") ||
-		strings.Contains(errStr, "body closed") {
-		return true
-	}
-
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		return isExpectedFrameReadError(urlErr.Err)

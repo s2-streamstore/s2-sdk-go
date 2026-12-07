@@ -674,16 +674,18 @@ func makeConnectionLostError(err error, context string) *ConnectionLostError {
 	return &ConnectionLostError{Message: message, cause: err}
 }
 
-// transportError classifies an error from sending a request or waiting for
-// its response. An error the SDK already classified, such as a ConnectError
-// from its dialer or a ValidationError from its round tripper, is returned as
-// is; net/http wraps it in a *url.Error.
-func transportError(err error, context string) error {
+// transportError classifies an error from sending a request with reqCtx or
+// waiting for its response. An error the SDK already classified, such as a
+// ConnectError from its dialer or a ValidationError from its round tripper, is
+// returned as is; net/http wraps it in a *url.Error. A request that failed
+// while waiting for its first connection sent nothing, so its error is a
+// ConnectError (spec E3).
+func transportError(reqCtx context.Context, err error, context string) error {
 	var classified S2Error
 	if errors.As(err, &classified) {
 		return classified
 	}
-	if isConnectError(err) {
+	if isConnectError(err) || failedConnecting(reqCtx) {
 		return &ConnectError{Message: fmt.Sprintf("failed to connect during %s: %v", context, err), cause: err}
 	}
 	return makeConnectionLostError(err, context)

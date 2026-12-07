@@ -143,7 +143,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 			return nil, timeoutErr
 		}
-		return nil, transportError(err, "request")
+		return nil, transportError(reqCtx, err, "request")
 	}
 	defer resp.Body.Close()
 
@@ -276,7 +276,7 @@ func (h *httpClient) requestProto(
 		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 			return timeoutErr
 		}
-		return transportError(err, "request")
+		return transportError(reqCtx, err, "request")
 	}
 	defer resp.Body.Close()
 

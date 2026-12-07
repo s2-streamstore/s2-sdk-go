@@ -208,7 +208,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 				return nil, timeoutErr
 			}
-			return nil, transportError(err, "request")
+			return nil, transportError(reqCtx, err, "request")
 		}
 		defer resp.Body.Close()
 
