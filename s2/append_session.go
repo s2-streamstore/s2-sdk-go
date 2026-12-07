@@ -118,7 +118,7 @@ func (s *StreamClient) openAppendSession(ctx context.Context, opts *AppendSessio
 	session := &AppendSession{
 		streamClient:  s,
 		options:       opts,
-		capacity:      newCapacityTracker(int64(opts.MaxUnackedBytes)),
+		capacity:      newCapacityTracker(opts.MaxUnackedBytes),
 		sessionRefs:   make(map[*transportAppendSession]int),
 		op:            op,
 		parentCtx:     ctx,
