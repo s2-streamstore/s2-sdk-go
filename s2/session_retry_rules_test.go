@@ -258,3 +258,72 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 		})
 	})
 }
+
+// A batch submitted as soon as an advice-carrying ack settles never starts on
+// the advised request, and exact-60s cooldown expiry accepts repeated advice.
+//
+// spec: r1 T6a
+func TestAppendSessionReconnectAdviceOrderingAndExactCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &scriptedAppendServer{t: t}
+		stream := newScriptedStreamClient(server)
+		ctx, cancel := context.WithCancel(context.Background())
+		session, err := withRetry(t, stream, stream.basinClient.retryConfig).AppendSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		defer cancel()
+
+		submit := func() *Ticket {
+			t.Helper()
+			ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ticket
+		}
+
+		// Submit batch 0 on request 1 and ack with reconnect advice.
+		t0 := submit()
+		synctest.Wait()
+		server.ack(0, true)
+		if _, err := t0.Ack(ctx); err != nil {
+			t.Fatal(err)
+		}
+		// Immediately submit batch 1 without yielding; it must land on request 2
+		// because request 1 was half-closed before t0 settled.
+		t1 := submit()
+		synctest.Wait()
+		if got := len(server.requests()); got != 2 {
+			t.Fatalf("requests after immediate post-advice submit = %d, want 2", got)
+		}
+		// Ack batch 1 with advice inside the cooldown (declined).
+		server.ack(1, true)
+		if _, err := t1.Ack(ctx); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		// Advance exactly 60s (advisedReconnectIdle): cooldown has elapsed.
+		time.Sleep(advisedReconnectIdle)
+		t2 := submit()
+		synctest.Wait()
+		if got := len(server.requests()); got != 2 {
+			t.Fatalf("requests after declined advice = %d, want 2", got)
+		}
+		server.ack(2, true)
+		if _, err := t2.Ack(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t3 := submit()
+		synctest.Wait()
+		if got := len(server.requests()); got != 3 {
+			t.Fatalf("requests after exact-60s repeated advice = %d, want 3", got)
+		}
+		server.ack(3, false)
+		if _, err := t3.Ack(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

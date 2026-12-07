@@ -95,6 +95,7 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 type transportAppendSession struct {
 	streamClient      *StreamClient
 	acksCh            chan *AppendAck
+	ackAdvisedCh      chan bool
 	errorsCh          chan error
 	closed            chan struct{}
 	closeOnce         sync.Once
@@ -105,6 +106,7 @@ type transportAppendSession struct {
 	terminalErr       error
 	reconnectAdvised  atomic.Bool
 	reconnectDeclined atomic.Bool
+	advicePending     atomic.Int32
 	ackReceived       atomic.Bool
 	// claimed is set once the session claims this request's failure; nothing
 	// more is sent on it.
@@ -163,6 +165,7 @@ func (s *StreamClient) createAppendSession(ctx context.Context, onResponse func(
 	session := &transportAppendSession{
 		streamClient: s,
 		acksCh:       make(chan *AppendAck, appendAckChannelBuffer),
+		ackAdvisedCh: make(chan bool, appendAckChannelBuffer),
 		errorsCh:     make(chan error, 1),
 		closed:       make(chan struct{}),
 		onResponse:   onResponse,
@@ -408,9 +411,10 @@ func (p *transportAppendSession) marshalInput(input *AppendInput) ([]byte, error
 func (p *transportAppendSession) beginWrite() (io.WriteCloser, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	// A handover may close the request right after half-closing it; the
-	// input was still never written, so report it as refused, not failed.
-	if p.halfClosed {
+	// A handover may close the request right after half-closing it, or
+	// reconnect advice may already be awaiting a decision; either way, hold
+	// new batches off the advised request (spec T6a).
+	if p.halfClosed || p.holdInputsForReconnect() {
 		return nil, errAppendHalfClosed
 	}
 	if p.isClosed() || p.requestWriter == nil {
@@ -466,11 +470,23 @@ func (p *transportAppendSession) ReconnectAdvised() bool {
 }
 
 func (p *transportAppendSession) holdInputsForReconnect() bool {
-	return p.ReconnectAdvised() && !p.reconnectDeclined.Load()
+	return p.advicePending.Load() > 0 || (p.ReconnectAdvised() && !p.reconnectDeclined.Load())
 }
 
 func (p *transportAppendSession) declineReconnect() {
-	p.reconnectDeclined.Store(true)
+	for {
+		cur := p.advicePending.Load()
+		if cur <= 0 {
+			p.reconnectDeclined.Store(true)
+			return
+		}
+		if p.advicePending.CompareAndSwap(cur, cur-1) {
+			if cur-1 == 0 {
+				p.reconnectDeclined.Store(true)
+			}
+			return
+		}
+	}
 }
 
 // halfClose ends input while acknowledgements remain readable.
@@ -615,13 +631,6 @@ func (p *transportAppendSession) handleFrame(frame *framing.S2SFrame) error {
 		return err
 	}
 
-	if frame.ReconnectAdvised {
-		if !p.reconnectAdvised.Swap(true) {
-			p.poisonCapture.poison()
-		}
-		p.reconnectDeclined.Store(false)
-	}
-
 	var pbAck pb.AppendAck
 	if err := proto.Unmarshal(body, &pbAck); err != nil {
 		return makeProtocolError(err, "append session ack decode")
@@ -630,6 +639,22 @@ func (p *transportAppendSession) handleFrame(frame *framing.S2SFrame) error {
 	ack, err := decodeAppendAck(&pbAck, appendSessionAckContext)
 	if err != nil {
 		return err
+	}
+
+	if frame.ReconnectAdvised {
+		p.advicePending.Add(1)
+		if !p.reconnectAdvised.Swap(true) {
+			p.poisonCapture.poison()
+		}
+		p.reconnectDeclined.Store(false)
+	}
+
+	if p.ackAdvisedCh != nil {
+		select {
+		case p.ackAdvisedCh <- frame.ReconnectAdvised:
+		case <-p.closed:
+			return nil
+		}
 	}
 
 	select {

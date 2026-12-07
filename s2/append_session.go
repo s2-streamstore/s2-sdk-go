@@ -873,21 +873,33 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 	}()
 	handedOver := false
 	processAck := func(ack *AppendAck) bool {
-		if !r.handleAck(session, ack) {
+		ackAdvised := false
+		if session.ackAdvisedCh != nil {
+			ackAdvised = <-session.ackAdvisedCh
+		}
+		entry, sessionsToClose, ok := r.handleAck(session, ack)
+		if !ok {
 			return true
 		}
-		// Advice declined during the cooldown is considered again each time
-		// the server repeats it (spec T6a).
-		if !reconnectAccepted && session.holdInputsForReconnect() {
+		if session.ackAdvisedCh == nil {
+			ackAdvised = session.holdInputsForReconnect()
+		}
+		// Decide reconnect advice and half-close the request before settling
+		// the batch's ticket, so any batch submitted on observing the ack
+		// cannot start on the advised request (spec T6a). Advice declined
+		// during the cooldown is considered again each time it is repeated.
+		if !reconnectAccepted && ackAdvised {
 			if r.acceptReconnectAdvice() {
 				reconnectAccepted = true
-				// Stop sending so the server acknowledges what it accepted.
 				session.halfClose()
 			} else {
 				session.declineReconnect()
-				r.wakeupPump()
 			}
 		}
+		if entry != nil {
+			entry.settle(&inflightResult{ack: ack})
+		}
+		r.closeStaleSessions(sessionsToClose)
 		// Hand over once everything sent is acknowledged, without waiting
 		// for the server to end the response, which it may not do promptly.
 		if reconnectAccepted && !handedOver && !r.hasUnackedOnSession(session) {
@@ -895,6 +907,7 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 			r.handOverOnAdvice(session)
 			return true
 		}
+		r.wakeupPump()
 		return false
 	}
 	acksCh := session.acksCh
@@ -1008,14 +1021,14 @@ func (r *AppendSession) acceptReconnectAdvice() bool {
 	return true
 }
 
-func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAck) bool {
+func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAck) (*inflightEntry, []*transportAppendSession, bool) {
 	r.inflightMu.Lock()
 
 	// An ended attempt ignores anything received (spec T10). Its unacked
 	// batches were already resent or failed.
 	if session.claimed.Load() {
 		r.inflightMu.Unlock()
-		return false
+		return nil, nil, false
 	}
 
 	if len(r.inflightQueue) == 0 {
@@ -1029,7 +1042,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 			"stream", string(r.streamClient.name),
 			"error", err)
 		r.failAllInflight(err)
-		return false
+		return nil, nil, false
 	}
 
 	entry := r.inflightQueue[0]
@@ -1045,7 +1058,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 			"stream", string(r.streamClient.name),
 			"error", err)
 		r.failAllInflight(err)
-		return false
+		return nil, nil, false
 	}
 
 	if err := r.validateAckLocked(entry, ack); err != nil {
@@ -1055,12 +1068,12 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 			"stream", string(r.streamClient.name),
 			"error", err)
 		r.failAllInflight(err)
-		return false
+		return nil, nil, false
 	}
 
 	if !atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
 		r.inflightMu.Unlock()
-		return true
+		return nil, nil, true
 	}
 
 	session.markAckReceived()
@@ -1087,11 +1100,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 
 	r.capacity.release(entry.meteredBytes)
 
-	entry.settle(&inflightResult{ack: ack})
-
-	r.closeStaleSessions(sessionsToClose)
-	r.wakeupPump()
-	return true
+	return entry, sessionsToClose, true
 }
 
 func (r *AppendSession) validateAckLocked(entry *inflightEntry, ack *AppendAck) error {
