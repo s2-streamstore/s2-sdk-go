@@ -208,6 +208,9 @@ func BatchIter(records iter.Seq[AppendRecord], opts *BatchingOptions) (iter.Seq2
 		for record := range records {
 			pushed, err := acc.push(record)
 			if err == nil && !pushed {
+				// Snapshot the overflowing record before yielding control back
+				// to the caller, so caller mutations have no effect (spec C10).
+				record = cloneAppendRecord(record)
 				if !yield(acc.Take(), nil) {
 					return
 				}
@@ -280,6 +283,9 @@ func Batch(ctx context.Context, records <-chan AppendRecord, opts *BatchingOptio
 		add := func(record AppendRecord) bool {
 			pushed, err := acc.push(record)
 			if err == nil && !pushed {
+				// Snapshot the overflowing record before yielding control back
+				// to the caller, so caller mutations have no effect (spec C10).
+				record = cloneAppendRecord(record)
 				if !emit() {
 					return false
 				}

@@ -185,11 +185,11 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 	if opts != nil && opts.Wait != nil && *opts.Wait > 0 {
 		wait := time.Duration(*opts.Wait) * time.Second
 		if requestTimeout > 0 {
-			requestTimeout += wait
+			requestTimeout = saturatingAddDuration(requestTimeout, wait)
 		}
 		if client.Timeout > 0 {
 			extended := *client
-			extended.Timeout += wait
+			extended.Timeout = saturatingAddDuration(extended.Timeout, wait)
 			client = &extended
 		}
 	}

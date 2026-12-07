@@ -257,3 +257,63 @@ func TestSyncBatchingIgnoresLinger(t *testing.T) {
 		t.Error("Batch accepted a negative Linger")
 	}
 }
+
+// Mutating an overflowing record's backing slice while handling the yielded
+// preceding batch must not alter the next batch.
+//
+// spec: r1 C10, A5b, A5c
+func TestBatchAndBatchIterSnapshotOverflowingRecord(t *testing.T) {
+	opts := &BatchingOptions{MaxBatchBytes: 24} // fits one 16-byte record (8+8)
+
+	t.Run("BatchIter", func(t *testing.T) {
+		secondBody := []byte("original")
+		records := func(yield func(AppendRecord) bool) {
+			if !yield(AppendRecord{Body: []byte("12345678")}) {
+				return
+			}
+			yield(AppendRecord{Body: secondBody})
+		}
+		batches, err := BatchIter(records, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got [][]byte
+		for batch, err := range batches {
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, batch.Records[0].Body)
+			if len(got) == 1 {
+				copy(secondBody, "MUTATED!")
+			}
+		}
+		if len(got) != 2 || string(got[1]) != "original" {
+			t.Fatalf("second batch body = %q, want %q", got[1], "original")
+		}
+	})
+
+	t.Run("Batch", func(t *testing.T) {
+		secondBody := []byte("original")
+		ch := make(chan AppendRecord, 2)
+		ch <- AppendRecord{Body: []byte("12345678")}
+		ch <- AppendRecord{Body: secondBody}
+		close(ch)
+		batches, err := Batch(context.Background(), ch, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got [][]byte
+		for batch, err := range batches {
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, batch.Records[0].Body)
+			if len(got) == 1 {
+				copy(secondBody, "MUTATED!")
+			}
+		}
+		if len(got) != 2 || string(got[1]) != "original" {
+			t.Fatalf("second batch body = %q, want %q", got[1], "original")
+		}
+	})
+}

@@ -79,6 +79,8 @@ func TestSpecVectorsRecords(t *testing.T) {
 		case c.FencingToken != nil:
 			input := &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}, FencingToken: c.FencingToken}
 			expectOutcome(t, "Append", appendOutcome(input), expectString(t, c.Expect))
+			fenceInput := &AppendInput{Records: []AppendRecord{NewFenceCommandRecord(*c.FencingToken, nil)}}
+			expectOutcome(t, "Fence", appendOutcome(fenceInput), expectString(t, c.Expect))
 			expectBatchingOpens(t, BatchingOptions{FencingToken: c.FencingToken}, expectString(t, c.Expect))
 
 		case c.Fence != nil:

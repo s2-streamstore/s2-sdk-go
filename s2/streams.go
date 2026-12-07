@@ -24,6 +24,9 @@ func (s *StreamsClient) List(ctx context.Context, args *ListStreamsArgs) (*ListS
 // list makes one list call. With checkOrder, a page that does not advance past
 // args.StartAfter fails with a [ProtocolError].
 func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsArgs, checkOrder bool) (*ListStreamsResponse, error) {
+	if err := s.basin.invalidNameErr; err != nil {
+		return nil, op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -84,6 +87,9 @@ func (s *StreamsClient) ListAll(ctx context.Context, args *ListAllStreamsArgs) i
 // Create a stream.
 func (s *StreamsClient) Create(ctx context.Context, args CreateStreamArgs) (*StreamInfo, error) {
 	op := streamOp("create_stream", BasinName(s.basin.name), args.Stream, false).on(s.basin.client)
+	if err := s.basin.invalidNameErr; err != nil {
+		return nil, op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -134,6 +140,9 @@ func (s *StreamsClient) Create(ctx context.Context, args CreateStreamArgs) (*Str
 // may be reported as updated or noop.
 func (s *StreamsClient) Ensure(ctx context.Context, args EnsureStreamArgs) (*EnsureStreamResponse, error) {
 	op := streamOp("ensure_stream", BasinName(s.basin.name), args.Stream, false).on(s.basin.client)
+	if err := s.basin.invalidNameErr; err != nil {
+		return nil, op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -179,6 +188,9 @@ func (s *StreamsClient) Ensure(ctx context.Context, args EnsureStreamArgs) (*Ens
 // Delete a stream.
 func (s *StreamsClient) Delete(ctx context.Context, streamName StreamName) error {
 	op := streamOp("delete_stream", BasinName(s.basin.name), streamName, false).on(s.basin.client)
+	if err := s.basin.invalidNameErr; err != nil {
+		return op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -212,6 +224,9 @@ func (s *StreamsClient) Delete(ctx context.Context, streamName StreamName) error
 // Get stream configuration.
 func (s *StreamsClient) GetConfig(ctx context.Context, streamName StreamName) (*StreamConfig, error) {
 	op := streamOp("get_stream_config", BasinName(s.basin.name), streamName, true).on(s.basin.client)
+	if err := s.basin.invalidNameErr; err != nil {
+		return nil, op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -246,6 +261,9 @@ func (s *StreamsClient) GetConfig(ctx context.Context, streamName StreamName) (*
 // Reconfigure a stream.
 func (s *StreamsClient) Reconfigure(ctx context.Context, args ReconfigureStreamArgs) (*StreamConfig, error) {
 	op := streamOp("reconfigure_stream", BasinName(s.basin.name), args.Stream, false).on(s.basin.client)
+	if err := s.basin.invalidNameErr; err != nil {
+		return nil, op.fail(err, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

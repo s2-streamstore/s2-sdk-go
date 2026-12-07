@@ -144,10 +144,19 @@ func TestUnknownUnionVariantsCannotBeSent(t *testing.T) {
 }
 
 func TestOpenUnionsRejectMalformedValues(t *testing.T) {
-	for _, data := range []string{`{}`, `{"age":1,"infinite":{}}`, `{"a":1,"b":2}`, `{"age":null}`, `"infinite"`, `1`} {
+	for _, data := range []string{`{}`, `{"age":1,"infinite":{}}`, `{"a":1,"b":2}`, `{"age":null}`, `{"age": null }`, `"infinite"`, `1`} {
 		var v RetentionPolicy
 		if err := json.Unmarshal([]byte(data), &v); err == nil {
 			t.Errorf("unmarshal %s: got %+v, want an error", data, v)
+		}
+	}
+	// An empty-string unknown tag decodes and cannot be re-sent (spec F2).
+	for _, data := range []string{`""`, `{"":{}}`} {
+		v := decodeUnion[RetentionPolicy](t, data)
+		_, err := json.Marshal(v)
+		var validation *ValidationError
+		if !errors.As(err, &validation) {
+			t.Errorf("marshal decoded %s: got %v, want ValidationError", data, err)
 		}
 	}
 }

@@ -64,11 +64,15 @@ type StreamOptions struct {
 }
 
 // StreamWithOptions returns a handle for the named stream with the given
-// options. It fails with a [ValidationError] if the name or an option is
-// invalid.
+// options. It fails with a [ValidationError] if the basin name, stream name,
+// or an option is invalid.
 func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*StreamClient, error) {
+	op := streamOp("stream", BasinName(b.name), name, true)
+	if b.invalidNameErr != nil {
+		return nil, op.fail(b.invalidNameErr, 0)
+	}
 	if err := validateStreamName(name); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	s := b.Stream(name)
 	if opts == nil {
@@ -76,15 +80,19 @@ func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*
 	}
 	if opts.EncryptionKey != nil {
 		if opts.EncryptionKey.isZero() {
-			return nil, newValidationError("stream encryption key cannot be empty; use s2.NewEncryptionKey or s2.NewEncryptionKeyFromBytes")
+			return nil, op.fail(newValidationError("stream encryption key cannot be empty; use s2.NewEncryptionKey or s2.NewEncryptionKeyFromBytes"), 0)
 		}
 		s.encryptionKey = cloneEncryptionKeyPtr(opts.EncryptionKey)
 	}
 	if err := validateStreamConfig(opts.StreamConfig); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	s.streamConfig = cloneStreamConfigPtr(opts.StreamConfig)
-	return s.withRetryConfig(opts.RetryConfig)
+	derived, err := s.withRetryConfig(opts.RetryConfig)
+	if err != nil {
+		return nil, op.fail(err, 0)
+	}
+	return derived, nil
 }
 
 // withRetryConfig returns a copy of the handle whose retry configuration is
@@ -458,11 +466,17 @@ func isFenceCommand(record AppendRecord) bool {
 }
 
 func prepareAppendInput(input *AppendInput) (*AppendInput, int64, error) {
-	size, err := validateAppendInput(input)
+	// Checked before copying, so an oversized batch is rejected without being
+	// copied, then re-validated on the immutable snapshot (spec C10).
+	if _, err := validateAppendInput(input); err != nil {
+		return nil, 0, err
+	}
+	cloned := cloneAppendInput(input)
+	size, err := validateAppendInput(cloned)
 	if err != nil {
 		return nil, 0, err
 	}
-	return cloneAppendInput(input), size, nil
+	return cloned, size, nil
 }
 
 func cloneAppendInput(input *AppendInput) *AppendInput {

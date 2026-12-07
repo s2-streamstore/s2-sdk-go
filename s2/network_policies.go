@@ -104,8 +104,8 @@ func (n *NetworkPoliciesClient) Get(ctx context.Context, id string) (*NetworkPol
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if id == "" {
-		return nil, op.fail(errEmptyNetworkPolicyID(), 0)
+	if err := validateNetworkPolicyID(id); err != nil {
+		return nil, op.fail(err, 0)
 	}
 
 	path := fmt.Sprintf("/network-policies/%s", url.PathEscape(id))
@@ -125,8 +125,8 @@ func (n *NetworkPoliciesClient) Delete(ctx context.Context, id string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if id == "" {
-		return op.fail(errEmptyNetworkPolicyID(), 0)
+	if err := validateNetworkPolicyID(id); err != nil {
+		return op.fail(err, 0)
 	}
 
 	path := fmt.Sprintf("/network-policies/%s", url.PathEscape(id))
@@ -140,6 +140,12 @@ func (n *NetworkPoliciesClient) Delete(ctx context.Context, id string) error {
 	return deleteResult(err, "network_policy_not_found")
 }
 
-func errEmptyNetworkPolicyID() error {
-	return newValidationError("network policy slug or reference must not be empty")
+func validateNetworkPolicyID(id string) error {
+	if id == "" {
+		return newValidationError("network policy slug or reference must not be empty")
+	}
+	if id == "." || id == ".." {
+		return newValidationError(`network policy slug or reference must not be "." or ".."`)
+	}
+	return nil
 }

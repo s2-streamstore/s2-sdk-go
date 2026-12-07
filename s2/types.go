@@ -171,7 +171,8 @@ type ResourceSet struct {
 	// Wire tag of a kind this SDK version does not recognize, if any. No other
 	// field is set then. Sending a value with Unknown set fails with a
 	// [ValidationError].
-	Unknown string `json:"-"`
+	Unknown    string `json:"-"`
+	hasUnknown bool
 }
 
 // Access permissions at operation group level.
@@ -227,7 +228,8 @@ type PrivateNet struct {
 	Aws *AwsPrivateNet `json:"aws,omitempty"`
 	// Wire tag of a kind this SDK version does not recognize, if any. No other
 	// field is set then.
-	Unknown string `json:"-"`
+	Unknown    string `json:"-"`
+	hasUnknown bool
 }
 
 type AwsPrivateNet struct {
@@ -290,7 +292,8 @@ type RetentionPolicy struct {
 	// Wire tag of a kind this SDK version does not recognize, if any. No other
 	// field is set then. Sending a value with Unknown set fails with a
 	// [ValidationError].
-	Unknown string `json:"-"`
+	Unknown    string `json:"-"`
+	hasUnknown bool
 }
 
 // Retain records unless explicitly trimmed.
@@ -598,7 +601,8 @@ type Metric struct {
 	Record *RecordMetric `json:"record,omitempty"`
 	// Wire tag of a kind this SDK version does not recognize, if any. No other
 	// field is set then.
-	Unknown string `json:"-"`
+	Unknown    string `json:"-"`
+	hasUnknown bool
 }
 
 // Named set of string attributes observed at a point in time.
@@ -824,7 +828,8 @@ type PublicNetPolicy struct {
 	// Wire tag of a kind this SDK version does not recognize, if any. No other
 	// field is set then. Sending a value with Unknown set fails with a
 	// [ValidationError].
-	Unknown string `json:"-"`
+	Unknown    string `json:"-"`
+	hasUnknown bool
 }
 
 // Private networks a token may be used through. Exactly one kind applies.
@@ -834,7 +839,8 @@ type PrivateNetPolicy struct {
 	// Wire tag of a kind this SDK version does not recognize, if any. No other
 	// field is set then. Sending a value with Unknown set fails with a
 	// [ValidationError].
-	Unknown string `json:"-"`
+	Unknown    string `json:"-"`
+	hasUnknown bool
 }
 
 type AwsPrivateNetPolicy struct {

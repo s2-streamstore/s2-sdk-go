@@ -164,7 +164,12 @@ func validateHost(host string, placeholder bool) error {
 		}
 		return nil
 	}
-	if len(name) > 253 {
+	maxLen := 253
+	if placeholder {
+		// The shortest valid basin name is 8 bytes plus its separating dot.
+		maxLen = 253 - 9
+	}
+	if len(name) > maxLen {
 		return fmt.Errorf("host is longer than 253 characters")
 	}
 	for _, label := range labels {

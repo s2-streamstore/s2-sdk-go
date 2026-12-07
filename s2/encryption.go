@@ -38,8 +38,9 @@ func NewEncryptionKey(key string) (EncryptionKey, error) {
 	}
 	// Only the encoding is checked; the required key length depends on the
 	// stream's cipher, so the server validates it.
-	decoded := make([]byte, base64.StdEncoding.DecodedLen(len(normalized)))
-	n, err := base64.StdEncoding.Decode(decoded, []byte(normalized))
+	strict := base64.StdEncoding.Strict()
+	decoded := make([]byte, strict.DecodedLen(len(normalized)))
+	n, err := strict.Decode(decoded, []byte(normalized))
 	clear(decoded)
 	if err != nil || n == 0 {
 		return EncryptionKey{}, newValidationError("invalid encryption key: not valid base64")

@@ -165,7 +165,9 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 		// Sessions carry over the TLS and proxy settings of the caller's
 		// transport so they reach the same endpoints.
 		if t, ok := baseTransport.(*http.Transport); ok {
-			streamingTLSConfig = t.TLSClientConfig
+			if t.TLSClientConfig != nil {
+				streamingTLSConfig = t.TLSClientConfig.Clone()
+			}
 			streamingProxy = proxyConfigFromTransport(t)
 		}
 		httpClient.Transport = userAgentRoundTripper{
