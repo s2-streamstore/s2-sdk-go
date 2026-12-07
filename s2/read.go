@@ -280,7 +280,7 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 		if r.baseOpts.Wait != nil {
 			waitSecs := *r.baseOpts.Wait
 			if !lastTailAt.IsZero() {
-				elapsedSecs := uint64(max(time.Since(lastTailAt)+plannedDelay, 0) / time.Second)
+				elapsedSecs := uint64(max(saturatingAddDuration(time.Since(lastTailAt), plannedDelay), 0) / time.Second)
 				if elapsedSecs >= uint64(waitSecs) {
 					waitSecs = 0
 				} else {

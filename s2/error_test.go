@@ -574,14 +574,19 @@ func TestHTTP416ClassificationAndExactKeyDecoding(t *testing.T) {
 		t.Fatal("416 on side-effecting append should have HasNoSideEffects() == false")
 	}
 
-	// Differently cased keys must fall back to a plain ServerError.
-	wrongCase := decodeAPIError(http.StatusRequestedRangeNotSatisfiable, []byte(`{"TAIL":{"SEQ_NUM":42,"TIMESTAMP":1767996832000}}`))
-	var unwritten *ReadUnwrittenError
-	if errors.As(wrongCase, &unwritten) {
-		t.Fatalf("expected plain ServerError for differently cased 416 keys, got %+v", unwritten)
-	}
-	var srvErr *ServerError
-	if !errors.As(wrongCase, &srvErr) || srvErr.Status != http.StatusRequestedRangeNotSatisfiable {
-		t.Fatalf("got %T (%v), want plain 416 ServerError", wrongCase, wrongCase)
+	// Differently cased outer or inner keys must fall back to a plain ServerError.
+	for _, bad := range []string{
+		`{"TAIL":{"SEQ_NUM":42,"TIMESTAMP":1767996832000}}`,
+		`{"tail":{"SEQ_NUM":42,"TIMESTAMP":1767996832000}}`,
+	} {
+		wrongCase := decodeAPIError(http.StatusRequestedRangeNotSatisfiable, []byte(bad))
+		var unwritten *ReadUnwrittenError
+		if errors.As(wrongCase, &unwritten) {
+			t.Fatalf("%s: expected plain ServerError, got %+v", bad, unwritten)
+		}
+		var srvErr *ServerError
+		if !errors.As(wrongCase, &srvErr) || srvErr.Status != http.StatusRequestedRangeNotSatisfiable {
+			t.Fatalf("%s: got %T (%v), want plain 416 ServerError", bad, wrongCase, wrongCase)
+		}
 	}
 }

@@ -458,17 +458,11 @@ func TestHTTPClientTimeoutDuringTLSHandshakeIsConnectError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
 	var connsMu sync.Mutex
 	var held []net.Conn
-	defer func() {
-		connsMu.Lock()
-		for _, c := range held {
-			_ = c.Close()
-		}
-		connsMu.Unlock()
-	}()
+	acceptDone := make(chan struct{})
 	go func() {
+		defer close(acceptDone)
 		for {
 			c, err := ln.Accept()
 			if err != nil {
@@ -478,6 +472,15 @@ func TestHTTPClientTimeoutDuringTLSHandshakeIsConnectError(t *testing.T) {
 			held = append(held, c)
 			connsMu.Unlock()
 		}
+	}()
+	defer func() {
+		_ = ln.Close()
+		<-acceptDone
+		connsMu.Lock()
+		for _, c := range held {
+			_ = c.Close()
+		}
+		connsMu.Unlock()
 	}()
 
 	endpoint := "https://" + ln.Addr().String()

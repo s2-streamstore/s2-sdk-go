@@ -567,12 +567,19 @@ func (r *AppendSession) nextPumpDeadline() time.Time {
 	return deadline
 }
 
-// responseBegan starts the ack timers of all pending batches once a 200
-// response begins. Until then they wait on the request, which has its own
-// timeout, not on their acks (spec T7b, T7c).
-func (r *AppendSession) responseBegan() {
+// responseBegan starts the ack timers of all pending batches once the current
+// attempt's 200 response begins. Until then they wait on the request, which
+// has its own timeout, not on their acks (spec T7b, T7c).
+func (r *AppendSession) responseBegan(session *transportAppendSession) {
 	now := time.Now()
 	r.inflightMu.Lock()
+	r.sessionMu.RLock()
+	current := r.currentSession == session
+	r.sessionMu.RUnlock()
+	if !current {
+		r.inflightMu.Unlock()
+		return
+	}
 	for _, entry := range r.inflightQueue {
 		entry.attemptStart = now
 	}
@@ -822,10 +829,11 @@ func (r *AppendSession) submitInflightBatches() {
 			r.inflightMu.Unlock()
 			return
 		}
-		// Reserve the writer while holding inflightMu (same inflightMu ->
-		// session.mu lock order as handleAck) so readAcks cannot half-close
-		// the request and observe a phantom or missing unacked entry between
-		// reserving the write and recording entry in sentOnSessions.
+		// Reserve the writer under inflightMu (same inflightMu -> session.mu
+		// lock order as handleAck). For mock writers, sentOnSessions is
+		// recorded here; for real appendRequestBody writers, onRead records it
+		// under inflightMu right before Read copies bytes to net/http, waiting
+		// on adviceGate if reconnect advice is pending (spec Terms, T6a, T10).
 		writer, err := session.beginWrite()
 		if err != nil {
 			r.inflightMu.Unlock()
@@ -839,12 +847,7 @@ func (r *AppendSession) submitInflightBatches() {
 		if entry.attemptStart.IsZero() && !session.awaitingResponse.Load() {
 			entry.attemptStart = time.Now()
 		}
-		// For mock io.WriteCloser writers (no pipe reader), mark sent before
-		// handing the frame to Write, because mock writers may deliver acks
-		// synchronously inside Write. For real HTTP requests backed by
-		// appendRequestBody, mark sent inside Read right before the first byte
-		// leaves the SDK, atomically with attempt end (spec Terms, T10).
-		_, isRequestBody := writer.(*appendRequestBody)
+		reqBody, isRequestBody := writer.(*appendRequestBody)
 		if !isRequestBody {
 			entry.sentOnSessions = append(entry.sentOnSessions, session)
 			r.sessionRefs[session]++
@@ -856,39 +859,56 @@ func (r *AppendSession) submitInflightBatches() {
 		if isRequestBody {
 			entry := entry
 			onRead = func() error {
-				r.inflightMu.Lock()
-				if session.claimed.Load() || r.pumpCtx.Err() != nil {
+				for {
+					if gate := session.reconnectAdviceGate(); gate != nil {
+						select {
+						case <-gate:
+							continue
+						case <-reqBody.closed:
+							return reqBody.getCloseErr()
+						case <-r.pumpCtx.Done():
+							return errAppendRequestClosed
+						}
+					}
+					r.inflightMu.Lock()
+					if session.claimed.Load() || session.isClosed() || session.reqCanceled() || session.terminalError() != nil || reqBody.isClosed() || r.pumpCtx.Err() != nil {
+						r.inflightMu.Unlock()
+						return errAppendRequestClosed
+					}
+					r.closedMu.RLock()
+					closed := r.closed
+					r.closedMu.RUnlock()
+					if closed {
+						r.inflightMu.Unlock()
+						return errAppendRequestClosed
+					}
+					if session.isHalfClosed() {
+						r.inflightMu.Unlock()
+						return errAppendHalfClosed
+					}
+					if session.reconnectAdviceGate() != nil {
+						// Advice arrived before we acquired inflightMu: wait for the decision.
+						r.inflightMu.Unlock()
+						continue
+					}
+					if atomic.LoadInt32(&entry.completed) != 0 || entry.wasSentOnSessionLocked(session) {
+						r.inflightMu.Unlock()
+						return errAppendRequestClosed
+					}
+					entry.sentOnSessions = append(entry.sentOnSessions, session)
+					r.sessionRefs[session]++
+					startedTimer := false
+					if entry.attemptStart.IsZero() && !session.awaitingResponse.Load() {
+						entry.attemptStart = time.Now()
+						startedTimer = true
+					}
+					session.markWriteSignalled()
 					r.inflightMu.Unlock()
-					return errAppendRequestClosed
-				}
-				r.closedMu.RLock()
-				closed := r.closed
-				r.closedMu.RUnlock()
-				if closed {
-					r.inflightMu.Unlock()
-					return errAppendRequestClosed
-				}
-				if session.isHalfClosed() {
-					r.inflightMu.Unlock()
-					return errAppendHalfClosed
-				}
-				if atomic.LoadInt32(&entry.completed) != 0 || entry.wasSentOnSessionLocked(session) {
-					r.inflightMu.Unlock()
+					if startedTimer {
+						r.wakeupPump()
+					}
 					return nil
 				}
-				entry.sentOnSessions = append(entry.sentOnSessions, session)
-				r.sessionRefs[session]++
-				startedTimer := false
-				if entry.attemptStart.IsZero() && !session.awaitingResponse.Load() {
-					entry.attemptStart = time.Now()
-					startedTimer = true
-				}
-				session.markWriteSignalled()
-				r.inflightMu.Unlock()
-				if startedTimer {
-					r.wakeupPump()
-				}
-				return nil
 			}
 		}
 
@@ -1235,6 +1255,10 @@ func (r *AppendSession) handleSessionError(failedSession *transportAppendSession
 	if failedSession == nil {
 		return
 	}
+	// Hold inflightMu.RLock before sessionMu.Lock (same order as endOnAckTimeout
+	// and closeIdleRequest) so setting claimed is atomic with onRead marking a
+	// batch sent (spec T10).
+	r.inflightMu.RLock()
 	r.sessionMu.Lock()
 	claimed := r.currentSession == failedSession
 	if claimed {
@@ -1243,6 +1267,7 @@ func (r *AppendSession) handleSessionError(failedSession *transportAppendSession
 		r.failuresPending.Add(1)
 	}
 	r.sessionMu.Unlock()
+	r.inflightMu.RUnlock()
 	if !claimed {
 		r.closeSessionIfUnused(failedSession)
 		return

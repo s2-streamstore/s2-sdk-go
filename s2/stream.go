@@ -217,11 +217,11 @@ func parseHTTPError(resp *http.Response) error {
 	}
 	// Requests that set Accept-Encoding themselves get compressed error
 	// bodies back as-is.
-	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" {
-		comp, ok := internalframing.ParseContentEncoding(encoding)
-		if !ok {
-			return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
-		}
+	comp, _, ok := responseContentEncoding(resp.Header)
+	if !ok {
+		return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
+	}
+	if comp != internalframing.CompressionNone {
 		decompressed, err := internalframing.Decompress(body, comp)
 		if err != nil {
 			// A body that cannot be decompressed is treated as empty, so
@@ -270,14 +270,25 @@ func parseRetryAfter(header http.Header) (time.Duration, bool) {
 	return time.Duration(min(ms, maxRetryAfterMs)) * time.Millisecond, true
 }
 
-func decompressResponseBody(resp *http.Response, data []byte) ([]byte, error) {
-	encoding := resp.Header.Get("Content-Encoding")
-	if encoding == "" {
-		return data, nil
+func responseContentEncoding(header http.Header) (internalframing.CompressionType, string, bool) {
+	values := header.Values("Content-Encoding")
+	if len(values) == 0 {
+		return internalframing.CompressionNone, "", true
 	}
-	comp, ok := internalframing.ParseContentEncoding(encoding)
+	if len(values) > 1 {
+		return internalframing.CompressionNone, strings.Join(values, ", "), false
+	}
+	comp, ok := internalframing.ParseContentEncoding(values[0])
+	return comp, values[0], ok
+}
+
+func decompressResponseBody(resp *http.Response, data []byte) ([]byte, error) {
+	comp, raw, ok := responseContentEncoding(resp.Header)
 	if !ok {
-		return nil, makeProtocolError(fmt.Errorf("unsupported Content-Encoding %q", encoding), "response body decompression")
+		return nil, makeProtocolError(fmt.Errorf("unsupported Content-Encoding %q", raw), "response body decompression")
+	}
+	if comp == internalframing.CompressionNone {
+		return data, nil
 	}
 	decompressed, err := internalframing.DecompressUnlimited(data, comp)
 	if err != nil {

@@ -277,18 +277,21 @@ func TestBatchAndBatchIterSnapshotOverflowingRecord(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got [][]byte
+		var got []string
 		for batch, err := range batches {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got = append(got, batch.Records[0].Body)
+			if len(batch.Records) != 1 {
+				t.Fatalf("batch record count = %d, want 1", len(batch.Records))
+			}
+			got = append(got, string(batch.Records[0].Body))
 			if len(got) == 1 {
 				copy(secondBody, "MUTATED!")
 			}
 		}
-		if len(got) != 2 || string(got[1]) != "original" {
-			t.Fatalf("second batch body = %q, want %q", got[1], "original")
+		if len(got) != 2 || got[0] != "12345678" || got[1] != "original" {
+			t.Fatalf("batches = %q, want [\"12345678\" \"original\"]", got)
 		}
 	})
 
@@ -302,18 +305,21 @@ func TestBatchAndBatchIterSnapshotOverflowingRecord(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got [][]byte
+		var got []string
 		for batch, err := range batches {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got = append(got, batch.Records[0].Body)
+			if len(batch.Records) != 1 {
+				t.Fatalf("batch record count = %d, want 1", len(batch.Records))
+			}
+			got = append(got, string(batch.Records[0].Body))
 			if len(got) == 1 {
 				copy(secondBody, "MUTATED!")
 			}
 		}
-		if len(got) != 2 || string(got[1]) != "original" {
-			t.Fatalf("second batch body = %q, want %q", got[1], "original")
+		if len(got) != 2 || got[0] != "12345678" || got[1] != "original" {
+			t.Fatalf("batches = %q, want [\"12345678\" \"original\"]", got)
 		}
 	})
 }

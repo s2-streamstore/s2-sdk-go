@@ -150,6 +150,10 @@ func TestOpenUnionsRejectMalformedValues(t *testing.T) {
 			t.Errorf("unmarshal %s: got %+v, want an error", data, v)
 		}
 	}
+	// Non-empty unknown variants stay comparable by value with struct literals.
+	if got := decodeUnion[RetentionPolicy](t, `{"future":{}}`); got != (RetentionPolicy{Unknown: "future"}) {
+		t.Fatalf("decoded unknown variant %+v != literal %+v", got, RetentionPolicy{Unknown: "future"})
+	}
 	// An empty-string unknown tag decodes and cannot be re-sent (spec F2).
 	for _, data := range []string{`""`, `{"":{}}`} {
 		v := decodeUnion[RetentionPolicy](t, data)

@@ -182,6 +182,8 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 			defer cancel()
 			// Each step appends one batch, has the server ack it with
 			// reconnect advice, and reports how many requests exist so far.
+			// Do not yield after ticket.Ack: the advised request must already
+			// be half-closed so an immediate next Submit never lands on it.
 			step := func(seqNum uint64) int {
 				t.Helper()
 				ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
@@ -194,7 +196,6 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 				if _, err := ticket.Ack(ctx); err != nil {
 					t.Fatalf("ack %d: %v", seqNum, err)
 				}
-				synctest.Wait()
 				return requests
 			}
 			if got := step(0); got != 1 {
@@ -205,7 +206,9 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 			if got := step(1); got != 2 {
 				t.Fatalf("batch after the handover went out on request %d, want 2", got)
 			}
-			time.Sleep(advisedReconnectIdle + time.Second)
+			synctest.Wait()
+			// Advance exactly 60 s (advisedReconnectIdle): cooldown has elapsed.
+			time.Sleep(advisedReconnectIdle)
 			// Still request 2; its repeated advice now comes after the cooldown.
 			if got := step(2); got != 2 {
 				t.Fatalf("batch after declined advice went out on request %d, want 2", got)
@@ -246,7 +249,7 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 			defer session.Close()
 			for seqNum := range uint64(4) {
 				if seqNum == 2 {
-					time.Sleep(advisedReconnectIdle + time.Second)
+					time.Sleep(advisedReconnectIdle)
 				}
 				if !session.Next() || session.Record().SeqNum != seqNum {
 					t.Fatalf("expected record %d, got err %v", seqNum, session.Err())
@@ -256,74 +259,5 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 				t.Fatalf("requests started at %v, want %v", starts, want)
 			}
 		})
-	})
-}
-
-// A batch submitted as soon as an advice-carrying ack settles never starts on
-// the advised request, and exact-60s cooldown expiry accepts repeated advice.
-//
-// spec: r1 T6a
-func TestAppendSessionReconnectAdviceOrderingAndExactCooldown(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		server := &scriptedAppendServer{t: t}
-		stream := newScriptedStreamClient(server)
-		ctx, cancel := context.WithCancel(context.Background())
-		session, err := withRetry(t, stream, stream.basinClient.retryConfig).AppendSession(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer session.Close()
-		defer cancel()
-
-		submit := func() *Ticket {
-			t.Helper()
-			ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return ticket
-		}
-
-		// Submit batch 0 on request 1 and ack with reconnect advice.
-		t0 := submit()
-		synctest.Wait()
-		server.ack(0, true)
-		if _, err := t0.Ack(ctx); err != nil {
-			t.Fatal(err)
-		}
-		// Immediately submit batch 1 without yielding; it must land on request 2
-		// because request 1 was half-closed before t0 settled.
-		t1 := submit()
-		synctest.Wait()
-		if got := len(server.requests()); got != 2 {
-			t.Fatalf("requests after immediate post-advice submit = %d, want 2", got)
-		}
-		// Ack batch 1 with advice inside the cooldown (declined).
-		server.ack(1, true)
-		if _, err := t1.Ack(ctx); err != nil {
-			t.Fatal(err)
-		}
-		synctest.Wait()
-
-		// Advance exactly 60s (advisedReconnectIdle): cooldown has elapsed.
-		time.Sleep(advisedReconnectIdle)
-		t2 := submit()
-		synctest.Wait()
-		if got := len(server.requests()); got != 2 {
-			t.Fatalf("requests after declined advice = %d, want 2", got)
-		}
-		server.ack(2, true)
-		if _, err := t2.Ack(ctx); err != nil {
-			t.Fatal(err)
-		}
-		t3 := submit()
-		synctest.Wait()
-		if got := len(server.requests()); got != 3 {
-			t.Fatalf("requests after exact-60s repeated advice = %d, want 3", got)
-		}
-		server.ack(3, false)
-		if _, err := t3.Ack(ctx); err != nil {
-			t.Fatal(err)
-		}
 	})
 }

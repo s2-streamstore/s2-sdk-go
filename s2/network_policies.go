@@ -144,6 +144,8 @@ func validateNetworkPolicyID(id string) error {
 	if id == "" {
 		return newValidationError("network policy slug or reference must not be empty")
 	}
+	// url.PathEscape leaves '.' unescaped, so "." or ".." would normalize out
+	// of the /network-policies/ path segment.
 	if id == "." || id == ".." {
 		return newValidationError(`network policy slug or reference must not be "." or ".."`)
 	}

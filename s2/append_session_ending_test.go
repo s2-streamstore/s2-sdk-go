@@ -380,14 +380,15 @@ func TestAppendSessionFlushSettlesTicketBeforeReturning(t *testing.T) {
 //
 // spec: r1 A9
 func TestAppendSessionRejectedSubmitSeesClosedState(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
 	batch := &AppendInput{Records: []AppendRecord{{Body: make([]byte, MaxBatchMeteredBytes-MinRecordMeteredBytes)}}}
-	for range 20 {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
 		stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
 		written := make(chan struct{}, 1)
 		failCh := make(chan error, 1)
+		defer close(failCh)
 		stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 			transport := newTransportSession(stream, &notifyWriteCloser{onWrite: func() {
 				select {
@@ -408,6 +409,8 @@ func TestAppendSessionRejectedSubmitSeesClosedState(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer session.Close()
+
 		if _, err := session.Submit(ctx, batch); err != nil {
 			t.Fatal(err)
 		}
@@ -432,8 +435,8 @@ func TestAppendSessionRejectedSubmitSeesClosedState(t *testing.T) {
 			}
 			submitDone <- err
 		}()
-		// Yield briefly so the second Submit blocks in capacity.reserve.
-		time.Sleep(time.Millisecond)
+		// Wait until the second Submit is durably blocked in capacity.reserve.
+		synctest.Wait()
 		failCh <- &FencingTokenMismatchError{ServerError: &ServerError{Status: http.StatusPreconditionFailed, Code: "fencing_token_mismatch"}}
 
 		err = <-submitDone
@@ -445,8 +448,7 @@ func TestAppendSessionRejectedSubmitSeesClosedState(t *testing.T) {
 		if !errors.As(closedErr.Failure(), &mismatch) {
 			t.Fatalf("SessionClosedError.Failure() = %v, want FencingTokenMismatchError", closedErr.Failure())
 		}
-		_ = session.Close()
-	}
+	})
 }
 
 type notifyWriteCloser struct {

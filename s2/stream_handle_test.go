@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,6 +30,13 @@ func TestStreamWithOptionsRejectsInvalidOptions(t *testing.T) {
 			var validation *ValidationError
 			if !errors.As(err, &validation) || stream != nil {
 				t.Fatalf("got stream=%v err=%v, want a ValidationError", stream, err)
+			}
+			msg := err.Error()
+			if !strings.HasPrefix(msg, "stream (") || !strings.Contains(msg, "basin="+tc.basin.name) {
+				t.Fatalf("error %q missing operation/basin label", msg)
+			}
+			if tc.stream != "" && !strings.Contains(msg, "stream="+string(tc.stream)) {
+				t.Fatalf("error %q missing stream label", msg)
 			}
 		})
 	}

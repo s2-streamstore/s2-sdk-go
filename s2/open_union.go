@@ -16,14 +16,16 @@ import (
 // one key, the kind's tag, or a bare string naming a kind with no data, as
 // the Rust SDK accepts. A known kind decodes into plain, the union's fields
 // with no methods. An unknown kind's tag goes in unknown.
-func decodeOpenUnion(data []byte, plain any, unknown *string, hasUnknown *bool, known ...string) error {
+func decodeOpenUnion(data []byte, plain any, unknown *string, emptyUnknown *bool, known ...string) error {
 	var bare string
 	if json.Unmarshal(data, &bare) == nil {
 		if slices.Contains(known, bare) {
 			return fmt.Errorf("union kind %q needs a value", bare)
 		}
 		*unknown = bare
-		*hasUnknown = true
+		if emptyUnknown != nil && bare == "" {
+			*emptyUnknown = true
+		}
 		return nil
 	}
 	var fields map[string]json.RawMessage
@@ -36,7 +38,9 @@ func decodeOpenUnion(data []byte, plain any, unknown *string, hasUnknown *bool, 
 	for tag, value := range fields {
 		if !slices.Contains(known, tag) {
 			*unknown = tag
-			*hasUnknown = true
+			if emptyUnknown != nil && tag == "" {
+				*emptyUnknown = true
+			}
 			return nil
 		}
 		if isJSONNull(value) {
@@ -56,11 +60,11 @@ func (r *ResourceSet) UnmarshalJSON(data []byte) error {
 	}
 	*r = ResourceSet{}
 	type plain ResourceSet
-	return decodeOpenUnion(data, (*plain)(r), &r.Unknown, &r.hasUnknown, "exact", "prefix")
+	return decodeOpenUnion(data, (*plain)(r), &r.Unknown, &r.emptyUnknown, "exact", "prefix")
 }
 
 func (r ResourceSet) MarshalJSON() ([]byte, error) {
-	if r.hasUnknown || r.Unknown != "" {
+	if r.emptyUnknown || r.Unknown != "" {
 		return nil, unknownVariantError("resource set", r.Unknown)
 	}
 	type plain ResourceSet
@@ -73,11 +77,11 @@ func (r *RetentionPolicy) UnmarshalJSON(data []byte) error {
 	}
 	*r = RetentionPolicy{}
 	type plain RetentionPolicy
-	return decodeOpenUnion(data, (*plain)(r), &r.Unknown, &r.hasUnknown, "age", "infinite")
+	return decodeOpenUnion(data, (*plain)(r), &r.Unknown, &r.emptyUnknown, "age", "infinite")
 }
 
 func (r RetentionPolicy) MarshalJSON() ([]byte, error) {
-	if r.hasUnknown || r.Unknown != "" {
+	if r.emptyUnknown || r.Unknown != "" {
 		return nil, unknownVariantError("retention policy", r.Unknown)
 	}
 	type plain RetentionPolicy
@@ -90,11 +94,11 @@ func (p *PublicNetPolicy) UnmarshalJSON(data []byte) error {
 	}
 	*p = PublicNetPolicy{}
 	type plain PublicNetPolicy
-	return decodeOpenUnion(data, (*plain)(p), &p.Unknown, &p.hasUnknown, "cidrs")
+	return decodeOpenUnion(data, (*plain)(p), &p.Unknown, &p.emptyUnknown, "cidrs")
 }
 
 func (p PublicNetPolicy) MarshalJSON() ([]byte, error) {
-	if p.hasUnknown || p.Unknown != "" {
+	if p.emptyUnknown || p.Unknown != "" {
 		return nil, unknownVariantError("public net policy", p.Unknown)
 	}
 	type plain PublicNetPolicy
@@ -107,11 +111,11 @@ func (p *PrivateNetPolicy) UnmarshalJSON(data []byte) error {
 	}
 	*p = PrivateNetPolicy{}
 	type plain PrivateNetPolicy
-	return decodeOpenUnion(data, (*plain)(p), &p.Unknown, &p.hasUnknown, "aws")
+	return decodeOpenUnion(data, (*plain)(p), &p.Unknown, &p.emptyUnknown, "aws")
 }
 
 func (p PrivateNetPolicy) MarshalJSON() ([]byte, error) {
-	if p.hasUnknown || p.Unknown != "" {
+	if p.emptyUnknown || p.Unknown != "" {
 		return nil, unknownVariantError("private net policy", p.Unknown)
 	}
 	type plain PrivateNetPolicy
@@ -124,7 +128,7 @@ func (p *PrivateNet) UnmarshalJSON(data []byte) error {
 	}
 	*p = PrivateNet{}
 	type plain PrivateNet
-	return decodeOpenUnion(data, (*plain)(p), &p.Unknown, &p.hasUnknown, "aws")
+	return decodeOpenUnion(data, (*plain)(p), &p.Unknown, nil, "aws")
 }
 
 func (m *Metric) UnmarshalJSON(data []byte) error {
@@ -133,7 +137,7 @@ func (m *Metric) UnmarshalJSON(data []byte) error {
 	}
 	*m = Metric{}
 	type plain Metric
-	return decodeOpenUnion(data, (*plain)(m), &m.Unknown, &m.hasUnknown, "scalar", "accumulation", "gauge", "label", "record")
+	return decodeOpenUnion(data, (*plain)(m), &m.Unknown, nil, "scalar", "accumulation", "gauge", "label", "record")
 }
 
 var jsonNull = []byte("null")
