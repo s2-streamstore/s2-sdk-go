@@ -280,7 +280,7 @@ func TestWithAppendRetries_NoSideEffectsRetriesDialError(t *testing.T) {
 	_, err := withAppendRetries(context.Background(), opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
 		if attempts == 1 {
-			return nil, transportError(dialRefusedError(), "test")
+			return nil, transportError(context.Background(), dialRefusedError(), "test")
 		}
 		return nil, serverError(429, "rate_limited")
 	})
@@ -293,7 +293,7 @@ func TestWithAppendRetries_NoSideEffectsRetriesDialError(t *testing.T) {
 	}
 
 	_, err = withAppendRetries(context.Background(), opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
-		return nil, transportError(dialRefusedError(), "test")
+		return nil, transportError(context.Background(), dialRefusedError(), "test")
 	})
 	if !hasNoSideEffects(err) {
 		t.Fatalf("expected a definite error when every dial was refused, got %v", err)
@@ -667,5 +667,44 @@ func TestRetryLoopsReturnAbortedWhenCanceledDuringAttempt(t *testing.T) {
 				t.Fatalf("expected 1 attempt, got %d", attempts)
 			}
 		})
+	}
+}
+
+// A caller's transport that times out the TLS handshake sent nothing, so the
+// error is definite and an access token issue retries it.
+//
+// spec: r1 E3, T2d
+func TestIssueRetriesCallerTransportTLSHandshakeTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			defer conn.Close() // hold the connection without ever answering the handshake
+		}
+	}()
+
+	endpoint := "https://" + ln.Addr().String()
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:         &Endpoints{Account: endpoint, Basin: endpoint},
+		HTTPClient:        &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: 100 * time.Millisecond}},
+		ConnectionTimeout: time.Minute,
+		RetryConfig:       &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+	})
+	_, err = client.AccessTokens.Issue(context.Background(), IssueAccessTokenArgs{ID: "token-1"})
+	var connectErr *ConnectError
+	if !errors.As(err, &connectErr) {
+		t.Fatalf("got %v, want a ConnectError", err)
+	}
+	if got := accepted.Load(); got != 2 {
+		t.Fatalf("expected the handshake timeout to be retried (2 connections), got %d: %v", got, err)
 	}
 }

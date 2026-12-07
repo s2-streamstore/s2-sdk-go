@@ -193,9 +193,14 @@ func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 func parseHTTPError(resp *http.Response) error {
 	defer resp.Body.Close()
 
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
 	if readErr != nil {
 		return withRetryAfter(newBodyReadError(resp.StatusCode), resp.Header)
+	}
+	// A body too large to read whole is unreadable, so the message is the
+	// status, never part of the body (spec E2).
+	if len(body) > maxErrorBodyBytes {
+		return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
 	}
 	// Requests that set Accept-Encoding themselves get compressed error
 	// bodies back as-is.
@@ -327,13 +332,6 @@ func isExpectedFrameReadError(err error) bool {
 		return true
 	}
 
-	// http2 package returns string errors for body closed
-	errStr := err.Error()
-	if strings.Contains(errStr, "response body closed") ||
-		strings.Contains(errStr, "body closed") {
-		return true
-	}
-
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		return isExpectedFrameReadError(urlErr.Err)
@@ -400,6 +398,9 @@ func checkAppendAck(ack *AppendAck, count int, matchSeqNum *uint64, prev *Append
 }
 
 const (
+	// Minimum metered size in bytes of a record: one with no body or
+	// headers.
+	MinRecordMeteredBytes = 8
 	// Maximum number of records allowed in a single append batch.
 	MaxBatchRecords = 1000
 	// Maximum metered size in bytes for a single append batch (1 MiB).

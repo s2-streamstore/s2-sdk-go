@@ -132,6 +132,8 @@ func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*Basin
 //
 // It returns [ProvisionResultCreated] with the basin info if the basin was newly created,
 // [ProvisionResultUpdated] if its config changed, or [ProvisionResultNoop] if no write was needed.
+// The result is the last attempt's, so after a retry, a basin this call created
+// may be reported as updated or noop.
 func (b *BasinsClient) Ensure(ctx context.Context, args EnsureBasinArgs) (*EnsureBasinResponse, error) {
 	op := basinOp("ensure_basin", args.Basin, false).on(b.client)
 	if ctx == nil {

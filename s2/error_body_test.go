@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,4 +103,31 @@ func appendOne(ctx context.Context, stream *StreamClient) error {
 	}
 	_, err = ticket.Ack(ctx)
 	return err
+}
+
+// spec: r1 E2
+func TestErrorBodyTooLargeToReadFailsWithItsStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+		want string
+	}{
+		{name: "fits", size: maxErrorBodyBytes, want: strings.Repeat("x", maxErrorBodyBytes)},
+		{name: "too large", size: maxErrorBodyBytes + 1, want: "500"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := parseHTTPError(&http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(strings.Repeat("x", tc.size))),
+			})
+			var serverErr *ServerError
+			if !errors.As(err, &serverErr) || serverErr.Status != http.StatusInternalServerError {
+				t.Fatalf("got %v, want a ServerError with status 500", err)
+			}
+			if serverErr.Message != tc.want {
+				t.Fatalf("message is %d bytes, want %d", len(serverErr.Message), len(tc.want))
+			}
+		})
+	}
 }

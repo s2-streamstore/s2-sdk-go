@@ -305,7 +305,10 @@ the SDK raises. Match them with errors.As:
 	}
 
 Canceling a call's context fails it with [*AbortedError], which wraps the
-context's error.
+context's error. A session or [Producer] keeps the context it was opened
+with. Canceling that context aborts the session or Producer and fails
+everything still pending. Open one with a context that lasts as long as you
+use it, and call Close to end it cleanly.
 
 [s2.dev]: https://s2.dev
 [S2]: https://s2.dev

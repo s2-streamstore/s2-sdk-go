@@ -101,10 +101,10 @@ func (a *readAttempt) close() {
 
 // fetchedBatch is a received batch whose records iteration delivers.
 type fetchedBatch struct {
-	// records are the batch's records after command records are filtered.
+	// records are the batch's records.
 	records []SequencedRecord
 	tail    *StreamPosition
-	// end is the cursor after the whole batch, filtered records included.
+	// end is the cursor after the whole batch.
 	end StreamPosition
 }
 
@@ -310,7 +310,7 @@ func (r *streamReader) afterBatch() {
 }
 
 // applyBatchEnd sets the state for a batch whose records have all been
-// delivered or filtered out.
+// delivered.
 func (r *streamReader) applyBatchEnd(b *fetchedBatch) {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
@@ -446,12 +446,12 @@ func (r *streamReader) openAttempt() error {
 	}
 	connectionTimeout := r.streamClient.basinClient.connectionTimeout
 	traceCtx, stopTimer := timeRequest(attemptCtx, cancel, requestTimeout, connectionTimeout)
-	defer stopTimer()
+	defer func() { _ = stopTimer() }()
 	req = req.WithContext(traceCtx)
 	// An error decoded in full before the timer fired is kept, and so is a
 	// non-2xx response whose body the timer cut off (spec T7).
 	timedOut := func(err error) error {
-		return requestTimeoutError(attemptCtx, err, "read session request", requestTimeout, connectionTimeout)
+		return requestTimeoutError(traceCtx, err, "read session request", requestTimeout, connectionTimeout)
 	}
 
 	resp, err := r.streamClient.getHTTPClient().Do(req)
@@ -463,7 +463,7 @@ func (r *streamReader) openAttempt() error {
 			return fail(r.ctx.Err())
 		}
 		logDebug(r.logger, "s2 read session connect error", "stream", string(r.streamClient.name), "error", err)
-		return fail(transportError(err, "read session"))
+		return fail(transportError(req.Context(), err, "read session"))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		logDebug(r.logger, "s2 read session http status", "stream", string(r.streamClient.name), "status", resp.StatusCode)
@@ -481,10 +481,10 @@ func (r *streamReader) openAttempt() error {
 		_ = resp.Body.Close()
 		return fail(makeProtocolError(fmt.Errorf("expected status 200, got %d", resp.StatusCode), "read session"))
 	}
-	if !stopTimer() {
-		// The request timeout fired as the response began.
+	if fired := stopTimer(); fired != nil {
+		// A timeout expired as the response began.
 		_ = resp.Body.Close()
-		return fail(&TimeoutError{Message: fmt.Sprintf("read session request timed out after %v", requestTimeout)})
+		return fail(timeoutError(traceCtx, fired, "read session request", requestTimeout, connectionTimeout))
 	}
 	// Closing, aborting, or a heartbeat timeout cancels attemptCtx from
 	// another goroutine; closing the body unblocks a pending read even on a
@@ -518,17 +518,20 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 		if r.ctx.Err() != nil {
 			return nil, r.ctx.Err()
 		}
-		if errors.Is(context.Cause(a.ctx), errHeartbeatTimeout) {
-			return nil, &TimeoutError{Message: fmt.Sprintf("no batch received for %.0f seconds", tailWatchdogTimeout.Seconds())}
-		}
-		if err == io.EOF && hasReadStopOption(a.opts) {
-			return nil, nil
-		}
+		// The response ended, or sent a malformed frame. That came from the
+		// server, so it counts even if the heartbeat timer fired as it
+		// arrived: canceling the request never reads as either (spec T7d).
 		// The server ends a response cleanly only on a stop condition, so
 		// any other end means the connection was lost, as does a response
 		// cut off mid-frame (spec T9).
-		if errors.Is(err, internalframing.ErrMalformedFrame) {
+		serverEnded := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		switch {
+		case err == io.EOF && hasReadStopOption(a.opts):
+			return nil, nil
+		case errors.Is(err, internalframing.ErrMalformedFrame):
 			return nil, makeProtocolError(err, "read session frame")
+		case !serverEnded && errors.Is(context.Cause(a.ctx), errHeartbeatTimeout):
+			return nil, &TimeoutError{Message: fmt.Sprintf("no batch received for %.0f seconds", tailWatchdogTimeout.Seconds())}
 		}
 		logDebug(r.logger, "s2 read session response ended", "stream", string(r.streamClient.name), "error", err)
 		return nil, makeConnectionLostError(err, "read session")
@@ -589,8 +592,9 @@ type ReadSession struct {
 
 // Opens a streaming read session. It sends no request until you call Next or
 // iterate UntilCaughtUp.
-// Call Close when done consuming records. A Count or Bytes of 0 fails with a
-// [ValidationError].
+// Call Close when done consuming records. Canceling ctx aborts the session,
+// so pass a context that lasts as long as the session. A Count or Bytes of 0
+// fails with a [ValidationError].
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
 	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if err := s.invalidErr; err != nil {
@@ -673,20 +677,27 @@ func (s *ReadSession) Next() bool {
 // stream's tail. It ends with no records if the session is already
 // caught up. Ending, or breaking out of the loop, leaves the session open, so
 // later calls to Next continue from the next record. If the session ends with
-// an error, the loop yields it and stops, and Err returns it too. If a stop
-// condition ends the session first, the loop stops with no error and
-// IsCaughtUp stays false.
+// an error, the loop yields it and stops, and Err returns it too. A loop
+// started after the session ended yields nothing, unless Close ended the
+// session before it caught up: then each such loop yields a
+// [SessionClosedError]. If a stop condition ends the session first, the loop
+// stops with no error and IsCaughtUp stays false.
 func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 	return func(yield func(SequencedRecord, error) bool) {
 		if s == nil || s.reader == nil {
 			return
 		}
 		for !s.IsCaughtUp() {
+			ended := s.reader.ended
 			switch s.advance(true) {
 			case advancedCaughtUp:
 				return
 			case advancedEnd:
-				if s.err != nil {
+				// A failure or abort is yielded only by the loop that ends
+				// the session, but a closed session fails every loop (spec
+				// R9b, R9c, R9d).
+				var closed *SessionClosedError
+				if s.err != nil && (!ended || errors.As(s.err, &closed)) {
 					yield(SequencedRecord{}, s.err)
 				}
 				return
@@ -731,8 +742,8 @@ func (s *ReadSession) IsOpen() bool {
 }
 
 // IsCaughtUp reports whether the latest message the session received showed
-// it had read up to the stream's tail. Ignored command records
-// count toward progress. Use [StreamClient.CheckTail] for the current tail.
+// it had read up to the stream's tail. Use [StreamClient.CheckTail] for the
+// current tail.
 func (s *ReadSession) IsCaughtUp() bool {
 	if s == nil || s.reader == nil {
 		return false

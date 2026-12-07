@@ -1378,3 +1378,123 @@ func TestReadSessionKnowsAnUnclampedStart(t *testing.T) {
 		t.Fatalf("expected a heartbeat behind the start to fail with ProtocolError, got %v", session.Err())
 	}
 }
+
+// endsAfterCancelBody blocks until its request is canceled, then returns data
+// and io.EOF, as a response that ends just as the request is canceled.
+type endsAfterCancelBody struct {
+	ctx  context.Context
+	data []byte
+}
+
+func (b *endsAfterCancelBody) Read(p []byte) (int, error) {
+	<-b.ctx.Done()
+	if len(b.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, b.data)
+	b.data = b.data[n:]
+	return n, nil
+}
+
+func (b *endsAfterCancelBody) Close() error { return nil }
+
+// spec: r1 T7d
+func TestReadSessionKeepsAResponseEndThatArrivesWithTheHeartbeatTimeout(t *testing.T) {
+	previous := tailWatchdogTimeout
+	tailWatchdogTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { tailWatchdogTimeout = previous })
+
+	connectionLost := func(err error) bool {
+		var lost *ConnectionLostError
+		return errors.As(err, &lost)
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+		// noStop opens the session with no stop option, so the server
+		// ending the response means the connection was lost.
+		noStop bool
+		want   func(error) bool
+	}{
+		{name: "clean end", want: func(err error) bool { return err == nil }},
+		{name: "malformed frame", data: []byte{0, 0, 0}, want: func(err error) bool {
+			var protocolErr *ProtocolError
+			return errors.As(err, &protocolErr)
+		}},
+		{name: "end with no stop option", noStop: true, want: connectionLost},
+		{name: "cut off mid-frame", data: []byte{0, 0, 5, 0}, want: connectionLost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body := &endsAfterCancelBody{ctx: req.Context(), data: tc.data}
+				return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
+			})
+			stream := newFrameServedStreamClient(rt)
+			stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 1}
+			opts := &ReadOptions{Count: Ptr(uint64(1))}
+			if tc.noStop {
+				opts = nil
+			}
+			session, err := stream.ReadSession(context.Background(), opts)
+			if err != nil {
+				t.Fatalf("open read session: %v", err)
+			}
+			defer session.Close()
+			if session.Next() {
+				t.Fatal("expected no records")
+			}
+			if err := session.Err(); !tc.want(err) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
+// spec: r1 R9c
+func TestReadSessionUntilCaughtUpYieldsAFailureOnce(t *testing.T) {
+	rt := &staticStatusRoundTripper{status: http.StatusBadRequest, body: []byte(`{"code":"invalid","message":"bad"}`)}
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+	errorsYielded := func() int {
+		n := 0
+		for _, err := range session.UntilCaughtUp() {
+			if err != nil {
+				n++
+			}
+		}
+		return n
+	}
+	if n := errorsYielded(); n != 1 {
+		t.Fatalf("first loop yielded %d errors, want 1", n)
+	}
+	if n := errorsYielded(); n != 0 {
+		t.Fatalf("second loop yielded %d errors, want 0", n)
+	}
+	var serverErr *ServerError
+	if !errors.As(session.Err(), &serverErr) {
+		t.Fatalf("Err: got %v, want the ServerError", session.Err())
+	}
+}
+
+// spec: r1 R9b
+func TestReadSessionUntilCaughtUpFailsEveryLoopAfterClose(t *testing.T) {
+	rt := &staticStatusRoundTripper{status: http.StatusOK}
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	_ = session.Close()
+	for i := range 2 {
+		var got error
+		for _, err := range session.UntilCaughtUp() {
+			got = err
+		}
+		var closed *SessionClosedError
+		if !errors.As(got, &closed) {
+			t.Fatalf("loop %d: got %v, want a SessionClosedError", i+1, got)
+		}
+	}
+}

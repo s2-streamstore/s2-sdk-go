@@ -91,6 +91,8 @@ const appendIdleTimeout = 90 * time.Second
 
 // Creates an append session that guarantees ordering of submissions.
 // Use this to coordinate high-throughput, sequential appends with backpressure.
+// Canceling ctx aborts the session, failing every pending batch, so pass a
+// context that lasts as long as the session. Call Close to end it cleanly.
 func (s *StreamClient) AppendSession(ctx context.Context, opts *AppendSessionOptions) (*AppendSession, error) {
 	op := streamOp("append_session", BasinName(s.basinClient.name), s.name, false).on(s.basinClient.client)
 	if err := s.invalidErr; err != nil {
@@ -118,7 +120,7 @@ func (s *StreamClient) openAppendSession(ctx context.Context, opts *AppendSessio
 	session := &AppendSession{
 		streamClient:  s,
 		options:       opts,
-		capacity:      newCapacityTracker(int64(opts.MaxUnackedBytes)),
+		capacity:      newCapacityTracker(opts.MaxUnackedBytes),
 		sessionRefs:   make(map[*transportAppendSession]int),
 		op:            op,
 		parentCtx:     ctx,

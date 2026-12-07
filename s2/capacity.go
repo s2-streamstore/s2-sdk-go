@@ -9,14 +9,16 @@ import (
 // capacityTracker holds metered bytes against a limit, so Submit waits
 // for capacity (spec A4a).
 type capacityTracker struct {
-	mu       sync.Mutex
-	cond     *sync.Cond
-	maxBytes int64
+	mu   sync.Mutex
+	cond *sync.Cond
+	// maxBytes is MaxUnackedBytes, or 0 for no limit. It is a uint64 so
+	// every valid MaxUnackedBytes fits (spec D5).
+	maxBytes uint64
 	curBytes int64
 	closed   bool
 }
 
-func newCapacityTracker(maxBytes int64) *capacityTracker {
+func newCapacityTracker(maxBytes uint64) *capacityTracker {
 	ct := &capacityTracker{maxBytes: maxBytes}
 	ct.cond = sync.NewCond(&ct.mu)
 	return ct
@@ -78,7 +80,7 @@ func (c *capacityTracker) tryReserve(ctx context.Context, bytes int64) (bool, er
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if c.maxBytes > 0 && bytes > c.maxBytes {
+	if c.maxBytes > 0 && uint64(bytes) > c.maxBytes {
 		return false, newValidationError(fmt.Sprintf("batch size %d exceeds MaxUnackedBytes %d", bytes, c.maxBytes))
 	}
 
@@ -126,5 +128,5 @@ func (c *capacityTracker) Close() {
 }
 
 func (c *capacityTracker) hasCapacity(bytes int64) bool {
-	return c.maxBytes <= 0 || c.curBytes+bytes <= c.maxBytes
+	return c.maxBytes == 0 || uint64(c.curBytes+bytes) <= c.maxBytes
 }

@@ -31,7 +31,6 @@ func (p AppendRetryPolicy) isNoSideEffects() bool {
 }
 
 // Appends one or more records to the stream.
-// All records in a single append call must use the same format (either all string or all bytes).
 // For high-throughput sequential appends, use [AppendSession] instead.
 // Append fails with a [ValidationError] if MatchSeqNum plus the number of
 // records would exceed the largest uint64.
@@ -116,7 +115,7 @@ type transportAppendSession struct {
 	poisonCapture *poisonCapture
 	// stopTimer stops the timeouts that bound the wait for the response to
 	// begin (spec T7a, T7b).
-	stopTimer func() bool
+	stopTimer func() error
 	// cancelRequest resets the request, so ending the attempt frees its
 	// stream even before the response starts (spec T10).
 	cancelRequest context.CancelFunc
@@ -228,16 +227,17 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 }
 
 // stopResponseTimer stops the request timeout once the request has an
-// outcome.
-func (p *transportAppendSession) stopResponseTimer() {
-	if p.stopTimer != nil {
-		p.stopTimer()
+// outcome. It returns the cause of a timeout that already expired, or nil.
+func (p *transportAppendSession) stopResponseTimer() error {
+	if p.stopTimer == nil {
+		return nil
 	}
+	return p.stopTimer()
 }
 
 func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *io.PipeWriter, requestTimeout, connectionTimeout time.Duration) {
 	defer close(p.resolved)
-	defer p.stopResponseTimer()
+	defer func() { _ = p.stopResponseTimer() }()
 	resp, err := p.streamClient.getHTTPClient().Do(req)
 	// timedOut is the error for a request whose timer fired, or nil.
 	timedOut := func(err error) S2Error {
@@ -257,7 +257,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 		return
 	}
 	if err != nil {
-		err = transportError(err, "append session")
+		err = transportError(req.Context(), err, "append session")
 		pipeWriter.CloseWithError(err)
 		logDebug(p.streamClient.logger, "pipelined append session connect error",
 			"stream", string(p.streamClient.name),
@@ -285,10 +285,12 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 		p.reportError(err)
 		return
 	}
-	// The timer may have fired as the response began. It already canceled
-	// the request, so this is a timeout, not a response to read.
-	p.stopResponseTimer()
-	if timeoutErr := timedOut(nil); timeoutErr != nil {
+	// The timer may have fired as the response began. It cancels the
+	// request, so this is a timeout, not a response to read. Its callback
+	// may not have canceled the request yet, so the cause comes from stop.
+	// A request closed in the meantime ends as closed, below.
+	if fired := p.stopResponseTimer(); fired != nil && !p.isClosed() {
+		timeoutErr := timeoutError(req.Context(), fired, "append session request", requestTimeout, connectionTimeout)
 		resp.Body.Close()
 		pipeWriter.CloseWithError(timeoutErr)
 		p.reportError(timeoutErr)
@@ -307,7 +309,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	p.conn = resp
 	p.reading.Store(true)
 	p.mu.Unlock()
-	p.stopResponseTimer()
+	_ = p.stopResponseTimer()
 	p.awaitingResponse.Store(false)
 
 	// A request closed in the meantime no longer times its batches.

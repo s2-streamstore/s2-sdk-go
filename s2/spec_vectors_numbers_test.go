@@ -137,7 +137,7 @@ func TestSpecVectorsNumbers(t *testing.T) {
 
 		case "batching.linger":
 			linger := c.Millis.millis(t)
-			expectBatchingOpens(t, BatchingOptions{Linger: &linger}, want)
+			expectLingerOpens(t, linger, want)
 		case "batching.max_batch_records":
 			expectBatchingOpens(t, BatchingOptions{MaxBatchRecords: int(c.Value.intValue(t, "BatchingOptions.MaxBatchRecords", 64, want == outcomeValid))}, want)
 		case "batching.max_batch_bytes":

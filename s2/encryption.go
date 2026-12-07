@@ -2,17 +2,15 @@ package s2
 
 import (
 	"encoding/base64"
-	"fmt"
 	"net/http"
 	"runtime"
 	"strings"
 )
 
 const (
-	maxEncryptionKeyHeaderValueLen = 44
-	s2EncryptionKeyHeader          = "s2-encryption-key"
-	encryptionKeyRedacted          = "EncryptionKey(<redacted>)"
-	encryptionKeyInvalid           = "EncryptionKey(<invalid>)"
+	s2EncryptionKeyHeader = "s2-encryption-key"
+	encryptionKeyRedacted = "EncryptionKey(<redacted>)"
+	encryptionKeyInvalid  = "EncryptionKey(<invalid>)"
 )
 
 // Encryption key material for append and read operations on encrypted streams.
@@ -20,16 +18,18 @@ type EncryptionKey struct {
 	material *encryptionKeyMaterial
 }
 
+// encryptionKeyMaterial is the base64 key. Its length is left to the server,
+// since it depends on the stream's cipher (spec C4).
 type encryptionKeyMaterial struct {
-	encoded [maxEncryptionKeyHeaderValueLen]byte
-	length  int
+	encoded []byte
 }
 
-// Create a new [EncryptionKey] from base64-encoded key material.
+// Create a new [EncryptionKey] from base64-encoded key material. An empty key
+// fails with a [ValidationError]; the server checks the length.
 func NewEncryptionKey(key string) (EncryptionKey, error) {
 	normalized := strings.TrimSpace(key)
-	if normalized == "" || len(normalized) > maxEncryptionKeyHeaderValueLen {
-		return EncryptionKey{}, invalidEncryptionKeyLength(len(normalized))
+	if normalized == "" {
+		return EncryptionKey{}, errEmptyEncryptionKey()
 	}
 	// base64.StdEncoding.Decode silently skips CR and LF, which are invalid
 	// inside an HTTP header value.
@@ -38,37 +38,36 @@ func NewEncryptionKey(key string) (EncryptionKey, error) {
 	}
 	// Only the encoding is checked; the required key length depends on the
 	// stream's cipher, so the server validates it.
-	var decoded [maxEncryptionKeyHeaderValueLen]byte
-	n, err := base64.StdEncoding.Decode(decoded[:], []byte(normalized))
-	clear(decoded[:])
+	decoded := make([]byte, base64.StdEncoding.DecodedLen(len(normalized)))
+	n, err := base64.StdEncoding.Decode(decoded, []byte(normalized))
+	clear(decoded)
 	if err != nil || n == 0 {
 		return EncryptionKey{}, newValidationError("invalid encryption key: not valid base64")
 	}
 
 	material := newEncryptionKeyMaterial(len(normalized))
-	copy(material.encoded[:], normalized)
+	copy(material.encoded, normalized)
 
 	return EncryptionKey{material: material}, nil
 }
 
-// Create a new [EncryptionKey] from raw key material.
+// Create a new [EncryptionKey] from raw key material. An empty key fails with
+// a [ValidationError]; the server checks the length.
 func NewEncryptionKeyFromBytes(key []byte) (EncryptionKey, error) {
-	encodedLen := base64.StdEncoding.EncodedLen(len(key))
-	if encodedLen == 0 || encodedLen > maxEncryptionKeyHeaderValueLen {
-		return EncryptionKey{}, invalidEncryptionKeyLength(len(key))
+	if len(key) == 0 {
+		return EncryptionKey{}, errEmptyEncryptionKey()
 	}
 
-	material := newEncryptionKeyMaterial(encodedLen)
-	base64.StdEncoding.Encode(material.encoded[:encodedLen], key)
+	material := newEncryptionKeyMaterial(base64.StdEncoding.EncodedLen(len(key)))
+	base64.StdEncoding.Encode(material.encoded, key)
 
 	return EncryptionKey{material: material}, nil
 }
 
 func newEncryptionKeyMaterial(length int) *encryptionKeyMaterial {
-	material := &encryptionKeyMaterial{length: length}
+	material := &encryptionKeyMaterial{encoded: make([]byte, length)}
 	runtime.SetFinalizer(material, func(material *encryptionKeyMaterial) {
-		clear(material.encoded[:])
-		material.length = 0
+		clear(material.encoded)
 	})
 	return material
 }
@@ -90,17 +89,15 @@ func (k EncryptionKey) headerValue() string {
 		return ""
 	}
 
-	return string(k.material.encoded[:k.material.length])
+	return string(k.material.encoded)
 }
 
 func (k EncryptionKey) isZero() bool {
-	return k.material == nil || k.material.length == 0
+	return k.material == nil || len(k.material.encoded) == 0
 }
 
-func invalidEncryptionKeyLength(length int) error {
-	return newValidationError(
-		fmt.Sprintf("invalid encryption key: key material length %d is out of range", length),
-	)
+func errEmptyEncryptionKey() error {
+	return newValidationError("invalid encryption key: empty")
 }
 
 func setEncryptionKeyHeader(headers http.Header, key *EncryptionKey) {

@@ -503,3 +503,52 @@ func TestDecodeAPIErrorTypesA412OnlyWithOneCondition(t *testing.T) {
 		t.Fatalf("got %v, want a 412 ServerError with the body as its message", err)
 	}
 }
+
+// spec: r1 E7
+func TestWrappedErrorMessagesNameTheCallOnce(t *testing.T) {
+	session := streamOp("append_session", "b", "s", false)
+	producer := streamOp("producer_submit", "b", "s", false)
+	timeout := func(op opScope, attempts int) S2Error {
+		return &TimeoutError{Message: "timed out", call: errorContext{op: op, attempts: attempts}}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "same call",
+			err:  &SessionClosedError{failure: timeout(session, 1), call: errorContext{op: session}},
+			want: "append_session (basin=b, stream=s): session closed: timed out",
+		},
+		{
+			name: "same call with attempts",
+			err:  &SessionClosedError{failure: timeout(session, 3), call: errorContext{op: session}},
+			want: "append_session (basin=b, stream=s): session closed: after 3 attempts: timed out",
+		},
+		{
+			name: "different call",
+			err:  &SessionClosedError{failure: timeout(session, 1), call: errorContext{op: producer}},
+			want: "producer_submit (basin=b, stream=s): session closed: append_session (basin=b, stream=s): timed out",
+		},
+		{
+			name: "indefinite append in a closed session",
+			err: &SessionClosedError{
+				failure: &IndefiniteAppendError{finalAttemptError: timeout(session, 3), call: errorContext{op: session, attempts: 3}},
+				call:    errorContext{op: session},
+			},
+			want: "append_session (basin=b, stream=s): session closed: after 3 attempts: append may have taken effect in an earlier attempt; final attempt failed: timed out",
+		},
+		{
+			name: "indefinite append",
+			err:  &IndefiniteAppendError{finalAttemptError: timeout(session, 3), call: errorContext{op: session, attempts: 3}},
+			want: "append_session (basin=b, stream=s) after 3 attempts: append may have taken effect in an earlier attempt; final attempt failed: timed out",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.err.Error(); got != tc.want {
+				t.Fatalf("got %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}

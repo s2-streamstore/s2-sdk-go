@@ -428,11 +428,19 @@ func (rt userAgentRoundTripper) CloseIdleConnections() {
 }
 
 func defaultUserAgent() string {
-	ver := strings.TrimSpace(moduleVersion)
-	if ver == "" {
-		ver = "dev"
+	return userAgent(moduleVersion)
+}
+
+// userAgent is the User-Agent for a module version such as "v0.29.0". The
+// version leaves out the "v", as the other S2 SDKs do.
+func userAgent(version string) string {
+	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
+	// A replaced or workspace module reports "(devel)", which is not a valid
+	// product version.
+	if version == "" || strings.HasPrefix(version, "(") {
+		version = "dev"
 	}
-	return fmt.Sprintf("s2-sdk-go/%s (%s)", ver, runtime.Version())
+	return fmt.Sprintf("s2-sdk-go/%s (%s)", version, runtime.Version())
 }
 
 var moduleVersion = func() string {

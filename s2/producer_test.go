@@ -337,8 +337,8 @@ func TestProducerConcurrentSubmitsAreGapless(t *testing.T) {
 	}
 }
 
-// A batch is sent once Linger has passed since its first record, and at
-// once with no Linger.
+// A batch is sent once Linger has passed since its first record, and on the
+// next timer tick with no Linger.
 //
 // spec: r1 A5
 func TestProducerLinger(t *testing.T) {
@@ -578,4 +578,52 @@ func TestProducerErrorsNameTheProducer(t *testing.T) {
 	if want := "producer (stream=test): "; err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("expected the message to start with %q, got %v", want, err)
 	}
+}
+
+// spec: r1 A5
+func TestProducerZeroLingerGroupsRecordsSubmittedBeforeItsTimer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{Linger: Ptr(time.Duration(0))})
+	timers := make(chan func(), 1)
+	producer.mu.Lock()
+	producer.afterFunc = func(_ time.Duration, f func()) *time.Timer {
+		timers <- f
+		return time.NewTimer(time.Hour)
+	}
+	producer.mu.Unlock()
+
+	submitRecords(t, ctx, producer, 3)
+	producer.mu.Lock()
+	sent := producer.partial == nil
+	producer.mu.Unlock()
+	if sent {
+		t.Fatal("sent the batch before its timer ran")
+	}
+	(<-timers)()
+	nextWrite()
+	producer.session.inflightMu.RLock()
+	defer producer.session.inflightMu.RUnlock()
+	if len(producer.session.inflightQueue) != 1 || len(producer.session.inflightQueue[0].input.Records) != 3 {
+		t.Fatal("want one batch of 3 records")
+	}
+}
+
+// A record that fills its batch sends it at once, with no linger timer.
+//
+// spec: r1 A5
+func TestProducerSendsAFullBatchWithoutATimer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: 1, Linger: Ptr(time.Duration(0))})
+	producer.mu.Lock()
+	producer.afterFunc = func(time.Duration, func()) *time.Timer {
+		t.Error("started a linger timer for a full batch")
+		return time.NewTimer(time.Hour)
+	}
+	producer.mu.Unlock()
+
+	submitRecords(t, ctx, producer, 2)
+	nextWrite()
+	nextWrite()
 }

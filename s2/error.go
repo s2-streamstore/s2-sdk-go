@@ -266,7 +266,11 @@ func (e *IndefiniteAppendError) FinalAttemptError() S2Error {
 }
 
 func (e *IndefiniteAppendError) Error() string {
-	return e.call.format(fmt.Sprintf("append may have taken effect in an earlier attempt; final attempt failed: %v", e.finalAttemptError))
+	return e.call.format(e.detail(e.call))
+}
+
+func (e *IndefiniteAppendError) detail(c errorContext) string {
+	return "append may have taken effect in an earlier attempt; final attempt failed: " + messageWithin(e.finalAttemptError, c)
 }
 
 // IsRetryable is the final attempt error's.
@@ -313,10 +317,14 @@ func (e *SessionClosedError) Failure() S2Error {
 }
 
 func (e *SessionClosedError) Error() string {
+	return e.call.format(e.detail(e.call))
+}
+
+func (e *SessionClosedError) detail(c errorContext) string {
 	if e.failure != nil {
-		return e.call.format("session closed: " + e.failure.Error())
+		return "session closed: " + messageWithin(e.failure, c)
 	}
-	return e.call.format("session closed")
+	return "session closed"
 }
 
 // IsRetryable is always false: the session won't handle the call.
@@ -666,16 +674,18 @@ func makeConnectionLostError(err error, context string) *ConnectionLostError {
 	return &ConnectionLostError{Message: message, cause: err}
 }
 
-// transportError classifies an error from sending a request or waiting for
-// its response. An error the SDK already classified, such as a ConnectError
-// from its dialer or a ValidationError from its round tripper, is returned as
-// is; net/http wraps it in a *url.Error.
-func transportError(err error, context string) error {
+// transportError classifies an error from sending a request with reqCtx or
+// waiting for its response. An error the SDK already classified, such as a
+// ConnectError from its dialer or a ValidationError from its round tripper, is
+// returned as is; net/http wraps it in a *url.Error. A request that failed
+// while waiting for its first connection sent nothing, so its error is a
+// ConnectError (spec E3).
+func transportError(reqCtx context.Context, err error, context string) error {
 	var classified S2Error
 	if errors.As(err, &classified) {
 		return classified
 	}
-	if isConnectError(err) {
+	if isConnectError(err) || failedConnecting(reqCtx) {
 		return &ConnectError{Message: fmt.Sprintf("failed to connect during %s: %v", context, err), cause: err}
 	}
 	return makeConnectionLostError(err, context)
@@ -833,6 +843,31 @@ type errorContext struct {
 	op opScope
 	// attempts is how many attempts the call made in its retry budget.
 	attempts int
+}
+
+// wrapperError is an error that wraps another. Its detail is its message
+// without its call, for an error from call c.
+type wrapperError interface {
+	detail(c errorContext) string
+}
+
+// messageWithin returns err's message for an error from call c. If err comes
+// from the same call, its message leaves out the operation, basin and stream
+// that c's message already names, keeping any attempts c doesn't name.
+func messageWithin(err S2Error, c errorContext) string {
+	inner := err.callContext()
+	if inner.op.operation != c.op.operation || inner.op.basin != c.op.basin || inner.op.stream != c.op.stream {
+		return err.Error()
+	}
+	prefix := ""
+	if inner.attempts > 1 && inner.attempts != c.attempts {
+		prefix = fmt.Sprintf("after %d attempts: ", inner.attempts)
+		c.attempts = inner.attempts
+	}
+	if wrapper, ok := err.(wrapperError); ok {
+		return prefix + wrapper.detail(c)
+	}
+	return prefix + err.withContext(errorContext{}).Error()
 }
 
 // format prefixes detail with the operation, the basin and stream, and the

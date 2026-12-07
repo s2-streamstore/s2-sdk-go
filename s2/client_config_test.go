@@ -346,6 +346,16 @@ func TestRequestsSendSDKUserAgent(t *testing.T) {
 	if want := "s2-sdk-go/dev (" + runtime.Version() + ")"; got != want {
 		t.Fatalf("User-Agent %q, want %q", got, want)
 	}
+	for version, want := range map[string]string{
+		"v0.29.0":                            "s2-sdk-go/0.29.0",
+		"v0.0.0-20261207120000-abcdef123456": "s2-sdk-go/0.0.0-20261207120000-abcdef123456",
+		"":                                   "s2-sdk-go/dev",
+		"(devel)":                            "s2-sdk-go/dev",
+	} {
+		if got := userAgent(version); got != want+" ("+runtime.Version()+")" {
+			t.Errorf("version %q: User-Agent %q, want %q", version, got, want)
+		}
+	}
 }
 
 // spec: r1 T7b

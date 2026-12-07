@@ -1,76 +1,6 @@
 # Migration Guide from old to new s2 go sdk
 
-## Upgrading to v0.31.0
-
-### Stream handles
-
-- `StreamWithOptions` returns `(*StreamClient, error)`. It fails with `*ValidationError` for an empty name, an empty encryption key, or an invalid option. Before, it panicked.
-- `Stream("")` no longer panics. Calls through the handle fail with `*ValidationError`.
-- Stream config moved to `StreamOptions.StreamConfig`. The `StreamConfig` fields on `AppendInput`, `ReadOptions`, `AppendSessionOptions` and `ProducerOptions` are removed. The config is sent on every append and read through the handle, including each request of a session. Before, an append session ignored `AppendInput.StreamConfig`.
-- Retry overrides moved to `StreamOptions.RetryConfig`. The `RetryConfig` fields on `AppendSessionOptions` and `ProducerOptions` are removed. The override applies to every call and session on the handle, reads included.
-
-#### Before
-```go
-stream := basin.StreamWithOptions("events", &s2.StreamOptions{EncryptionKey: &key})
-session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
-    RetryConfig:  &s2.RetryConfig{MaxAttempts: 5},
-    StreamConfig: &s2.StreamConfig{RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)}},
-})
-```
-
-#### After
-```go
-stream, err := basin.StreamWithOptions("events", &s2.StreamOptions{
-    EncryptionKey: &key,
-    RetryConfig:   &s2.RetryConfig{MaxAttempts: 5},
-    StreamConfig:  &s2.StreamConfig{RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)}},
-})
-if err != nil {
-    return err
-}
-session, err := stream.AppendSession(ctx, nil)
-```
-
-### Reading
-
-- `ReadOptions.Start` replaces `SeqNum`, `Timestamp` and `TailOffset`. Set it with `s2.ReadFromSeqNum`, `s2.ReadFromTimestamp` or `s2.ReadFromTailOffset`. The zero value starts at the tail, as leaving all three unset did.
-- `CheckTail` returns `(s2.StreamPosition, error)`. Before, it returned a `*TailResponse`, which is no longer exported.
-- `ReadSession.NextSeqNum() (uint64, bool)` replaces `NextReadPosition()`. The position's timestamp could be a placeholder 0, so `NextSeqNum` returns only the sequence number.
-
-#### Before
-```go
-session, err := stream.ReadSession(ctx, &s2.ReadOptions{SeqNum: s2.Uint64(0)})
-// ...
-if pos := session.NextReadPosition(); pos != nil {
-    resumeFrom = pos.SeqNum
-}
-tail, err := stream.CheckTail(ctx)
-fmt.Println(tail.Tail.SeqNum)
-```
-
-#### After
-```go
-session, err := stream.ReadSession(ctx, &s2.ReadOptions{Start: s2.ReadFromSeqNum(0)})
-// ...
-if next, ok := session.NextSeqNum(); ok {
-    resumeFrom = next
-}
-tail, err := stream.CheckTail(ctx)
-fmt.Println(tail.SeqNum)
-```
-
-### Other changes
-
-- `AppendRetryPolicyNoSideEffects` is now `"no_side_effects"`. The old value `"noSideEffects"` fails with `*ValidationError`.
-- `MeteredBytes` methods on `AppendRecord`, `AppendInput` and `SequencedRecord` replace `MeteredPayloadBytes`, `MeteredBatchBytes` and `MeteredSequencedRecordBytes`. All return `uint64`; `MeteredBatchBytes` returned `int64`. For a slice of records, write `s2.AppendInput{Records: records}.MeteredBytes()`.
-- Removed: `DefaultRetryConfig` (`New` applies the defaults), `ErrorInfo`, and the `Int32` and `Int64` helpers (use `s2.Ptr`).
-- `RequestTimeout` now starts once a call has a connection, so connecting no longer uses it up. A call that gets no connection within `ConnectionTimeout` fails with `*ConnectError`.
-- `RequestTimeout` and `ConnectionTimeout` now also apply to calls made through `ClientOptions.HTTPClient`. Before, only that client's own `Timeout` applied.
-- A `ServerError` has a `Code` only when the body is the API's error object, with string `code` and `message` fields. Any other body is the `Message` as sent, no longer trimmed.
-- `Stream` and `StreamWithOptions` now reject a stream name over 253 bytes, `"."` or `".."`. Before, they rejected only an empty name, and the server rejected the rest.
-- These inputs now fail with `*ValidationError` before a request is sent: a negative list `Limit`, a fence command with a token over 36 bytes, and an invalid basin name in an access token's scope.
-
-## Upgrading to v0.30.0
+## Upgrading from v0.29.0
 
 ### Errors
 
@@ -134,7 +64,7 @@ if errors.As(err, &closed) {
 - `RetryConfig.MinBaseDelay` and `MaxBaseDelay` are `*time.Duration`, so 0 is a valid delay. Leave them nil for the defaults.
 - A basin endpoint that starts with `{basin}.` no longer sends the `s2-basin` header. Any other basin endpoint does.
 - Endpoint values are no longer trimmed, so surrounding whitespace fails. These rules also apply to `S2_ACCOUNT_ENDPOINT` and `S2_BASIN_ENDPOINT`, including in s2-bentobox.
-- Invalid settings fail construction: negative timeouts or `MaxAttempts`, unknown `Compression` or `AppendRetryPolicy` values, and a min delay above the max. A delay you leave unset counts at its default, so `MaxBaseDelay` below 100ms fails unless you also set `MinBaseDelay`, and `MinBaseDelay` above 1s fails unless you also set `MaxBaseDelay`. Append session retry settings are checked the same way, against the client's, when the session opens.
+- Invalid settings fail construction: negative timeouts or `MaxAttempts`, unknown `Compression` or `AppendRetryPolicy` values, and a min delay above the max. A delay you leave unset counts at its default, so `MaxBaseDelay` below 100ms fails unless you also set `MinBaseDelay`, and `MinBaseDelay` above 1s fails unless you also set `MaxBaseDelay`. A stream handle's retry settings, `StreamOptions.RetryConfig`, are checked the same way, against the client's, when `StreamWithOptions` is called.
 
 #### Before
 ```go
@@ -169,10 +99,9 @@ if err != nil {
 - A read session now reads from the network only while `Next` or `UntilCaughtUp` runs. It sends no request until you first call one of them, and it doesn't fetch records ahead of you. Call `Next` from one goroutine at a time; `Close` and canceling the context still work from any goroutine.
 - `CaughtUp()` and `CaughtUpFuture` are removed. Use `UntilCaughtUp()`, which iterates records until the session is caught up with the stream's tail, then stops and leaves the session open.
 - `IsCaughtUp()` keeps its value after the session ends, and a reconnect no longer resets it.
-- A `416` response no longer changes `NextReadPosition()`, `LastObservedTail()`, or `IsCaughtUp()`. It always ends the session with an error, `*ReadUnwrittenError` when the response includes the tail, even on a request that resumes after a retry. Before, a resumed `416` could end the session with no error.
-- Setting more than one of `SeqNum`, `Timestamp`, and `TailOffset` fails with `*ValidationError`, for `Read` and `ReadSession`. Before, the server rejected the request.
-- If you start at a sequence number without `Clamp`, `NextReadPosition()` returns that number before you read anything, with a `Timestamp` of 0. For other starts it stays nil until the server reports a position.
-- `ReadSession` fails with `*ValidationError` if `Count` or `Bytes` is 0.
+- A `416` response no longer changes the next read position (now `NextSeqNum()`), `LastObservedTail()`, or `IsCaughtUp()`. It always ends the session with an error, `*ReadUnwrittenError` when the response includes the tail, even on a request that resumes after a retry. Before, a resumed `416` could end the session with no error.
+- If you start at a sequence number without `Clamp`, `NextSeqNum()` returns that number before you read anything. For other starts it reports false until the server reports a position.
+- `Read` and `ReadSession` fail with `*ValidationError` if `Count` or `Bytes` is 0.
 - `ReadOptions.IgnoreCommandRecords` is removed, as reads return each batch as the server sent it. To skip command records, check `record.IsCommandRecord()`.
 - `IsOpen()` is new and reports whether the session can still return records.
 - `ReadOptions.RetryPolicy` is new. `ReadRetryPolicyUnbounded` makes `Read` and `ReadSession` ignore `RetryConfig.MaxAttempts` and retry every retryable failure. The default, `ReadRetryPolicyBudgeted`, keeps the old behavior.
@@ -229,8 +158,8 @@ ack, err := ticket.Ack(ctx)
 
 ### Producer
 
-- `stream.Producer(ctx, opts)` opens a Producer and the append session it owns. It replaces `NewProducer(ctx, batcher, session)`. `ProducerOptions` holds the batching options, `MaxUnackedBytes`, `RetryConfig`, and `StreamConfig`, and invalid options fail with `*ValidationError`. `MaxUnackedBytes` must be at least twice `MaxBatchBytes`.
-- Batching options are renamed, in `ProducerOptions` and `BatchingOptions` alike: `MaxRecords` is now `MaxBatchRecords`, `MaxMeteredBytes` is now `MaxBatchBytes`, and `Linger` is a `*time.Duration`, so that `Ptr(time.Duration(0))` turns linger off. `ChannelBuffer` is gone.
+- `stream.Producer(ctx, opts)` opens a Producer and the append session it owns. It replaces `NewProducer(ctx, batcher, session)`. `ProducerOptions` holds the batching options and `MaxUnackedBytes`, and invalid options fail with `*ValidationError`. Retries and stream config are set on the stream handle (see [Stream handles](#stream-handles)). `MaxUnackedBytes` must be at least twice `MaxBatchBytes`.
+- Batching options are renamed, in `ProducerOptions` and `BatchingOptions` alike: `MaxRecords` is now `MaxBatchRecords`, `MaxMeteredBytes` is now `MaxBatchBytes`, and `Linger` is a `*time.Duration`, so `Ptr(time.Duration(0))` sends each batch without waiting, though records submitted together can still share a batch. Before, a `Linger` of 0 meant the default. `ChannelBuffer` is gone.
 - `Close` closes the session too. Canceling `ctx` aborts both.
 - `Submit` takes a context and returns the ticket directly: `Submit(ctx, record) (*RecordTicket, error)`. `RecordSubmitFuture` is gone, and `RecordSubmitTicket` is now `RecordTicket`.
 - `IndexedAppendAck` is now `RecordAck`, with `SeqNum` and `Batch` fields in place of the `SeqNum()` and `BatchAppendAck()` methods.
@@ -287,14 +216,14 @@ seqNum := ack.SeqNum
 batcher := s2.NewBatcher(ctx, &s2.BatchingOptions{MaxRecords: 500})
 go func() {
     for _, record := range records {
-        if err := batcher.Add(record); err != nil {
+        if err := batcher.Add(record, nil); err != nil {
             break
         }
     }
     batcher.Close()
 }()
 for batch := range batcher.Batches() {
-    if _, err := session.Submit(ctx, batch.Input); err != nil {
+    if _, err := session.Submit(batch.Input); err != nil {
         return err
     }
 }
@@ -361,7 +290,7 @@ for basin, err := range client.Basins.ListAll(ctx, &s2.ListAllBasinsArgs{Prefix:
 
 ### Numbers and dates
 
-- `ReadOptions.TailOffset` is a `*uint64` and `ReadOptions.Wait` a `*uint32`. `RetentionPolicy.Age` and `MinAgeSecs` are `*uint64`. Use `s2.Uint64(n)`, `s2.Uint32(n)` or `s2.Ptr`. Check variables for negative values before converting them, since `uint64(x)` turns a negative `x` into a huge number.
+- `s2.ReadFromTailOffset` takes a `uint64`, and `ReadOptions.Wait` is a `*uint32`. `RetentionPolicy.Age` and `MinAgeSecs` are `*uint64`. Use `s2.Uint64(n)`, `s2.Uint32(n)` or `s2.Ptr`. Check variables for negative values before converting them, since `uint64(x)` turns a negative `x` into a huge number.
 - Appending a batch whose `MatchSeqNum` plus its number of records is past the largest `uint64` fails with `*ValidationError`.
 - Metrics `Start` and `End` are `*time.Time`. Any fraction of a second is dropped, and a time before 1970 or at or after `2106-02-07T06:28:16Z` fails with `*ValidationError`.
 - `MetricSample` has `Timestamp time.Time` and `Value float64` fields, in place of a `[2]float64`. If the server returns a timestamp outside that range, or a sample that is not a timestamp and a value, the metrics call fails with `*ProtocolError`.
@@ -392,6 +321,79 @@ metrics, err := client.Metrics.Account(ctx, &s2.AccountMetricsArgs{
 - Sending a value with `Unknown` set, such as a stream config read back from the server, fails with `*ValidationError` before any request.
 - A metric set that is not one of the `AccountMetricSet`, `BasinMetricSet` or `StreamMetricSet` constants fails with `*ValidationError`. A `TimeseriesInterval` the SDK does not recognize is sent as given, where before it failed. The basin and stream storage sets no longer check the interval, so the server decides.
 - `Metric.Record` holds the new `RecordMetric`, which the `AccountMetricSetTokenActivity` set returns for the access tokens in `AccountMetricsArgs.TokenIDs`.
+
+### Stream handles
+
+- `StreamWithOptions` returns `(*StreamClient, error)`. It fails with `*ValidationError` for an empty name, an empty encryption key, or an invalid option. Before, it panicked.
+- `Stream("")` no longer panics. Calls through the handle fail with `*ValidationError`.
+- Stream config moved to `StreamOptions.StreamConfig`. The `StreamConfig` fields on `AppendInput`, `ReadOptions` and `AppendSessionOptions` are removed. The config is sent on every append, read and check-tail through the handle, including each request of a session. Before, an append session ignored `AppendInput.StreamConfig`.
+- Retry overrides moved to `StreamOptions.RetryConfig`. The `RetryConfig` field on `AppendSessionOptions` is removed. The override applies to every call and session on the handle, reads included.
+
+#### Before
+```go
+stream := basin.StreamWithOptions("events", &s2.StreamOptions{EncryptionKey: &key})
+session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
+    RetryConfig:  &s2.RetryConfig{MaxAttempts: 5},
+    StreamConfig: &s2.StreamConfig{RetentionPolicy: &s2.RetentionPolicy{Age: s2.Int64(3600)}},
+})
+```
+
+#### After
+```go
+stream, err := basin.StreamWithOptions("events", &s2.StreamOptions{
+    EncryptionKey: &key,
+    RetryConfig:   &s2.RetryConfig{MaxAttempts: 5},
+    StreamConfig:  &s2.StreamConfig{RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)}},
+})
+if err != nil {
+    return err
+}
+session, err := stream.AppendSession(ctx, nil)
+```
+
+### Reading
+
+- `ReadOptions.Start` replaces `SeqNum`, `Timestamp` and `TailOffset`. Set it with `s2.ReadFromSeqNum`, `s2.ReadFromTimestamp` or `s2.ReadFromTailOffset`. The zero value starts at the tail, as leaving all three unset did.
+- `CheckTail` returns `(s2.StreamPosition, error)`. Before, it returned a `*TailResponse`, which is no longer exported.
+- `ReadSession.NextSeqNum() (uint64, bool)` replaces `NextReadPosition()`. The position's timestamp could be a placeholder 0, so `NextSeqNum` returns only the sequence number.
+
+#### Before
+```go
+session, err := stream.ReadSession(ctx, &s2.ReadOptions{SeqNum: s2.Uint64(0)})
+// ...
+if pos := session.NextReadPosition(); pos != nil {
+    resumeFrom = pos.SeqNum
+}
+tail, err := stream.CheckTail(ctx)
+fmt.Println(tail.Tail.SeqNum)
+```
+
+#### After
+```go
+session, err := stream.ReadSession(ctx, &s2.ReadOptions{Start: s2.ReadFromSeqNum(0)})
+// ...
+if next, ok := session.NextSeqNum(); ok {
+    resumeFrom = next
+}
+tail, err := stream.CheckTail(ctx)
+fmt.Println(tail.SeqNum)
+```
+
+### Other changes
+
+- `AppendRetryPolicyNoSideEffects` is now `"no_side_effects"`. The old value `"noSideEffects"` fails with `*ValidationError`.
+- `MeteredBytes` methods on `AppendRecord`, `AppendInput` and `SequencedRecord` replace `MeteredPayloadBytes`, `MeteredBatchBytes` and `MeteredSequencedRecordBytes`. All return `uint64`; `MeteredBatchBytes` returned `int64`. For a slice of records, write `s2.AppendInput{Records: records}.MeteredBytes()`.
+- Removed: `DefaultRetryConfig` (`New` applies the defaults), `ErrorInfo`, and the `Int32` and `Int64` helpers (use `s2.Ptr`).
+- `RequestTimeout` now starts once a call has a connection, so connecting no longer uses it up. A call that gets no connection within `ConnectionTimeout` fails with `*ConnectError`.
+- `RequestTimeout` and `ConnectionTimeout` now also apply to calls made through `ClientOptions.HTTPClient`. Before, only that client's own `Timeout` applied.
+- A `ServerError` has a `Code` only when the body is the API's error object, with string `code` and `message` fields. Any other body is the `Message` as sent, no longer trimmed.
+- `Stream` and `StreamWithOptions` now reject a stream name over 253 bytes, `"."` or `".."`. Before, they rejected only an empty name, and the server rejected the rest.
+- These inputs now fail with `*ValidationError` before a request is sent: a negative list `Limit`, a fence command with a token over 36 bytes, and an invalid basin name in an access token's scope.
+- `NewEncryptionKey` and `NewEncryptionKeyFromBytes` accept a key of any non-empty length. Before, a key over 33 bytes (44 base64 characters) failed with `*ValidationError`. The server checks the length the stream's cipher needs.
+- The `User-Agent` version no longer starts with `v`: `s2-sdk-go/v1.2.3` is now `s2-sdk-go/1.2.3`.
+- `MinRecordMeteredBytes` is new: the metered size of a record with no body or headers.
+- A `ServerError` whose body is over 64 KiB has the status as its `Message`. Before, the message was the body's first 64 KiB.
+- net/http no longer resends a unary request that has a body, such as `Append`, on its own. Before, a stream reset after the server read the body could resend it outside the retry policy, appending the records again. The SDK's retries now decide, and each retry counts toward `MaxAttempts`. net/http can't say which reset it got, so this also stops its resend after `REFUSED_STREAM` or a GOAWAY: under `AppendRetryPolicyNoSideEffects`, such an append now fails as possibly applied instead.
 
 ## Client Initialization
 

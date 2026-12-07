@@ -114,6 +114,13 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	if err != nil {
 		return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
+	// Without GetBody, net/http can't resend the request with its body. It
+	// would resend after a stream reset such as PROTOCOL_ERROR, which doesn't
+	// mean the server skipped the request, outside the retry policy and with
+	// the same s2-attempt (spec T2c, T2d, T4). It doesn't say which reset it
+	// got, so this also gives up its resend after REFUSED_STREAM or a GOAWAY,
+	// though the server skipped those. The SDK's retries decide instead.
+	req.GetBody = nil
 
 	req.Header.Set("Authorization", "Bearer "+h.accessToken)
 	if body != nil {
@@ -143,7 +150,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 			return nil, timeoutErr
 		}
-		return nil, transportError(err, "request")
+		return nil, transportError(reqCtx, err, "request")
 	}
 	defer resp.Body.Close()
 
@@ -244,6 +251,13 @@ func (h *httpClient) requestProto(
 	if err != nil {
 		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
+	// Without GetBody, net/http can't resend the request with its body. It
+	// would resend after a stream reset such as PROTOCOL_ERROR, which doesn't
+	// mean the server skipped the request, outside the retry policy and with
+	// the same s2-attempt (spec T2c, T2d, T4). It doesn't say which reset it
+	// got, so this also gives up its resend after REFUSED_STREAM or a GOAWAY,
+	// though the server skipped those. The SDK's retries decide instead.
+	req.GetBody = nil
 
 	req.Header.Set("Authorization", "Bearer "+h.accessToken)
 	if body != nil {
@@ -276,7 +290,7 @@ func (h *httpClient) requestProto(
 		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
 			return timeoutErr
 		}
-		return transportError(err, "request")
+		return transportError(reqCtx, err, "request")
 	}
 	defer resp.Body.Close()
 

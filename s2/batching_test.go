@@ -236,3 +236,24 @@ func TestBatchIterKeepsMatchSeqNumFromWhenCalled(t *testing.T) {
 		opts.MatchSeqNum = nil
 	}
 }
+
+// spec: r1 D3
+func TestMinRecordMeteredBytesIsTheSmallestRecord(t *testing.T) {
+	if got := (AppendRecord{}).MeteredBytes(); got != MinRecordMeteredBytes {
+		t.Fatalf("empty record is %d metered bytes, want %d", got, MinRecordMeteredBytes)
+	}
+}
+
+// spec: r1 A5c
+func TestSyncBatchingIgnoresLinger(t *testing.T) {
+	opts := &BatchingOptions{Linger: Ptr(-time.Millisecond)}
+	if _, err := NewBatchAccumulator(opts); err != nil {
+		t.Errorf("NewBatchAccumulator: %v", err)
+	}
+	if _, err := BatchIter(slices.Values([]AppendRecord{{Body: []byte("a")}}), opts); err != nil {
+		t.Errorf("BatchIter: %v", err)
+	}
+	if _, err := Batch(context.Background(), nil, opts); err == nil {
+		t.Error("Batch accepted a negative Linger")
+	}
+}

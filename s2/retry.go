@@ -387,16 +387,5 @@ func isConnectError(err error) bool {
 	// net/http verifies the server's certificate during its own handshake,
 	// before the request.
 	var certErr *tls.CertificateVerificationError
-	if errors.As(err, &certErr) {
-		return true
-	}
-	// net/http reports an expired TLSHandshakeTimeout as an unexported
-	// net.Error with this exact message. Match that error itself, so text in
-	// a server response can't pass for it. The handshake precedes the request.
-	for e := err; e != nil; e = errors.Unwrap(e) {
-		if netErr, ok := e.(net.Error); ok && netErr.Timeout() && netErr.Error() == "net/http: TLS handshake timeout" {
-			return true
-		}
-	}
-	return false
+	return errors.As(err, &certErr)
 }
