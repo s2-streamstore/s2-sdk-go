@@ -17,8 +17,7 @@ import (
 )
 
 var (
-	errReadRequestTimeout = errors.New("read session request timed out")
-	errHeartbeatTimeout   = errors.New("read session heartbeat timed out")
+	errHeartbeatTimeout = errors.New("read session heartbeat timed out")
 	// errReaderClosed is why Close cancels the session's context, which
 	// tells it apart from an abort through the opening context.
 	errReaderClosed = errors.New("read session closed")
@@ -361,6 +360,10 @@ func (r *streamReader) attemptEnded(err error) {
 		// without backoff (spec R10d).
 		if r.IsCaughtUp() && r.shouldContinueAfterReducedWait(opts, r.recordsRead > r.recordsAtStart) {
 			if next := r.buildAttemptOptions(0); next != nil && next.Wait != nil && *next.Wait > 0 {
+				// The new request waits the full wait.
+				r.stateMu.Lock()
+				r.lastTailAt = time.Now()
+				r.stateMu.Unlock()
 				r.attempts = 0
 				return
 			}
@@ -447,19 +450,19 @@ func (r *streamReader) openAttempt() error {
 	if requestTimeout <= 0 {
 		requestTimeout = defaultRequestTimeout
 	}
-	responseTimer := time.AfterFunc(requestTimeout, func() { cancel(errReadRequestTimeout) })
-	defer responseTimer.Stop()
+	connectionTimeout := r.streamClient.basinClient.connectionTimeout
+	traceCtx, stopTimer := timeRequest(attemptCtx, cancel, requestTimeout, connectionTimeout)
+	defer stopTimer()
+	req = req.WithContext(traceCtx)
 	// An error decoded in full before the timer fired is kept, and so is a
 	// non-2xx response whose body the timer cut off (spec T7).
-	timedOut := func(err error) bool {
-		var classified S2Error
-		return errors.Is(context.Cause(attemptCtx), errReadRequestTimeout) && !errors.As(err, &classified)
+	timedOut := func(err error) error {
+		return requestTimeoutError(attemptCtx, err, "read session request", requestTimeout, connectionTimeout)
 	}
-	timeoutErr := &TimeoutError{Message: fmt.Sprintf("read session request timed out after %v", requestTimeout)}
 
 	resp, err := r.streamClient.getHTTPClient().Do(req)
 	if err != nil {
-		if timedOut(err) {
+		if timeoutErr := timedOut(err); timeoutErr != nil {
 			return fail(timeoutErr)
 		}
 		if r.ctx.Err() != nil {
@@ -471,7 +474,7 @@ func (r *streamReader) openAttempt() error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		logDebug(r.logger, "s2 read session http status", "stream", string(r.streamClient.name), "status", resp.StatusCode)
 		err := parseHTTPError(resp)
-		if timedOut(err) {
+		if timeoutErr := timedOut(err); timeoutErr != nil {
 			return fail(timeoutErr)
 		}
 		if shouldRetireConnection(err) {
@@ -484,9 +487,10 @@ func (r *streamReader) openAttempt() error {
 		_ = resp.Body.Close()
 		return fail(makeProtocolError(fmt.Errorf("expected status 200, got %d", resp.StatusCode), "read session"))
 	}
-	if !responseTimer.Stop() {
+	if !stopTimer() {
+		// The request timeout fired as the response began.
 		_ = resp.Body.Close()
-		return fail(timeoutErr) // fired as the response began
+		return fail(&TimeoutError{Message: fmt.Sprintf("read session request timed out after %v", requestTimeout)})
 	}
 	// Closing, aborting, or a heartbeat timeout cancels attemptCtx from
 	// another goroutine; closing the body unblocks a pending read even on a

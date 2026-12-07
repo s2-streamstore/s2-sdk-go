@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"sync"
 	"sync/atomic"
@@ -54,12 +53,14 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 	pbInput := convertAppendInputToProto(prepared)
 
 	httpClient := &httpClient{
-		client:      s.basinClient.httpClient,
-		baseURL:     s.basinClient.baseURL,
-		accessToken: s.basinClient.accessToken,
-		logger:      s.logger,
-		basinName:   s.basinClient.basinHeaderValue(),
-		compression: s.basinClient.compression,
+		client:            s.basinClient.httpClient,
+		requestTimeout:    s.basinClient.requestTimeout,
+		connectionTimeout: s.basinClient.connectionTimeout,
+		baseURL:           s.basinClient.baseURL,
+		accessToken:       s.basinClient.accessToken,
+		logger:            s.logger,
+		basinName:         s.basinClient.basinHeaderValue(),
+		compression:       s.basinClient.compression,
 	}
 
 	ack, err := withAppendRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (*AppendAck, error) {
@@ -113,8 +114,9 @@ type transportAppendSession struct {
 	// settled requests was either marked uncertain or not appended.
 	settled       atomic.Bool
 	poisonCapture *poisonCapture
-	// responseTimer bounds the wait for the response to begin (spec T7b).
-	responseTimer *time.Timer
+	// stopTimer stops the timeouts that bound the wait for the response to
+	// begin (spec T7a, T7b).
+	stopTimer func() bool
 	// cancelRequest resets the request, so ending the attempt frees its
 	// stream even before the response starts (spec T10).
 	cancelRequest context.CancelFunc
@@ -146,14 +148,6 @@ type transportAppendSession struct {
 // errAppendHalfClosed reports that an input was not sent because the request
 // was half-closed for a reconnect.
 var errAppendHalfClosed = errors.New("append request half-closed")
-
-// errAppendRequestTimeout is the cancel cause of a request whose response did
-// not begin within the request timeout (spec T7b).
-var errAppendRequestTimeout = errors.New("append request timed out")
-
-// errAppendConnectTimeout is the cancel cause of a request that got no
-// connection within the connection timeout (spec T7a).
-var errAppendConnectTimeout = errors.New("append request got no connection")
 
 // errAppendRequestClosed reports a write to a request that already ended. It
 // is internal: the session decides from how the request ended whether to
@@ -218,38 +212,10 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 	}
 
 	reqCtx, cancelCause := context.WithCancelCause(ctx)
-	req = req.WithContext(reqCtx)
-	// The request timeout runs from when the request has a connection.
-	// Until then the connection timeout bounds the wait for one, which may
-	// be queued behind another request's dial (spec T7a, T7b). A transport
-	// that reports neither event is timed from the start.
 	requestTimeout := p.streamClient.basinClient.requestTimeout
 	connectionTimeout := p.streamClient.basinClient.connectionTimeout
-	if requestTimeout > 0 {
-		var connecting atomic.Bool
-		timer := time.AfterFunc(requestTimeout, func() {
-			if connecting.Load() {
-				cancelCause(errAppendConnectTimeout)
-			} else {
-				cancelCause(errAppendRequestTimeout)
-			}
-		})
-		p.responseTimer = timer
-		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-			GetConn: func(string) {
-				connecting.Store(true)
-				if connectionTimeout > 0 {
-					timer.Reset(connectionTimeout)
-				} else {
-					timer.Stop()
-				}
-			},
-			GotConn: func(httptrace.GotConnInfo) {
-				connecting.Store(false)
-				timer.Reset(requestTimeout)
-			},
-		}))
-	}
+	reqCtx, p.stopTimer = timeRequest(reqCtx, cancelCause, requestTimeout, connectionTimeout)
+	req = req.WithContext(reqCtx)
 	p.awaitingResponse.Store(true)
 	p.mu.Lock()
 	p.requestWriter = pipeWriter
@@ -264,8 +230,8 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 // stopResponseTimer stops the request timeout once the request has an
 // outcome.
 func (p *transportAppendSession) stopResponseTimer() {
-	if p.responseTimer != nil {
-		p.responseTimer.Stop()
+	if p.stopTimer != nil {
+		p.stopTimer()
 	}
 }
 
@@ -274,17 +240,11 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	defer p.stopResponseTimer()
 	resp, err := p.streamClient.getHTTPClient().Do(req)
 	// timedOut is the error for a request whose timer fired, or nil.
-	timedOut := func() error {
-		switch cause := context.Cause(req.Context()); {
-		case errors.Is(cause, errAppendRequestTimeout):
-			return &TimeoutError{Message: fmt.Sprintf("append request timed out after %v", requestTimeout)}
-		case errors.Is(cause, errAppendConnectTimeout):
-			return &ConnectError{Message: fmt.Sprintf("failed to connect during append session: no connection within %v", connectionTimeout)}
-		}
-		return nil
+	timedOut := func(err error) S2Error {
+		return requestTimeoutError(req.Context(), err, "append session request", requestTimeout, connectionTimeout)
 	}
 	if err != nil {
-		if timeoutErr := timedOut(); timeoutErr != nil {
+		if timeoutErr := timedOut(err); timeoutErr != nil {
 			pipeWriter.CloseWithError(timeoutErr)
 			p.reportError(timeoutErr)
 			return
@@ -328,7 +288,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	// The timer may have fired as the response began. It already canceled
 	// the request, so this is a timeout, not a response to read.
 	p.stopResponseTimer()
-	if timeoutErr := timedOut(); timeoutErr != nil {
+	if timeoutErr := timedOut(nil); timeoutErr != nil {
 		resp.Body.Close()
 		pipeWriter.CloseWithError(timeoutErr)
 		p.reportError(timeoutErr)

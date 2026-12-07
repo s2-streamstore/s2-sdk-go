@@ -171,23 +171,33 @@ func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch,
 		path += "?" + queryParams
 	}
 
+	// A long poll may hold the response for up to wait, so the request
+	// timeout is extended by wait (spec T7b).
 	client := s.basinClient.httpClient
-	if opts != nil && opts.Wait != nil && *opts.Wait > 0 && client.Timeout > 0 {
-		// A long poll may legitimately hold the response for up to wait.
-		extended := *client
-		extended.Timeout += time.Duration(*opts.Wait) * time.Second
-		client = &extended
+	requestTimeout := s.basinClient.requestTimeout
+	if opts != nil && opts.Wait != nil && *opts.Wait > 0 {
+		wait := time.Duration(*opts.Wait) * time.Second
+		if requestTimeout > 0 {
+			requestTimeout += wait
+		}
+		if client.Timeout > 0 {
+			extended := *client
+			extended.Timeout += wait
+			client = &extended
+		}
 	}
 
 	unbounded := opts != nil && opts.RetryPolicy == ReadRetryPolicyUnbounded
 	batch, err := withReadRetries(ctx, op, s.retry(), s.logger, unbounded, func(ctx context.Context) (*ReadBatch, error) {
 		httpClient := &httpClient{
-			client:      client,
-			baseURL:     s.basinClient.baseURL,
-			accessToken: s.basinClient.accessToken,
-			logger:      s.logger,
-			basinName:   s.basinClient.basinHeaderValue(),
-			compression: s.basinClient.compression,
+			client:            client,
+			requestTimeout:    requestTimeout,
+			connectionTimeout: s.basinClient.connectionTimeout,
+			baseURL:           s.basinClient.baseURL,
+			accessToken:       s.basinClient.accessToken,
+			logger:            s.logger,
+			basinName:         s.basinClient.basinHeaderValue(),
+			compression:       s.basinClient.compression,
 		}
 
 		var pbBatch pb.ReadBatch
@@ -257,11 +267,9 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 			}
 			opts.Bytes = Uint64(remaining)
 		}
-		// Remaining wait budget for retry:
-		// During catchup (tail not yet observed), the full wait is sent.
-		// Once tailing, the wait budget is depleted based on time since
-		// the last batch with tail info, which approximates how long the
-		// server has been in its long polling state.
+		// A resumed request sends the wait left on the wait clock. The
+		// clock starts at the first record or heartbeat, and restarts on
+		// every record and when a reduced-wait request ends with wait left.
 		if r.baseOpts.Wait != nil {
 			waitSecs := *r.baseOpts.Wait
 			if !lastTailAt.IsZero() {

@@ -33,7 +33,7 @@ type StreamClient struct {
 	invalidErr error
 }
 
-// Stream returns a handle for the named stream. If the name is empty, calls
+// Stream returns a handle for the named stream. If the name is invalid, calls
 // through the handle fail with a [ValidationError].
 func (b *BasinClient) Stream(name StreamName) *StreamClient {
 	s := &StreamClient{
@@ -42,8 +42,8 @@ func (b *BasinClient) Stream(name StreamName) *StreamClient {
 		logger:      b.logger,
 		invalidErr:  b.invalidNameErr,
 	}
-	if s.invalidErr == nil && name == "" {
-		s.invalidErr = newValidationError("stream name cannot be empty")
+	if s.invalidErr == nil {
+		s.invalidErr = validateStreamName(name)
 	}
 	return s
 }
@@ -63,11 +63,11 @@ type StreamOptions struct {
 }
 
 // StreamWithOptions returns a handle for the named stream with the given
-// options. It fails with a [ValidationError] if the name is empty or an
-// option is invalid.
+// options. It fails with a [ValidationError] if the name or an option is
+// invalid.
 func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*StreamClient, error) {
-	if name == "" {
-		return nil, newValidationError("stream name cannot be empty")
+	if err := validateStreamName(name); err != nil {
+		return nil, err
 	}
 	s := b.Stream(name)
 	if opts == nil {
@@ -171,12 +171,14 @@ func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 
 	return withRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (StreamPosition, error) {
 		httpClient := &httpClient{
-			client:      s.basinClient.httpClient,
-			baseURL:     s.basinClient.baseURL,
-			accessToken: s.basinClient.accessToken,
-			logger:      s.logger,
-			basinName:   s.basinClient.basinHeaderValue(),
-			compression: s.basinClient.compression,
+			client:            s.basinClient.httpClient,
+			requestTimeout:    s.basinClient.requestTimeout,
+			connectionTimeout: s.basinClient.connectionTimeout,
+			baseURL:           s.basinClient.baseURL,
+			accessToken:       s.basinClient.accessToken,
+			logger:            s.logger,
+			basinName:         s.basinClient.basinHeaderValue(),
+			compression:       s.basinClient.compression,
 		}
 
 		var result tailResponse
@@ -200,9 +202,8 @@ func parseHTTPError(resp *http.Response) error {
 	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" {
 		decompressed, err := internalframing.Decompress(body, internalframing.ParseContentEncoding(encoding))
 		if err != nil {
-			if errors.Is(err, internalframing.ErrDecompressedTooLarge) {
-				return makeProtocolError(err, "error response body decompression")
-			}
+			// A body that cannot be decompressed is treated as empty, so
+			// the call still fails with this status (spec E2).
 			return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
 		}
 		body = decompressed
@@ -420,6 +421,11 @@ func validateAppendInput(input *AppendInput) (int64, error) {
 	if input.FencingToken != nil && len(*input.FencingToken) > MaxFencingTokenLength {
 		return 0, newValidationError(fmt.Sprintf("fencing token exceeds %d bytes in length", MaxFencingTokenLength))
 	}
+	for _, record := range input.Records {
+		if isFenceCommand(record) && len(record.Body) > MaxFencingTokenLength {
+			return 0, newValidationError(fmt.Sprintf("fence command token exceeds %d bytes in length", MaxFencingTokenLength))
+		}
+	}
 
 	if input.MatchSeqNum != nil && uint64(len(input.Records)) > math.MaxUint64-*input.MatchSeqNum {
 		return 0, newValidationError("match_seq_num plus the number of records exceeds the largest uint64")
@@ -430,6 +436,11 @@ func validateAppendInput(input *AppendInput) (int64, error) {
 		return 0, newValidationError(fmt.Sprintf("batch size %d bytes exceeds maximum %d bytes (1 MiB)", size, MaxBatchMeteredBytes))
 	}
 	return int64(size), nil
+}
+
+// isFenceCommand reports whether record is a fence command record.
+func isFenceCommand(record AppendRecord) bool {
+	return len(record.Headers) == 1 && len(record.Headers[0].Name) == 0 && string(record.Headers[0].Value) == "fence"
 }
 
 func prepareAppendInput(input *AppendInput) (*AppendInput, int64, error) {

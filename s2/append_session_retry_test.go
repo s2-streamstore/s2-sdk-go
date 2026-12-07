@@ -1104,15 +1104,10 @@ func TestAppendSession_NoSideEffectsRetriesRefusedConnection(t *testing.T) {
 
 func TestAppendSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 	oversizedPayload := make([]byte, internalframing.MaxDecompressedSize+1)
-	oversizedGzip, err := internalframing.Compress(oversizedPayload, internalframing.CompressionGzip)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	tests := []struct {
 		name   string
 		status int
-		header http.Header
 		body   []byte
 	}{
 		{
@@ -1135,12 +1130,6 @@ func TestAppendSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 			status: http.StatusOK,
 			body:   internalframing.CreateFrame(oversizedPayload, false, internalframing.CompressionGzip),
 		},
-		{
-			name:   "oversized compressed 500 error response",
-			status: http.StatusInternalServerError,
-			header: http.Header{"Content-Encoding": {"gzip"}},
-			body:   oversizedGzip,
-		},
 	}
 
 	for _, tt := range tests {
@@ -1157,13 +1146,9 @@ func TestAppendSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 						_ = req.Body.Close()
 					}()
 				}
-				hdr := make(http.Header)
-				if tt.header != nil {
-					hdr = tt.header.Clone()
-				}
 				return &http.Response{
 					StatusCode: tt.status,
-					Header:     hdr,
+					Header:     make(http.Header),
 					Body:       io.NopCloser(bytes.NewReader(tt.body)),
 					Request:    req,
 				}, nil

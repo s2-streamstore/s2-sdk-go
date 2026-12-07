@@ -100,15 +100,19 @@ func NewBatchAccumulator(opts *BatchingOptions) (*BatchAccumulator, error) {
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
-	return newBatchAccumulator(op, config, opts), nil
+	return newBatchAccumulator(op, config, matchSeqNumOf(opts)), nil
 }
 
-func newBatchAccumulator(op opScope, config batchingConfig, opts *BatchingOptions) *BatchAccumulator {
-	a := &BatchAccumulator{op: op, config: config}
-	if opts != nil {
-		a.nextMatchSeqNum = cloneUint64Ptr(opts.MatchSeqNum)
+func newBatchAccumulator(op opScope, config batchingConfig, matchSeqNum *uint64) *BatchAccumulator {
+	return &BatchAccumulator{op: op, config: config, nextMatchSeqNum: cloneUint64Ptr(matchSeqNum)}
+}
+
+// matchSeqNumOf returns a copy of opts.MatchSeqNum.
+func matchSeqNumOf(opts *BatchingOptions) *uint64 {
+	if opts == nil {
+		return nil
 	}
-	return a
+	return cloneUint64Ptr(opts.MatchSeqNum)
 }
 
 // Push adds a copy of record to the buffered batch and reports true. It
@@ -187,15 +191,16 @@ func (a *BatchAccumulator) Clear() {
 // a [ValidationError] and drops the batch it would have joined. BatchIter
 // fails at once if opts is invalid. opts.Linger has no effect, but must not
 // be negative. Each range over the result starts again from the first record
-// and opts.MatchSeqNum.
+// and the opts.MatchSeqNum passed to BatchIter.
 func BatchIter(records iter.Seq[AppendRecord], opts *BatchingOptions) (iter.Seq2[*AppendInput, error], error) {
 	op := batchingOp("batch_iter")
 	config, err := newBatchingOpConfig(opts)
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
+	matchSeqNum := matchSeqNumOf(opts)
 	return func(yield func(*AppendInput, error) bool) {
-		acc := newBatchAccumulator(op, config, opts)
+		acc := newBatchAccumulator(op, config, matchSeqNum)
 		for record := range records {
 			pushed, err := acc.push(record)
 			if err == nil && !pushed {
@@ -238,7 +243,7 @@ func Batch(ctx context.Context, records <-chan AppendRecord, opts *BatchingOptio
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	acc := newBatchAccumulator(op, config, opts)
+	acc := newBatchAccumulator(op, config, matchSeqNumOf(opts))
 	ranged := false
 	return func(yield func(*AppendInput, error) bool) {
 		if ranged {

@@ -133,12 +133,30 @@ func (s *StreamClient) openAppendSession(ctx context.Context, opts *AppendSessio
 	// Opening starts no goroutine: the pump starts with the first accepted
 	// batch, or when ctx is canceled, to close the session (spec A3, A8c).
 	context.AfterFunc(ctx, session.startPump)
+	// A write blocked on flow control does not see the pump's context, so
+	// close the requests to unblock it (spec A8c, T10).
+	context.AfterFunc(pumpCtx, session.closeRequests)
 
 	return session, nil
 }
 
 func (r *AppendSession) startPump() {
 	r.pumpOnce.Do(func() { go r.runPump() })
+}
+
+// closeRequests closes the open request and every request with batches sent
+// on it.
+func (r *AppendSession) closeRequests() {
+	r.inflightMu.Lock()
+	sessions := make([]*transportAppendSession, 0, len(r.sessionRefs)+1)
+	for session := range r.sessionRefs {
+		sessions = append(sessions, session)
+	}
+	r.inflightMu.Unlock()
+	r.sessionMu.RLock()
+	sessions = append(sessions, r.currentSession)
+	r.sessionMu.RUnlock()
+	r.closeAllSessions(sessions)
 }
 
 // afterClose runs f in its own goroutine once the session has closed.
