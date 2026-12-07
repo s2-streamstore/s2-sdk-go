@@ -679,7 +679,7 @@ func (r SequencedRecord) IsCommandRecord() bool {
 
 type ReadBatch struct {
 	// Records that are durably sequenced on the stream, retrieved based on the requested criteria.
-	// Never empty on an SSE `batch` event. On a single-batch read, empty when no records match before reaching the tail (including after `wait` elapses) or hitting a `count`, `bytes`, or `until` bound.
+	// Never empty on an SSE `batch` event. On a single-batch read, empty when no records match before reaching the tail (including after `wait` elapses) or hitting a `bytes` or `until` bound.
 	Records []SequencedRecord `json:"records"`
 	// Sequence number that will be assigned to the next record on the stream, and timestamp of the last record.
 	// Included whenever a read reaches the tail without hitting a `count` or `bytes` limit (for read sessions, on the batch or a `ping` event), as well as on non-empty batches serving recent records.
