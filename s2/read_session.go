@@ -518,17 +518,20 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 		if r.ctx.Err() != nil {
 			return nil, r.ctx.Err()
 		}
-		if errors.Is(context.Cause(a.ctx), errHeartbeatTimeout) {
-			return nil, &TimeoutError{Message: fmt.Sprintf("no batch received for %.0f seconds", tailWatchdogTimeout.Seconds())}
-		}
-		if err == io.EOF && hasReadStopOption(a.opts) {
-			return nil, nil
-		}
+		// The response ended, or sent a malformed frame. That came from the
+		// server, so it counts even if the heartbeat timer fired as it
+		// arrived: canceling the request never reads as either (spec T7d).
 		// The server ends a response cleanly only on a stop condition, so
 		// any other end means the connection was lost, as does a response
 		// cut off mid-frame (spec T9).
-		if errors.Is(err, internalframing.ErrMalformedFrame) {
+		serverEnded := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		switch {
+		case err == io.EOF && hasReadStopOption(a.opts):
+			return nil, nil
+		case errors.Is(err, internalframing.ErrMalformedFrame):
 			return nil, makeProtocolError(err, "read session frame")
+		case !serverEnded && errors.Is(context.Cause(a.ctx), errHeartbeatTimeout):
+			return nil, &TimeoutError{Message: fmt.Sprintf("no batch received for %.0f seconds", tailWatchdogTimeout.Seconds())}
 		}
 		logDebug(r.logger, "s2 read session response ended", "stream", string(r.streamClient.name), "error", err)
 		return nil, makeConnectionLostError(err, "read session")
