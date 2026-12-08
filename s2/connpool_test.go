@@ -428,9 +428,12 @@ func TestStreamingTransportPausedStreamsDoNotStallOthers(t *testing.T) {
 }
 
 // When the server advertises SETTINGS_MAX_CONCURRENT_STREAMS lower than 50,
-// the pool clamps each connection to that limit, opens a sibling connection
-// without waiting on active streams, retires only the target connection, and
-// prunes the sibling after 90 s idle.
+// the pool clamps each connection to that limit once the server's settings
+// have arrived, opens a sibling connection without waiting on active streams,
+// retires only the target connection, and prunes the sibling after 90 s idle.
+// (A new connection is used before its settings arrive, as in the Rust SDK;
+// a stream the server then refuses fails with a retryable error, which
+// TestRefusedStreamIsDefiniteAndRetried covers.)
 //
 // spec: r1 C13, C13a, C13c
 func TestStreamingTransportClampsToServerMaxConcurrentStreamsAndIsolatesSibling(t *testing.T) {
@@ -493,15 +496,18 @@ func TestStreamingTransportClampsToServerMaxConcurrentStreamsAndIsolatesSibling(
 			return openedStream{resp: resp, cap: capture, cancel: cancel}, nil
 		}
 
-		// Launch a cold-start concurrent burst of 3 streams against limit 2:
-		// 2 must share connection 1 and the 3rd must open connection 2 without
-		// deadlocking or blocking on streams 1 and 2.
+		// Open one stream, so the server's settings have arrived, then a
+		// concurrent burst of 2 more against limit 2: one must share
+		// connection 1 and the other must open connection 2 without
+		// deadlocking or blocking on the active streams.
 		burstCtx, burstCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer burstCancel()
 		opened := make([]openedStream, 3)
 		errs := make([]error, 3)
+		opened[0], errs[0] = open(burstCtx)
+		synctest.Wait()
 		var wg sync.WaitGroup
-		for i := range 3 {
+		for i := 1; i < 3; i++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -1004,8 +1010,8 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 				}()
 				outCh <- func() error { return fr.WriteSettings() }
 
-				var preface [http2ClientPrefaceLen]byte
-				if _, err := io.ReadFull(sConn, preface[:]); err != nil {
+				preface := make([]byte, len(http2.ClientPreface))
+				if _, err := io.ReadFull(sConn, preface); err != nil {
 					return
 				}
 				respond412 := func(streamID uint32) {
@@ -1298,21 +1304,22 @@ func (l *gatedListener) Accept() (net.Conn, error) {
 	return l.Listener.Accept()
 }
 
-// Once the socket is connected, the request timeout, not the connection
-// timeout, bounds the wait for the server's HTTP/2 settings. A server slow to
-// send them is waited for, and one that never does fails the request with a
-// definite ConnectError when the request timeout expires.
+// A new connection is used as soon as its socket connects, without waiting
+// for the server's HTTP/2 settings, so the connection timeout bounds only
+// connecting. A server that stalls after accepting the socket gets the
+// request timeout to answer, and one that never answers fails the request
+// with a TimeoutError when it expires.
 //
 // spec: r1 C13a, T7a, T7b
-func TestStreamingTransportWaitsForServerSettingsWithinRequestTimeout(t *testing.T) {
+func TestStreamingTransportGivesAStalledNewConnectionTheRequestTimeout(t *testing.T) {
 	const connectionTimeout, requestTimeout = 200 * time.Millisecond, 1500 * time.Millisecond
 	for _, tc := range []struct {
 		name string
-		// settingsAfter is when the server starts serving; 0 means never.
-		settingsAfter time.Duration
+		// serveAfter is when the server starts serving; 0 means never.
+		serveAfter time.Duration
 	}{
-		{"slow settings", 3 * connectionTimeout},
-		{"no settings", 0},
+		{"slow server", 3 * connectionTimeout},
+		{"silent server", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inner, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1337,8 +1344,8 @@ func TestStreamingTransportWaitsForServerSettingsWithinRequestTimeout(t *testing
 				_ = srv.Close()
 				<-serveDone
 			}()
-			if tc.settingsAfter > 0 {
-				timer := time.AfterFunc(tc.settingsAfter, func() { openGate.Do(func() { close(gate) }) })
+			if tc.serveAfter > 0 {
+				timer := time.AfterFunc(tc.serveAfter, func() { openGate.Do(func() { close(gate) }) })
 				defer timer.Stop()
 			}
 
@@ -1357,7 +1364,7 @@ func TestStreamingTransportWaitsForServerSettingsWithinRequestTimeout(t *testing
 			start := time.Now()
 			pos, err := client.Basin("test-basin").Stream("test-stream").CheckTail(context.Background())
 			elapsed := time.Since(start)
-			if tc.settingsAfter > 0 {
+			if tc.serveAfter > 0 {
 				if err != nil {
 					t.Fatalf("check tail after %v: %v", elapsed, err)
 				}
@@ -1366,149 +1373,15 @@ func TestStreamingTransportWaitsForServerSettingsWithinRequestTimeout(t *testing
 				}
 				return
 			}
-			var connectErr *ConnectError
-			if !errors.As(err, &connectErr) {
-				t.Fatalf("check tail failed with %T (%v), want ConnectError", err, err)
+			var timeoutErr *TimeoutError
+			if !errors.As(err, &timeoutErr) {
+				t.Fatalf("check tail failed with %T (%v), want TimeoutError", err, err)
 			}
 			if elapsed < requestTimeout {
 				t.Fatalf("check tail failed after %v, before the %v request timeout", elapsed, requestTimeout)
 			}
 		})
 	}
-}
-
-// silentConn is a connected socket whose server never answers: writes
-// succeed and reads block until it is closed.
-type silentConn struct {
-	once   sync.Once
-	closed chan struct{}
-}
-
-func newSilentConn() *silentConn { return &silentConn{closed: make(chan struct{})} }
-
-func (c *silentConn) Read([]byte) (int, error) {
-	<-c.closed
-	return 0, io.EOF
-}
-
-func (c *silentConn) Write(p []byte) (int, error) {
-	select {
-	case <-c.closed:
-		return 0, net.ErrClosed
-	default:
-		return len(p), nil
-	}
-}
-
-func (c *silentConn) Close() error {
-	c.once.Do(func() { close(c.closed) })
-	return nil
-}
-func (c *silentConn) LocalAddr() net.Addr              { return pipeAddr{} }
-func (c *silentConn) RemoteAddr() net.Addr             { return pipeAddr{} }
-func (c *silentConn) SetDeadline(time.Time) error      { return nil }
-func (c *silentConn) SetReadDeadline(time.Time) error  { return nil }
-func (c *silentConn) SetWriteDeadline(time.Time) error { return nil }
-
-// A request that times out waiting for a socket's HTTP/2 settings marks that
-// socket stale: its retry dials afresh instead of rejoining it, while a
-// request already waiting on it keeps waiting. The socket closes once no
-// request waits on it.
-//
-// spec: r1 T7, T7a, T7b
-func TestStreamingTransportRetryDoesNotRejoinASilentSocket(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const connectionTimeout, requestTimeout = 3 * time.Second, 5 * time.Second
-		pool := newStreamingTransport(connectionTimeout, nil, proxyConfig{}, nil).(*spreadTransport)
-		var mu sync.Mutex
-		var sockets []*silentConn
-		pool.h2cDial = func(context.Context, string, string) (net.Conn, error) {
-			c := newSilentConn()
-			mu.Lock()
-			sockets = append(sockets, c)
-			mu.Unlock()
-			return c, nil
-		}
-		roundTrip := func() error {
-			ctx, done := withRequestTimeout(context.Background(), requestTimeout, connectionTimeout)
-			defer done()
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://pipe/", nil)
-			if err != nil {
-				return err
-			}
-			resp, err := pool.RoundTrip(req)
-			if err == nil {
-				_ = resp.Body.Close()
-			}
-			return err
-		}
-		dials := func() int {
-			mu.Lock()
-			defer mu.Unlock()
-			return len(sockets)
-		}
-
-		var wg sync.WaitGroup
-		errs := make(chan error, 2)
-		wg.Go(func() { errs <- roundTrip() })
-		time.Sleep(2 * time.Second)
-		wg.Go(func() { errs <- roundTrip() })
-		time.Sleep(3 * time.Second)
-		synctest.Wait()
-		var connectErr *ConnectError
-		if err := <-errs; !errors.As(err, &connectErr) {
-			t.Fatalf("first request failed with %T (%v), want ConnectError", err, err)
-		}
-		if n := dials(); n != 1 {
-			t.Fatalf("dials = %d before the retry, want 1", n)
-		}
-
-		wg.Go(func() { errs <- roundTrip() })
-		synctest.Wait()
-		if n := dials(); n != 2 {
-			t.Fatalf("dials = %d after the retry, want 2: the retry rejoined the silent socket", n)
-		}
-		wg.Wait()
-		for range 2 {
-			if err := <-errs; !errors.As(err, &connectErr) {
-				t.Fatalf("request failed with %T (%v), want ConnectError", err, err)
-			}
-		}
-		synctest.Wait()
-		mu.Lock()
-		defer mu.Unlock()
-		for i, c := range sockets {
-			select {
-			case <-c.closed:
-			default:
-				t.Fatalf("socket %d left open after every request waiting on it gave up", i)
-			}
-		}
-	})
-}
-
-// A request whose request timeout already runs, because an earlier dial it
-// waited on connected, and which then times out waiting on a dial that never
-// connects, has sent nothing: it fails with a definite ConnectError.
-//
-// spec: r1 E3, T7b
-func TestStreamingTransportTimeoutWaitingOnALaterDialIsDefinite(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const origin = "http://pipe"
-		pool := &spreadTransport{origins: map[string]*originPool{}}
-		ctx, done := withRequestTimeout(context.Background(), 5*time.Second, 3*time.Second)
-		defer done()
-		timerFrom(ctx).getConn()
-		timerFrom(ctx).connectionEstablished()
-
-		dial := &pendingDial{established: make(chan struct{}), done: make(chan struct{}), cancel: func() {}, waiters: 1}
-		pool.origins[origin] = &originPool{dialing: []*pendingDial{dial}}
-		_, _, _, _, err := pool.awaitDial(ctx, origin, dial)
-		var connectErr *ConnectError
-		if !errors.As(err, &connectErr) {
-			t.Fatalf("got %T (%v), want ConnectError", err, err)
-		}
-	})
 }
 
 // fullConn is a pooled connection that rejects its first stream with x/net's

@@ -43,10 +43,6 @@ type requestTimer struct {
 	// have been sent.
 	connecting bool
 	connected  bool
-	// established is set once the pool has a socket for the request but is
-	// still waiting for the server's HTTP/2 settings. The request timeout
-	// runs from then on, though nothing has been sent yet.
-	established bool
 }
 
 type requestTimerKey struct{}
@@ -103,23 +99,6 @@ func (t *requestTimer) gotConn() {
 	}
 	t.connecting = false
 	t.connected = true
-	if !t.established {
-		t.restartLocked(errRequestTimedOut, t.requestTimeout)
-	}
-}
-
-// connectionEstablished starts the request timeout once the pool has
-// connected the request's socket (TCP, and TLS on https) but is still waiting
-// for the server's HTTP/2 settings. The connection timeout bounds only
-// establishing the connection (spec T7a). The request still counts as
-// connecting, since nothing has been sent.
-func (t *requestTimer) connectionEstablished() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.connected || t.established {
-		return
-	}
-	t.established = true
 	t.restartLocked(errRequestTimedOut, t.requestTimeout)
 }
 
@@ -138,7 +117,6 @@ func (t *requestTimer) resetConnecting() {
 	}
 	t.connecting = true
 	t.connected = false
-	t.established = false
 	if t.timer != nil {
 		t.cause = errNoConnection
 		t.paused = t.connectionTimeout <= 0

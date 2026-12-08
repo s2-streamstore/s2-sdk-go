@@ -25,11 +25,8 @@ const maxSessionsPerConnection = 50
 
 // HTTP/2 connection preface and frame constants (RFC 9113).
 const (
-	http2ClientPrefaceLen = 24
-	http2FrameHeaderLen   = 9
-	http2FrameTypeSetting = 0x04
-	http2FrameTypeGoAway  = 0x07
-	http2FlagAck          = 0x01
+	http2FrameHeaderLen  = 9
+	http2FrameTypeGoAway = 0x07
 )
 
 // pooledConn is one pooled transport connection. h2ClientConn wraps a single
@@ -48,11 +45,11 @@ type pooledConn interface {
 }
 
 // h2ClientConn adapts a single x/net/http2.ClientConn to pooledConn.
-// Go 1.26's net/http.ClientConn does not expose Closing/GOAWAY state or
-// initial SETTINGS observation and forces StrictMaxConcurrentRequests=true,
+// Go 1.26's net/http.ClientConn does not expose Closing/GOAWAY state and
+// forces StrictMaxConcurrentRequests=true,
 // which deadlocks cold-start bursts against low server stream limits.
 type h2ClientConn struct {
-	//nolint:staticcheck // net/http.ClientConn lacks Closing/seenSettings and forces StrictMaxConcurrentRequests=true
+	//nolint:staticcheck // net/http.ClientConn lacks Closing and forces StrictMaxConcurrentRequests=true
 	cc  *http2.ClientConn
 	h2c *h2Conn
 }
@@ -93,47 +90,23 @@ func (c roundTripperConn) Close() error {
 	return nil
 }
 
-// settingsWaiter signals once a newly dialed HTTP/2 connection has processed
-// the server's initial SETTINGS frame (or closed).
-type settingsWaiter struct {
-	once sync.Once
-	done chan struct{}
-}
-
-func newSettingsWaiter() *settingsWaiter {
-	return &settingsWaiter{done: make(chan struct{})}
-}
-
-func (w *settingsWaiter) signal() {
-	if w != nil {
-		w.once.Do(func() { close(w.done) })
-	}
-}
-
 // h2Conn wraps a dialed TCP or *tls.Conn passed to http2.Transport.NewClientConn.
-// Because it sits above *tls.Conn, Write sees plaintext outbound HTTP/2 frames
-// (signaling waiter on the 9-byte SETTINGS ACK flushed once readLoop applies
-// the server's initial SETTINGS), Read sees plaintext inbound frames (notifying
-// the pool immediately on GOAWAY on both Go 1.26 and Go 1.27+), and Close
-// notifies the pool so idle-reaped or broken entries are removed immediately.
+// Because it sits above *tls.Conn, Read sees plaintext inbound frames
+// (notifying the pool immediately on GOAWAY on both Go 1.26 and Go 1.27+), and
+// Close notifies the pool so idle-reaped or broken entries are removed
+// immediately.
 type h2Conn struct {
 	net.Conn
-	waiter     *settingsWaiter
-	done       atomic.Bool
 	goAwaySeen atomic.Bool
 	closedSeen atomic.Bool
 
-	mu          sync.Mutex
-	skipBytes   int
-	hdr         [http2FrameHeaderLen]byte
-	hdrLen      int
-	skipPayload int
-	closed      bool
-	onClose     func()
-	closeOnce   sync.Once
-	goAway      bool
-	onGoAway    func()
-	goAwayOnce  sync.Once
+	mu         sync.Mutex
+	closed     bool
+	onClose    func()
+	closeOnce  sync.Once
+	goAway     bool
+	onGoAway   func()
+	goAwayOnce sync.Once
 
 	inMu     sync.Mutex
 	inHdr    [http2FrameHeaderLen]byte
@@ -165,12 +138,8 @@ func (c *h2TLSConn) Close() error {
 	return c.tc.Close()
 }
 
-func wrapH2Conn(conn net.Conn, waiter *settingsWaiter) (*h2Conn, net.Conn) {
-	base := &h2Conn{
-		Conn:      conn,
-		waiter:    waiter,
-		skipBytes: http2ClientPrefaceLen,
-	}
+func wrapH2Conn(conn net.Conn) (*h2Conn, net.Conn) {
+	base := &h2Conn{Conn: conn}
 	if tc, ok := conn.(*tls.Conn); ok {
 		return base, &h2TLSConn{h2Conn: base, tc: tc}
 	}
@@ -192,8 +161,6 @@ func (c *h2Conn) setOnClose(fn func()) {
 func (c *h2Conn) notifyClose() {
 	c.closeOnce.Do(func() {
 		c.closedSeen.Store(true)
-		c.done.Store(true)
-		c.waiter.signal()
 		c.mu.Lock()
 		c.closed = true
 		fn := c.onClose
@@ -283,54 +250,6 @@ func (c *h2Conn) scanInboundFrames(data []byte) {
 	}
 }
 
-func (c *h2Conn) Write(p []byte) (int, error) {
-	n, err := c.Conn.Write(p)
-	if n > 0 && !c.done.Load() {
-		c.scanFrames(p[:n])
-	}
-	return n, err
-}
-
-func (c *h2Conn) scanFrames(data []byte) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.done.Load() {
-		return
-	}
-	for len(data) > 0 {
-		if c.skipBytes > 0 {
-			drop := min(c.skipBytes, len(data))
-			c.skipBytes -= drop
-			data = data[drop:]
-			continue
-		}
-		if c.skipPayload > 0 {
-			drop := min(c.skipPayload, len(data))
-			c.skipPayload -= drop
-			data = data[drop:]
-			continue
-		}
-		need := http2FrameHeaderLen - c.hdrLen
-		take := min(need, len(data))
-		copy(c.hdr[c.hdrLen:], data[:take])
-		c.hdrLen += take
-		data = data[take:]
-		if c.hdrLen < http2FrameHeaderLen {
-			return
-		}
-		length := int(c.hdr[0])<<16 | int(c.hdr[1])<<8 | int(c.hdr[2])
-		frameType := c.hdr[3]
-		flags := c.hdr[4]
-		c.hdrLen = 0
-		if frameType == http2FrameTypeSetting && flags&http2FlagAck != 0 && length == 0 {
-			c.done.Store(true)
-			c.waiter.signal()
-			return
-		}
-		c.skipPayload = length
-	}
-}
-
 func (c *h2Conn) Close() error {
 	c.notifyClose()
 	return c.Conn.Close()
@@ -382,20 +301,13 @@ type originPool struct {
 }
 
 type pendingDial struct {
-	// established closes once the socket is connected (TCP, and TLS on
-	// https), before the server's HTTP/2 settings arrive.
-	established chan struct{}
-	done        chan struct{}
-	cancel      context.CancelFunc
-	waiters     int // guarded by spreadTransport.mu
-	finished    bool
-	canceled    bool
-	// stale is set once a request timed out waiting for this dial's HTTP/2
-	// settings, so no new request joins it (spec T7). Its other waiters
-	// keep waiting, each within its own request timeout.
-	stale bool
-	entry *spreadEntry
-	err   error
+	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int // guarded by spreadTransport.mu
+	finished bool
+	canceled bool
+	entry    *spreadEntry
+	err      error
 }
 
 type spreadEntry struct {
@@ -523,7 +435,7 @@ func newH2PoolTransport(h2cDial, tlsDial dialFunc) *spreadTransport {
 	}
 	// Receive windows keep x/net/http2's defaults (4 MiB per stream, 1 GiB
 	// per connection) so paused read sessions cannot stall others (spec C13d).
-	//nolint:staticcheck // net/http.ClientConn lacks Closing/seenSettings and forces StrictMaxConcurrentRequests=true
+	//nolint:staticcheck // net/http.ClientConn lacks Closing and forces StrictMaxConcurrentRequests=true
 	t.h2t = &http2.Transport{
 		AllowHTTP:                  true,
 		MaxReadFrameSize:           http2MaxReadFrameSize,
@@ -664,7 +576,7 @@ func (t *spreadTransport) acquire(ctx context.Context, scheme, origin, addr stri
 
 		var dial *pendingDial
 		for _, d := range op.dialing {
-			if !d.canceled && !d.stale && d.waiters < maxSessionsPerConnection {
+			if !d.canceled && d.waiters < maxSessionsPerConnection {
 				d.waiters++
 				dial = d
 				break
@@ -673,77 +585,40 @@ func (t *spreadTransport) acquire(ctx context.Context, scheme, origin, addr stri
 		if dial == nil {
 			dialCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 			dial = &pendingDial{
-				established: make(chan struct{}),
-				done:        make(chan struct{}),
-				cancel:      cancel,
-				waiters:     1,
+				done:    make(chan struct{}),
+				cancel:  cancel,
+				waiters: 1,
 			}
 			op.dialing = append(op.dialing, dial)
 			go t.runDial(dialCtx, origin, scheme, addr, dial)
 		}
 		t.mu.Unlock()
 
-		entry, reused, wasIdle, again, err := t.awaitDial(ctx, origin, dial)
-		if !again {
-			return entry, reused, wasIdle, err
-		}
-	}
-}
-
-// awaitDial waits for a dial the request joined. Once the socket is
-// connected, the request timeout bounds the wait for the server's HTTP/2
-// settings instead of the connection timeout (spec T7a, T7b), so a server
-// slow to send them gets as long as it would to answer the request. It
-// returns the reserved entry, whether it was reused, whether it was idle,
-// and whether the caller should look for a connection again.
-func (t *spreadTransport) awaitDial(ctx context.Context, origin string, dial *pendingDial) (*spreadEntry, bool, bool, bool, error) {
-	established := dial.established
-	for {
 		select {
-		case <-established:
-			established = nil
-			if rt := timerFrom(ctx); rt != nil {
-				rt.connectionEstablished()
-			}
 		case <-dial.done:
 			if err := ctx.Err(); err != nil {
-				return nil, false, false, false, err
+				return nil, false, false, err
 			}
 			if dial.err != nil {
-				return nil, false, false, false, dial.err
+				return nil, false, false, dial.err
 			}
 			if dial.entry != nil {
 				if ok, reused, wasIdle := t.tryReserve(origin, dial.entry); ok {
-					return dial.entry, reused, wasIdle, false, nil
+					return dial.entry, reused, wasIdle, nil
 				}
 				// Surface early death of a freshly dialed connection instead of
 				// dialing in a tight loop, unless it was retired locally (for
 				// example by CloseIdleConnections racing this waiter).
 				if (dial.entry.conn.closedOrClosing() || dial.entry.wasEvicted()) && !dial.entry.wasUsed() && !dial.entry.wasRetired() {
-					return nil, false, false, false, &ConnectionLostError{
+					return nil, false, false, &ConnectionLostError{
 						Message: "connection closed before request could be sent",
 						unsent:  true,
 					}
 				}
 			}
-			return nil, false, false, true, nil
 		case <-ctx.Done():
-			timedOut := errors.Is(context.Cause(ctx), errRequestTimedOut)
-			if timedOut && established == nil {
-				// Like a connection a request timed out on, a socket whose
-				// server sent no settings within a request timeout takes no
-				// new requests: a retry dials afresh.
-				t.mu.Lock()
-				dial.stale = true
-				t.mu.Unlock()
-			}
 			t.leaveDial(origin, dial)
-			if timedOut {
-				// The request has had no connection, so nothing was sent and
-				// the failure is definite.
-				return nil, false, false, false, &ConnectError{Message: "timed out waiting for HTTP/2 server settings", cause: context.DeadlineExceeded}
-			}
-			return nil, false, false, false, ctx.Err()
+			return nil, false, false, ctx.Err()
 		}
 	}
 }
@@ -768,9 +643,8 @@ func (t *spreadTransport) runDial(dialCtx context.Context, origin, scheme, addr 
 		return
 	}
 
-	waiter := newSettingsWaiter()
-	h2c, wrapped := wrapH2Conn(rawConn, waiter)
-	//nolint:staticcheck // net/http.ClientConn lacks Closing/seenSettings and forces StrictMaxConcurrentRequests=true
+	h2c, wrapped := wrapH2Conn(rawConn)
+	//nolint:staticcheck // net/http.ClientConn lacks Closing and forces StrictMaxConcurrentRequests=true
 	cc, err := t.h2t.NewClientConn(wrapped)
 	if err != nil {
 		_ = wrapped.Close()
@@ -778,33 +652,15 @@ func (t *spreadTransport) runDial(dialCtx context.Context, origin, scheme, addr 
 		return
 	}
 
-	close(d.established)
-
-	// Wait for the server's initial SETTINGS frame before exposing the
-	// connection so ReserveNewRequest observes the server's real
-	// SETTINGS_MAX_CONCURRENT_STREAMS on cold-start bursts (spec C13a). Each
-	// waiting request's own timeout bounds this wait; the dial stops once
-	// none is left.
-	select {
-	case <-waiter.done:
-	case <-dialCtx.Done():
-		_ = cc.Close()
-		t.finishDialError(origin, d, dialCtx.Err())
-		return
-	}
-
-	// Avoid cc.State() here: on Go 1.26 it acquires cc.wmu, which readLoop
-	// still holds while flushing SETTINGS ACK or replying to a peer PING.
+	// Share the connection right away, as the Rust SDK does, rather than
+	// wait a round trip for the server's initial SETTINGS: until they arrive,
+	// x/net assumes 100 concurrent streams, above the pool's 50 (spec C13a).
+	// If a server allows fewer, x/net refuses the excess before sending
+	// ("client conn not usable", retried below in RoundTrip) or the server
+	// refuses it with REFUSED_STREAM, which is retryable.
 	if h2c.closedSeen.Load() || h2c.goAwaySeen.Load() {
 		_ = cc.Close()
-		t.finishDialError(origin, d, wrapDialConnectErr(dialCtx, errors.New("connection closed before HTTP/2 settings completed")))
-		return
-	}
-	// Pre-publish, so nothing can call SetDoNotReuse concurrently with
-	// CanTakeNewRequest (which checks cc.maxConcurrentStreams > 0 under cc.mu).
-	if !cc.CanTakeNewRequest() {
-		_ = cc.Close()
-		t.finishDialError(origin, d, wrapDialConnectErr(dialCtx, errors.New("server advertised SETTINGS_MAX_CONCURRENT_STREAMS = 0")))
+		t.finishDialError(origin, d, wrapDialConnectErr(dialCtx, errors.New("connection closed while connecting")))
 		return
 	}
 
