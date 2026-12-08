@@ -245,14 +245,16 @@ func TestAppendRequestClosedBeforeResponseEndsItsChannels(t *testing.T) {
 }
 
 // Every batch sent before the response began is timed for its ack from then
-// on, not only the oldest.
+// on, not only the oldest. An ack timeout retires the attempt's connection
+// for new requests.
 //
-// spec: r1 T7c
+// spec: r1 T7, T7c
 func TestAppendSessionTimesEveryBatchSentBeforeResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const requestTimeout = 5 * time.Second
 		server := &scriptedAppendServer{t: t, delay: time.Second}
-		stream := newScriptedStreamClient(server)
+		pool := newSpreadTransport(func() http.RoundTripper { return server })
+		stream := newScriptedStreamClient(pool)
 		stream.basinClient.requestTimeout = requestTimeout
 		retryConfig := &RetryConfig{MaxAttempts: 1}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -284,6 +286,9 @@ func TestAppendSessionTimesEveryBatchSentBeforeResponse(t *testing.T) {
 		}
 		if elapsed := time.Since(acked); elapsed != requestTimeout {
 			t.Fatalf("unacked batch timed out after %v, want %v", elapsed, requestTimeout)
+		}
+		if n := pool.entryCount("http://example.com"); n != 0 {
+			t.Fatalf("timed-out connection still in the pool (%d entries)", n)
 		}
 	})
 }

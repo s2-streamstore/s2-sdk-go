@@ -1584,3 +1584,43 @@ func TestStreamingTransportKeepsAConnectionThatIsOnlyFull(t *testing.T) {
 		})
 	}
 }
+
+// refusingConn is a pooled connection whose ReserveNewRequest answer the test
+// sets.
+type refusingConn struct {
+	fullConn
+	refuse atomic.Bool
+}
+
+func (c *refusingConn) ReserveNewRequest() bool { return !c.refuse.Load() }
+
+// An idle connection is evicted once it has been idle for 90 s, and a
+// reservation it refused in the meantime does not restart that clock.
+//
+// spec: r1 C13c
+func TestStreamingTransportRefusedReservationKeepsIdleClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const origin = "http://pipe"
+		conn := &refusingConn{}
+		entry := &spreadEntry{conn: conn, used: true, idleSince: time.Now()}
+		pool := &spreadTransport{origins: map[string]*originPool{origin: {conns: []*spreadEntry{entry}}}}
+
+		time.Sleep(80 * time.Second)
+		conn.refuse.Store(true)
+		if ok, _, _ := pool.tryReserve(origin, entry); ok {
+			t.Fatal("reserved a connection that refused the request")
+		}
+		if entry.wasEvicted() {
+			t.Fatal("evicted a connection that was idle for only 80s")
+		}
+
+		time.Sleep(11 * time.Second)
+		conn.refuse.Store(false)
+		if ok, _, _ := pool.tryReserve(origin, entry); ok {
+			t.Fatal("reused a connection idle for 91s")
+		}
+		if !entry.wasEvicted() || !conn.closed.Load() {
+			t.Fatalf("connection idle for 91s not evicted and closed (evicted=%v, closed=%v)", entry.wasEvicted(), conn.closed.Load())
+		}
+	})
+}
