@@ -96,7 +96,7 @@ func (t *Ticket) Ack(ctx context.Context) (*AppendAck, error) {
 		return nil, t.op.fail(err, 0)
 	}
 	if outcome == nil {
-		return nil, makeProtocolError(errors.New("batch submit ticket resolved without a payload"), "ticket")
+		return nil, t.op.fail(makeProtocolError(errors.New("batch submit ticket resolved without a payload"), "ticket"), 0)
 	}
 	return outcome.ack, outcome.err
 }
@@ -111,28 +111,53 @@ type ticketOutcome[T any] struct {
 
 func (o *ticketOutcome[T]) await(ctx context.Context, ch <-chan *T) (*T, error) {
 	o.once.Do(func() { o.settled = make(chan struct{}) })
+	// Prefer an already-settled outcome over a canceled context so once Flush
+	// or a prior await observes settlement, Ack returns the outcome (spec A6, A7).
 	select {
 	case <-o.settled:
+		return o.value, nil
+	default:
+	}
+	select {
 	case value, ok := <-ch:
 		if ok {
 			o.value = value
 			close(o.settled)
-			break
+			return o.value, nil
 		}
-		// Another await received the outcome; wait until it is recorded.
-		select {
-		case <-o.settled:
-		case <-ctx.Done():
-			return nil, newAbortedError(ctx.Err())
+		// Another await received the value and is closing o.settled.
+		<-o.settled
+		return o.value, nil
+	default:
+	}
+	select {
+	case <-o.settled:
+		return o.value, nil
+	case value, ok := <-ch:
+		if ok {
+			o.value = value
+			close(o.settled)
+			return o.value, nil
 		}
+		<-o.settled
+		return o.value, nil
 	case <-ctx.Done():
 		return nil, newAbortedError(ctx.Err())
 	}
-	return o.value, nil
 }
 
-// Create a new Fence command record.
-func NewFenceCommandRecord(token string, timestamp *uint64) AppendRecord {
+var newFenceCommandRecordOp = opScope{operation: "new_fence_command_record", readOnly: true}
+
+// NewFenceCommandRecord creates a fence command record for token, or clears
+// the fencing token when token is empty. It fails with a [ValidationError] if
+// token exceeds [MaxFencingTokenLength] bytes.
+func NewFenceCommandRecord(token string, timestamp *uint64) (AppendRecord, error) {
+	if len(token) > MaxFencingTokenLength {
+		return AppendRecord{}, newFenceCommandRecordOp.fail(
+			newValidationError(fmt.Sprintf("fencing token exceeds %d bytes in length", MaxFencingTokenLength)),
+			0,
+		)
+	}
 	record := AppendRecord{
 		Headers: []Header{{Name: nil, Value: []byte("fence")}},
 		Body:    []byte(token),
@@ -141,7 +166,7 @@ func NewFenceCommandRecord(token string, timestamp *uint64) AppendRecord {
 		ts := *timestamp
 		record.Timestamp = &ts
 	}
-	return record
+	return record, nil
 }
 
 // Create a new Trim command record.

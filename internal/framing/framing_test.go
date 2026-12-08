@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"testing"
@@ -572,5 +573,33 @@ func TestS2SFrameVectors(t *testing.T) {
 				t.Fatalf("end status=%d, want %d", endStatus, tc.Expect.End.Status)
 			}
 		})
+	}
+}
+
+// spec: r1 C6
+func TestCreateFrameFallsBackToUncompressedWhenCompressionExpandsPastLimit(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	incompressible := make([]byte, MaxDecompressedSize)
+	for i := 0; i < len(incompressible); i += 8 {
+		v := rng.Uint64()
+		for j := 0; j < 8 && i+j < len(incompressible); j++ {
+			incompressible[i+j] = byte(v >> (8 * j))
+		}
+	}
+
+	for _, comp := range []CompressionType{CompressionGzip, CompressionZstd} {
+		frame := CreateFrame(incompressible, false, comp)
+		p := NewS2SFrameParser()
+		p.Push(frame)
+		parsed, err := p.ParseFrame()
+		if err != nil {
+			t.Fatalf("comp=%v: ParseFrame failed: %v", comp, err)
+		}
+		if parsed.Compression != CompressionNone {
+			t.Fatalf("comp=%v: got compression %v, want CompressionNone", comp, parsed.Compression)
+		}
+		if !bytes.Equal(parsed.Body, incompressible) {
+			t.Fatalf("comp=%v: parsed body mismatch", comp)
+		}
 	}
 }

@@ -95,6 +95,7 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 type transportAppendSession struct {
 	streamClient      *StreamClient
 	acksCh            chan *AppendAck
+	ackAdvisedCh      chan bool
 	errorsCh          chan error
 	closed            chan struct{}
 	closeOnce         sync.Once
@@ -105,7 +106,12 @@ type transportAppendSession struct {
 	terminalErr       error
 	reconnectAdvised  atomic.Bool
 	reconnectDeclined atomic.Bool
-	ackReceived       atomic.Bool
+	advicePending     atomic.Int32
+	// adviceGate is open (non-nil) while reconnect advice is awaiting an
+	// accept or decline decision from readAcks, so appendRequestBody.Read
+	// holds queued frames off the advised request until decided (spec T6a).
+	adviceGate  chan struct{}
+	ackReceived atomic.Bool
 	// claimed is set once the session claims this request's failure; nothing
 	// more is sent on it.
 	claimed atomic.Bool
@@ -116,6 +122,9 @@ type transportAppendSession struct {
 	// stopTimer stops the timeouts that bound the wait for the response to
 	// begin (spec T7a, T7b).
 	stopTimer func() error
+	// reqCtx is the per-request context passed to http.Client.Do, canceled
+	// when the request times out or the attempt ends.
+	reqCtx context.Context
 	// cancelRequest resets the request, so ending the attempt frees its
 	// stream even before the response starts (spec T10).
 	cancelRequest context.CancelFunc
@@ -138,7 +147,7 @@ type transportAppendSession struct {
 	ackTimeout     chan struct{}
 	ackTimeoutOnce sync.Once
 	// onResponse, if set, runs once the 200 response begins.
-	onResponse func()
+	onResponse func(*transportAppendSession)
 	// resolved, if set, is closed once the request has an outcome: an error
 	// recorded as terminalErr, or a response.
 	resolved chan struct{}
@@ -153,7 +162,7 @@ var errAppendHalfClosed = errors.New("append request half-closed")
 // retry, so it must not read as the caller-facing SessionClosedError.
 var errAppendRequestClosed = errors.New("append request closed")
 
-func (s *StreamClient) createAppendSession(ctx context.Context, onResponse func()) (*transportAppendSession, error) {
+func (s *StreamClient) createAppendSession(ctx context.Context, onResponse func(*transportAppendSession)) (*transportAppendSession, error) {
 	if s.appendSessionFactory != nil {
 		return s.appendSessionFactory(ctx)
 	}
@@ -163,6 +172,7 @@ func (s *StreamClient) createAppendSession(ctx context.Context, onResponse func(
 	session := &transportAppendSession{
 		streamClient: s,
 		acksCh:       make(chan *AppendAck, appendAckChannelBuffer),
+		ackAdvisedCh: make(chan bool, appendAckChannelBuffer),
 		errorsCh:     make(chan error, 1),
 		closed:       make(chan struct{}),
 		onResponse:   onResponse,
@@ -182,16 +192,194 @@ func (s *StreamClient) createAppendSession(ctx context.Context, onResponse func(
 	return session, nil
 }
 
+// errorCloser is implemented by request body writers that unblock with a
+// specific error (both appendRequestBody and io.PipeWriter).
+type errorCloser interface {
+	CloseWithError(error) error
+}
+
+type frameWriteReq struct {
+	frame  []byte
+	onRead func() error
+	done   chan error
+}
+
+// appendRequestBody is an unbuffered synchronous pipe between AppendSession's
+// writer and net/http's request body reader. It invokes onRead synchronously
+// before handing the first byte of a frame to the transport, fixing the sent
+// boundary atomically with attempt end (spec Terms, T10).
+type appendRequestBody struct {
+	writes    chan frameWriteReq
+	halfDone  chan struct{}
+	closed    chan struct{}
+	halfOnce  sync.Once
+	closeOnce sync.Once
+	errMu     sync.Mutex
+	closeErr  error
+
+	// Owned exclusively by Read (called serially by net/http).
+	cur     []byte
+	curDone chan error
+}
+
+func newAppendRequestBody() *appendRequestBody {
+	return &appendRequestBody{
+		writes:   make(chan frameWriteReq),
+		halfDone: make(chan struct{}),
+		closed:   make(chan struct{}),
+	}
+}
+
+func (b *appendRequestBody) getCloseErr() error {
+	b.errMu.Lock()
+	defer b.errMu.Unlock()
+	if b.closeErr != nil {
+		return b.closeErr
+	}
+	return io.ErrClosedPipe
+}
+
+func (b *appendRequestBody) abortCurrent() {
+	if b.curDone != nil {
+		b.curDone <- b.getCloseErr()
+		b.curDone = nil
+		b.cur = nil
+	}
+}
+
+func (b *appendRequestBody) WriteFrame(frame []byte, onRead func() error) error {
+	if len(frame) == 0 {
+		return nil
+	}
+	select {
+	case <-b.closed:
+		return b.getCloseErr()
+	case <-b.halfDone:
+		return errAppendHalfClosed
+	default:
+	}
+	done := make(chan error, 1)
+	select {
+	case b.writes <- frameWriteReq{frame: frame, onRead: onRead, done: done}:
+	case <-b.closed:
+		return b.getCloseErr()
+	case <-b.halfDone:
+		return errAppendHalfClosed
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-b.closed:
+		return b.getCloseErr()
+	}
+}
+
+func (b *appendRequestBody) Write(p []byte) (int, error) {
+	if err := b.WriteFrame(p, nil); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (b *appendRequestBody) Read(p []byte) (int, error) {
+	select {
+	case <-b.closed:
+		b.abortCurrent()
+		return 0, b.getCloseErr()
+	default:
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if len(b.cur) == 0 {
+		select {
+		case <-b.closed:
+			return 0, b.getCloseErr()
+		case req := <-b.writes:
+			// Prioritize a concurrent close or half-close over starting a new frame.
+			select {
+			case <-b.closed:
+				err := b.getCloseErr()
+				req.done <- err
+				return 0, err
+			case <-b.halfDone:
+				req.done <- errAppendHalfClosed
+				return 0, io.EOF
+			default:
+			}
+			if req.onRead != nil {
+				if err := req.onRead(); err != nil {
+					if errors.Is(err, errAppendHalfClosed) {
+						_ = b.HalfClose()
+						req.done <- errAppendHalfClosed
+						return 0, io.EOF
+					}
+					_ = b.CloseWithError(err)
+					req.done <- b.getCloseErr()
+					return 0, b.getCloseErr()
+				}
+			}
+			b.cur = req.frame
+			b.curDone = req.done
+		case <-b.halfDone:
+			select {
+			case <-b.closed:
+				return 0, b.getCloseErr()
+			default:
+				return 0, io.EOF
+			}
+		}
+	}
+	n := copy(p, b.cur)
+	b.cur = b.cur[n:]
+	if len(b.cur) == 0 {
+		b.curDone <- nil
+		b.curDone = nil
+	}
+	return n, nil
+}
+
+func (b *appendRequestBody) HalfClose() error {
+	b.halfOnce.Do(func() { close(b.halfDone) })
+	return nil
+}
+
+func (b *appendRequestBody) CloseWithError(err error) error {
+	b.closeOnce.Do(func() {
+		if err == nil {
+			err = io.ErrClosedPipe
+		}
+		b.errMu.Lock()
+		b.closeErr = err
+		b.errMu.Unlock()
+		close(b.closed)
+	})
+	return nil
+}
+
+func (b *appendRequestBody) isClosed() bool {
+	select {
+	case <-b.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *appendRequestBody) Close() error {
+	return b.CloseWithError(nil)
+}
+
 func (p *transportAppendSession) start(ctx context.Context) error {
 	path := fmt.Sprintf("/streams/%s/records", url.PathEscape(string(p.streamClient.name)))
 	reqURL := p.streamClient.basinClient.baseURL + path
 
-	pipeReader, pipeWriter := io.Pipe()
+	reqBody := newAppendRequestBody()
 
 	ctx, capture := capturePoisonHandle(ctx)
 	p.poisonCapture = capture
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, pipeReader)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, reqBody)
 	if err != nil {
 		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
@@ -217,11 +405,12 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 	req = req.WithContext(reqCtx)
 	p.awaitingResponse.Store(true)
 	p.mu.Lock()
-	p.requestWriter = pipeWriter
+	p.requestWriter = reqBody
+	p.reqCtx = reqCtx
 	p.cancelRequest = func() { cancelCause(nil) }
 	p.mu.Unlock()
 
-	go p.connectAndRead(req, pipeWriter, requestTimeout, connectionTimeout)
+	go p.connectAndRead(req, reqBody, requestTimeout, connectionTimeout)
 
 	return nil
 }
@@ -235,7 +424,7 @@ func (p *transportAppendSession) stopResponseTimer() error {
 	return p.stopTimer()
 }
 
-func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *io.PipeWriter, requestTimeout, connectionTimeout time.Duration) {
+func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter errorCloser, requestTimeout, connectionTimeout time.Duration) {
 	defer close(p.resolved)
 	defer func() { _ = p.stopResponseTimer() }()
 	resp, err := p.streamClient.getHTTPClient().Do(req)
@@ -245,6 +434,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	}
 	if err != nil {
 		if timeoutErr := timedOut(err); timeoutErr != nil {
+			p.recordTerminalError(timeoutErr)
 			pipeWriter.CloseWithError(timeoutErr)
 			p.reportError(timeoutErr)
 			return
@@ -258,6 +448,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	}
 	if err != nil {
 		err = transportError(req.Context(), err, "append session")
+		p.recordTerminalError(err)
 		pipeWriter.CloseWithError(err)
 		logDebug(p.streamClient.logger, "pipelined append session connect error",
 			"stream", string(p.streamClient.name),
@@ -273,6 +464,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 		if shouldRetireConnection(apiErr) {
 			p.poisonCapture.poison()
 		}
+		p.recordTerminalError(apiErr)
 		pipeWriter.CloseWithError(apiErr)
 		p.reportError(apiErr)
 		return
@@ -281,6 +473,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
 		err := makeProtocolError(fmt.Errorf("expected status 200, got %d", resp.StatusCode), "append session")
+		p.recordTerminalError(err)
 		pipeWriter.CloseWithError(err)
 		p.reportError(err)
 		return
@@ -292,6 +485,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 	if fired := p.stopResponseTimer(); fired != nil && !p.isClosed() {
 		timeoutErr := timeoutError(req.Context(), fired, "append session request", requestTimeout, connectionTimeout)
 		resp.Body.Close()
+		p.recordTerminalError(timeoutErr)
 		pipeWriter.CloseWithError(timeoutErr)
 		p.reportError(timeoutErr)
 		return
@@ -314,7 +508,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter *i
 
 	// A request closed in the meantime no longer times its batches.
 	if p.onResponse != nil && !p.isClosed() {
-		p.onResponse()
+		p.onResponse(p)
 	}
 	go p.readAcksLoop(resp)
 }
@@ -408,9 +602,10 @@ func (p *transportAppendSession) marshalInput(input *AppendInput) ([]byte, error
 func (p *transportAppendSession) beginWrite() (io.WriteCloser, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	// A handover may close the request right after half-closing it; the
-	// input was still never written, so report it as refused, not failed.
-	if p.halfClosed {
+	// A handover may close the request right after half-closing it, or
+	// reconnect advice may already be awaiting a decision; either way, hold
+	// new batches off the advised request (spec T6a).
+	if p.halfClosed || p.holdInputsForReconnect() {
 		return nil, errAppendHalfClosed
 	}
 	if p.isClosed() || p.requestWriter == nil {
@@ -423,11 +618,18 @@ func (p *transportAppendSession) beginWrite() (io.WriteCloser, error) {
 	return p.requestWriter, nil
 }
 
-func (p *transportAppendSession) writeFrame(writer io.WriteCloser, frame []byte) error {
-	p.markWriteSignalled()
-	_, err := writer.Write(frame)
+func (p *transportAppendSession) writeFrame(writer io.WriteCloser, frame []byte, onRead func() error) error {
+	var err error
+	if body, ok := writer.(*appendRequestBody); ok {
+		err = body.WriteFrame(frame, onRead)
+	} else {
+		_, err = writer.Write(frame)
+	}
 	p.finishWrite()
 	if err != nil {
+		if errors.Is(err, errAppendHalfClosed) {
+			return errAppendHalfClosed
+		}
 		// The transport may stop reading the request before Do returns its
 		// error, such as a refused connection. That error explains the
 		// failed write, so wait for it.
@@ -458,7 +660,14 @@ func (p *transportAppendSession) appendInput(input *AppendInput) error {
 	if err != nil {
 		return err
 	}
-	return p.writeFrame(writer, frame)
+	if _, ok := writer.(*appendRequestBody); ok {
+		return p.writeFrame(writer, frame, func() error {
+			p.markWriteSignalled()
+			return nil
+		})
+	}
+	p.markWriteSignalled()
+	return p.writeFrame(writer, frame, nil)
 }
 
 func (p *transportAppendSession) ReconnectAdvised() bool {
@@ -466,26 +675,61 @@ func (p *transportAppendSession) ReconnectAdvised() bool {
 }
 
 func (p *transportAppendSession) holdInputsForReconnect() bool {
-	return p.ReconnectAdvised() && !p.reconnectDeclined.Load()
+	return p.advicePending.Load() > 0 || (p.ReconnectAdvised() && !p.reconnectDeclined.Load())
+}
+
+func (p *transportAppendSession) reconnectAdviceGate() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.adviceGate
+}
+
+func (p *transportAppendSession) releaseAdviceGateLocked() {
+	if p.adviceGate != nil {
+		close(p.adviceGate)
+		p.adviceGate = nil
+	}
+}
+
+func (p *transportAppendSession) reqCanceled() bool {
+	p.mu.Lock()
+	ctx := p.reqCtx
+	p.mu.Unlock()
+	return ctx != nil && ctx.Err() != nil
 }
 
 func (p *transportAppendSession) declineReconnect() {
-	p.reconnectDeclined.Store(true)
+	p.mu.Lock()
+	if cur := p.advicePending.Load(); cur > 0 {
+		if p.advicePending.Add(-1) <= 0 {
+			p.reconnectDeclined.Store(true)
+			p.releaseAdviceGateLocked()
+		}
+	} else {
+		p.reconnectDeclined.Store(true)
+		p.releaseAdviceGateLocked()
+	}
+	p.mu.Unlock()
+}
+
+func (p *transportAppendSession) isHalfClosed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.halfClosed
 }
 
 // halfClose ends input while acknowledgements remain readable.
 func (p *transportAppendSession) halfClose() {
 	p.mu.Lock()
 	p.halfClosed = true
+	p.releaseAdviceGateLocked()
 	var requestWriter io.WriteCloser
 	if !p.writing {
 		requestWriter, p.requestWriter = p.requestWriter, nil
 	}
 	p.mu.Unlock()
 
-	if requestWriter != nil {
-		requestWriter.Close()
-	}
+	closeRequestWriterHalf(requestWriter)
 }
 
 func (p *transportAppendSession) finishWrite() {
@@ -497,9 +741,18 @@ func (p *transportAppendSession) finishWrite() {
 	}
 	p.mu.Unlock()
 
-	if requestWriter != nil {
-		requestWriter.Close()
+	closeRequestWriterHalf(requestWriter)
+}
+
+func closeRequestWriterHalf(requestWriter io.WriteCloser) {
+	if requestWriter == nil {
+		return
 	}
+	if hc, ok := requestWriter.(interface{ HalfClose() error }); ok {
+		_ = hc.HalfClose()
+		return
+	}
+	_ = requestWriter.Close()
 }
 
 func (p *transportAppendSession) markWriteSignalled() {
@@ -528,6 +781,7 @@ func (p *transportAppendSession) Close() error {
 		close(p.closed)
 
 		p.mu.Lock()
+		p.releaseAdviceGateLocked()
 		requestWriter := p.requestWriter
 		p.requestWriter = nil
 		conn := p.conn
@@ -535,15 +789,17 @@ func (p *transportAppendSession) Close() error {
 		cancelRequest := p.cancelRequest
 		p.mu.Unlock()
 
-		if cancelRequest != nil {
-			cancelRequest()
-		}
-
 		if requestWriter != nil {
 			requestWriter.Close()
 		}
+		// Close the response body before canceling the request context so
+		// net/http removes the HTTP/2 stream before CloseIdleConnections runs
+		// on a retired connection (spec C13c).
 		if conn != nil {
 			conn.Body.Close()
+		}
+		if cancelRequest != nil {
+			cancelRequest()
 		}
 	})
 	return nil
@@ -613,13 +869,6 @@ func (p *transportAppendSession) handleFrame(frame *framing.S2SFrame) error {
 		return err
 	}
 
-	if frame.ReconnectAdvised {
-		if !p.reconnectAdvised.Swap(true) {
-			p.poisonCapture.poison()
-		}
-		p.reconnectDeclined.Store(false)
-	}
-
 	var pbAck pb.AppendAck
 	if err := proto.Unmarshal(body, &pbAck); err != nil {
 		return makeProtocolError(err, "append session ack decode")
@@ -628,6 +877,27 @@ func (p *transportAppendSession) handleFrame(frame *framing.S2SFrame) error {
 	ack, err := decodeAppendAck(&pbAck, appendSessionAckContext)
 	if err != nil {
 		return err
+	}
+
+	if frame.ReconnectAdvised {
+		p.mu.Lock()
+		p.advicePending.Add(1)
+		if p.adviceGate == nil && !p.halfClosed && !p.isClosed() {
+			p.adviceGate = make(chan struct{})
+		}
+		p.reconnectDeclined.Store(false)
+		p.mu.Unlock()
+		if !p.reconnectAdvised.Swap(true) {
+			p.poisonCapture.poison()
+		}
+	}
+
+	if p.ackAdvisedCh != nil {
+		select {
+		case p.ackAdvisedCh <- frame.ReconnectAdvised:
+		case <-p.closed:
+			return nil
+		}
 	}
 
 	select {

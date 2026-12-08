@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "github.com/s2-streamstore/s2-sdk-go/generated"
@@ -1495,6 +1496,162 @@ func TestReadSessionUntilCaughtUpFailsEveryLoopAfterClose(t *testing.T) {
 		var closed *SessionClosedError
 		if !errors.As(got, &closed) {
 			t.Fatalf("loop %d: got %v, want a SessionClosedError", i+1, got)
+		}
+	}
+}
+
+type chunkThenBlockReader struct {
+	data   []byte
+	reads  atomic.Int32
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (r *chunkThenBlockReader) Read(p []byte) (int, error) {
+	if r.reads.Add(1) == 1 {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	<-r.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (r *chunkThenBlockReader) Close() error {
+	r.once.Do(func() { close(r.closed) })
+	return nil
+}
+
+// A frame already buffered in FrameReader is consumed without arming the
+// heartbeat timer or performing another transport read.
+//
+// spec: r1 T7d, R6b
+func TestReadSessionConsumesBufferedFrameWithoutArmingHeartbeatTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		twoFrames := append(
+			buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 0}}),
+			buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 1}})...,
+		)
+		var body *chunkThenBlockReader
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			body = &chunkThenBlockReader{data: twoFrames, closed: make(chan struct{})}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       body,
+				Request:    req,
+			}, nil
+		})
+		stream := newFrameServedStreamClient(rt)
+		stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 1}
+		session, err := stream.ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+
+		if !session.Next() || session.Record().SeqNum != 0 {
+			t.Fatalf("first record: got %+v, err=%v", session.Record(), session.Err())
+		}
+		if got := body.reads.Load(); got != 1 {
+			t.Fatalf("reads after first frame = %d, want 1", got)
+		}
+
+		// Park longer than tailWatchdogTimeout; the second frame is already buffered.
+		time.Sleep(tailWatchdogTimeout + 5*time.Second)
+		start := time.Now()
+		if !session.Next() || session.Record().SeqNum != 1 {
+			t.Fatalf("second record: got %+v, err=%v", session.Record(), session.Err())
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("buffered frame took %v, want 0", elapsed)
+		}
+		if got := body.reads.Load(); got != 1 {
+			t.Fatalf("reads after buffered second frame = %d, want 1", got)
+		}
+
+		// Next pull must hit the network and time out after tailWatchdogTimeout.
+		start = time.Now()
+		if session.Next() {
+			t.Fatal("expected third Next() to fail with heartbeat timeout")
+		}
+		var timeoutErr *TimeoutError
+		if !errors.As(session.Err(), &timeoutErr) {
+			t.Fatalf("third Next() err = %v, want TimeoutError", session.Err())
+		}
+		if elapsed := time.Since(start); elapsed != tailWatchdogTimeout {
+			t.Fatalf("heartbeat timeout elapsed = %v, want %v", elapsed, tailWatchdogTimeout)
+		}
+	})
+}
+
+// Close is atomic with record delivery and R7 state updates: once Close
+// returns, IsOpen is false and R7 state never mutates, and if the final
+// count-bounded record was delivered first, Close does not overwrite the clean end.
+//
+// spec: r1 R9, R7d
+func TestReadSessionCloseIsAtomicWithRecordDeliveryAndState(t *testing.T) {
+	records := make([]*pb.SequencedRecord, 20)
+	for i := range records {
+		records[i] = &pb.SequencedRecord{SeqNum: uint64(i), Timestamp: uint64(i + 1)}
+	}
+	frame := buildReadBatchFrameWithTail(t, records, &pb.StreamPosition{SeqNum: 20, Timestamp: 20})
+
+	for range 50 {
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(bytes.NewReader(frame)),
+				Request:    req,
+			}, nil
+		})
+		stream := newFrameServedStreamClient(rt)
+		session, err := stream.ReadSession(context.Background(), &ReadOptions{
+			Start: ReadFromSeqNum(0),
+			Count: Uint64(uint64(len(records))),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var delivered int
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for session.Next() {
+				delivered++
+			}
+		}()
+
+		// Concurrently close the session while iteration delivers records.
+		_ = session.Close()
+		isOpenAfterClose := session.IsOpen()
+		seqAfterClose, hasSeqAfterClose := session.NextSeqNum()
+		caughtUpAfterClose := session.IsCaughtUp()
+
+		<-done
+
+		if isOpenAfterClose {
+			t.Fatal("IsOpen() was true after Close()")
+		}
+
+		seqFinal, hasSeqFinal := session.NextSeqNum()
+		if hasSeqFinal != hasSeqAfterClose || seqFinal != seqAfterClose {
+			t.Fatalf("NextSeqNum mutated after Close(): (%d,%v) -> (%d,%v)", seqAfterClose, hasSeqAfterClose, seqFinal, hasSeqFinal)
+		}
+		if session.IsCaughtUp() != caughtUpAfterClose {
+			t.Fatalf("IsCaughtUp mutated after Close(): %v -> %v", caughtUpAfterClose, session.IsCaughtUp())
+		}
+		if delivered == len(records) {
+			if session.Err() != nil {
+				t.Fatalf("final count record delivered, yet Err() = %v (want nil)", session.Err())
+			}
+		} else {
+			var closedErr *SessionClosedError
+			if !errors.As(session.Err(), &closedErr) {
+				t.Fatalf("delivered %d/%d records before Close(), yet Err() = %v (want SessionClosedError)", delivered, len(records), session.Err())
+			}
 		}
 	}
 }

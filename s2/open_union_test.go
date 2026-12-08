@@ -144,7 +144,7 @@ func TestUnknownUnionVariantsCannotBeSent(t *testing.T) {
 }
 
 func TestOpenUnionsRejectMalformedValues(t *testing.T) {
-	for _, data := range []string{`{}`, `{"age":1,"infinite":{}}`, `{"a":1,"b":2}`, `{"age":null}`, `"infinite"`, `1`} {
+	for _, data := range []string{`{}`, `{"age":1,"infinite":{}}`, `{"a":1,"b":2}`, `{"age":null}`, `{"age": null }`, `"infinite"`, `1`} {
 		var v RetentionPolicy
 		if err := json.Unmarshal([]byte(data), &v); err == nil {
 			t.Errorf("unmarshal %s: got %+v, want an error", data, v)

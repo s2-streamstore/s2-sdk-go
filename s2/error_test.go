@@ -380,6 +380,7 @@ func TestErrorVectors(t *testing.T) {
 		Cases []struct {
 			Rule   string      `json:"rule"`
 			Name   string      `json:"name"`
+			Call   string      `json:"call"`
 			Status int         `json:"status"`
 			Body   string      `json:"body"`
 			Expect errorExpect `json:"expect"`
@@ -396,6 +397,9 @@ func TestErrorVectors(t *testing.T) {
 				want = *want.IfRepresentable
 			}
 			gotErr := decodeAPIError(tc.Status, []byte(tc.Body))
+			if tc.Call != "" {
+				gotErr = streamOp(tc.Call, "b", "s", tc.Call == "read").fail(gotErr, 1)
+			}
 			var s2Err *ServerError
 			if !errors.As(gotErr, &s2Err) {
 				t.Fatalf("expected *ServerError, got %T", gotErr)

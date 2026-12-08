@@ -58,7 +58,7 @@ func (r *ResourceSet) UnmarshalJSON(data []byte) error {
 }
 
 func (r ResourceSet) MarshalJSON() ([]byte, error) {
-	if r.Unknown != "" {
+	if r.Unknown != "" || (r.Exact == nil && r.Prefix == nil) {
 		return nil, unknownVariantError("resource set", r.Unknown)
 	}
 	type plain ResourceSet
@@ -75,7 +75,7 @@ func (r *RetentionPolicy) UnmarshalJSON(data []byte) error {
 }
 
 func (r RetentionPolicy) MarshalJSON() ([]byte, error) {
-	if r.Unknown != "" {
+	if r.Unknown != "" || (r.Age == nil && r.Infinite == nil) {
 		return nil, unknownVariantError("retention policy", r.Unknown)
 	}
 	type plain RetentionPolicy
@@ -92,7 +92,7 @@ func (p *PublicNetPolicy) UnmarshalJSON(data []byte) error {
 }
 
 func (p PublicNetPolicy) MarshalJSON() ([]byte, error) {
-	if p.Unknown != "" {
+	if p.Unknown != "" || p.Cidrs == nil {
 		return nil, unknownVariantError("public net policy", p.Unknown)
 	}
 	type plain PublicNetPolicy
@@ -109,7 +109,7 @@ func (p *PrivateNetPolicy) UnmarshalJSON(data []byte) error {
 }
 
 func (p PrivateNetPolicy) MarshalJSON() ([]byte, error) {
-	if p.Unknown != "" {
+	if p.Unknown != "" || p.Aws == nil {
 		return nil, unknownVariantError("private net policy", p.Unknown)
 	}
 	type plain PrivateNetPolicy
@@ -137,5 +137,5 @@ func (m *Metric) UnmarshalJSON(data []byte) error {
 var jsonNull = []byte("null")
 
 func isJSONNull(data []byte) bool {
-	return bytes.Equal(data, jsonNull)
+	return bytes.Equal(bytes.TrimSpace(data), jsonNull)
 }

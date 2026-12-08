@@ -28,13 +28,15 @@ func (c CompressionType) AcceptEncoding() string {
 	return c.ContentEncoding()
 }
 
-func ParseContentEncoding(encoding string) CompressionType {
+func ParseContentEncoding(encoding string) (CompressionType, bool) {
 	switch strings.ToLower(strings.TrimSpace(encoding)) {
+	case "", "identity":
+		return CompressionNone, true
 	case "zstd":
-		return CompressionZstd
+		return CompressionZstd, true
 	case "gzip":
-		return CompressionGzip
+		return CompressionGzip, true
 	default:
-		return CompressionNone
+		return CompressionNone, false
 	}
 }

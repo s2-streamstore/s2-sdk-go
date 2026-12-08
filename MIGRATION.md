@@ -388,12 +388,13 @@ fmt.Println(tail.SeqNum)
 - `RequestTimeout` and `ConnectionTimeout` now also apply to calls made through `ClientOptions.HTTPClient`. Before, only that client's own `Timeout` applied.
 - A `ServerError` has a `Code` only when the body is the API's error object, with string `code` and `message` fields. Any other body is the `Message` as sent, no longer trimmed.
 - `Stream` and `StreamWithOptions` now reject a stream name over 253 bytes, `"."` or `".."`. Before, they rejected only an empty name, and the server rejected the rest.
+- `NewFenceCommandRecord` now returns `(AppendRecord, error)` and fails with `*ValidationError` if the token exceeds `MaxFencingTokenLength` (36 bytes).
 - These inputs now fail with `*ValidationError` before a request is sent: a negative list `Limit`, a fence command with a token over 36 bytes, and an invalid basin name in an access token's scope.
 - `NewEncryptionKey` and `NewEncryptionKeyFromBytes` accept a key of any non-empty length. Before, a key over 33 bytes (44 base64 characters) failed with `*ValidationError`. The server checks the length the stream's cipher needs.
 - The `User-Agent` version no longer starts with `v`: `s2-sdk-go/v1.2.3` is now `s2-sdk-go/1.2.3`.
 - `MinRecordMeteredBytes` is new: the metered size of a record with no body or headers.
 - A `ServerError` whose body is over 64 KiB has the status as its `Message`. Before, the message was the body's first 64 KiB.
-- net/http no longer resends a unary request that has a body, such as `Append`, on its own. Before, a stream reset after the server read the body could resend it outside the retry policy, appending the records again. The SDK's retries now decide, and each retry counts toward `MaxAttempts`. net/http can't say which reset it got, so this also stops its resend after `REFUSED_STREAM` or a GOAWAY: under `AppendRetryPolicyNoSideEffects`, such an append now fails as possibly applied instead.
+- net/http no longer resends a unary request that has a body, such as `Append`, on its own. Before, a stream reset after the server read the body could resend it outside the retry policy, appending the records again. The SDK's retries now decide, and each retry counts toward `MaxAttempts`. The SDK still retries on HTTP/2 `REFUSED_STREAM` (which guarantees the server did not process the stream), while a `GOAWAY` reset fails as possibly applied under `AppendRetryPolicyNoSideEffects`.
 
 ## Client Initialization
 

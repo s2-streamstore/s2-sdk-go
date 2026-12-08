@@ -101,8 +101,17 @@ func appendOne(ctx context.Context, stream *StreamClient) error {
 	if err != nil {
 		return err
 	}
-	_, err = ticket.Ack(ctx)
-	return err
+	_, ackErr := ticket.Ack(ctx)
+	if ackErr == nil {
+		return nil
+	}
+	// Return the session's terminal failure (spec A8b): if 500 arrived before
+	// req.Body.Read copied the batch, ticket.Ack returns SessionClosedError
+	// wrapping it (spec A6a).
+	if closeErr := session.Close(); closeErr != nil {
+		return closeErr
+	}
+	return ackErr
 }
 
 // spec: r1 E2

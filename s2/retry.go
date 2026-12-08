@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand"
 	"net"
 	"time"
@@ -303,8 +304,16 @@ func calculateRetryBackoff(config *RetryConfig, attempt int) time.Duration {
 	// jitter = random(0, baseDelay)
 	jitter := time.Duration(rand.Int63n(int64(baseDelay)))
 
-	// delay = baseDelay + jitter
-	return baseDelay + jitter
+	// delay = baseDelay + jitter, saturating at math.MaxInt64 so large
+	// configured delays never wrap negative.
+	return saturatingAddDuration(baseDelay, jitter)
+}
+
+func saturatingAddDuration(a, b time.Duration) time.Duration {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 func withAppendRetries(ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {

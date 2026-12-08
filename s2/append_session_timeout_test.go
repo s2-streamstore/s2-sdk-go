@@ -160,10 +160,30 @@ func TestAppendSessionStalledErrorBodyKeepsItsStatus(t *testing.T) {
 	})
 	defer client.Close()
 
-	err := appendOneBatch(t, client.Basin("my-basin").Stream("s"))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	session, err := client.Basin("my-basin").Stream("s").AppendSession(ctx, nil)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	defer session.Close()
+	defer cancel()
+	ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ackErr := ticket.Ack(ctx)
+	closeErr := session.Close()
+	// The session's terminal failure is always the 404 ServerError (spec A8b,
+	// T7); the ticket gets either that ServerError (if bytes left the SDK
+	// before 404 arrived) or SessionClosedError wrapping it (spec A6a).
 	var serverErr *ServerError
-	if !errors.As(err, &serverErr) || serverErr.Status != http.StatusNotFound {
-		t.Fatalf("got %T (%v), want a ServerError with status 404", err, err)
+	if !errors.As(closeErr, &serverErr) || serverErr.Status != http.StatusNotFound {
+		t.Fatalf("Close(): got %T (%v), want a ServerError with status 404", closeErr, closeErr)
+	}
+	var ackS2 S2Error
+	if !errors.As(ackErr, &ackS2) || !errors.As(ackS2.RootCause(), &serverErr) || serverErr.Status != http.StatusNotFound {
+		t.Fatalf("Ack(): got %T (%v), want root cause ServerError with status 404", ackErr, ackErr)
 	}
 	if got := requests.Load(); got != 1 {
 		t.Fatalf("sent %d requests, want 1", got)

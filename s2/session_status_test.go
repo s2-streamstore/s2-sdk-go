@@ -13,7 +13,14 @@ import (
 func TestSessionsFailOnNon200SuccessStatus(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.Body != nil {
+			// Read one byte so the submitted batch is sent before the 204
+			// fails the session; otherwise A6a settles an unsent batch behind
+			// an indefinite ProtocolError with SessionClosedError.
+			var buf [1]byte
+			_, _ = r.Body.Read(buf[:])
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	protocols := new(http.Protocols)

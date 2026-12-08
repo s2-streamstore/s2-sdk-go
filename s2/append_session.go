@@ -183,6 +183,11 @@ func (r *AppendSession) afterClose(f func()) {
 // [ValidationError] if MatchSeqNum plus the number of records would exceed
 // the largest uint64.
 func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket, error) {
+	if r.pumpCtx.Err() != nil {
+		r.startPump()
+		<-r.pumpDone
+		return nil, r.sessionClosedError()
+	}
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
 	}
@@ -214,6 +219,11 @@ func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket
 // in submit order now, and the returned future resolves once it is accepted.
 // The session keeps input, so the caller must not change it.
 func (r *AppendSession) submitAsync(input *AppendInput) (*submitFuture, error) {
+	if r.pumpCtx.Err() != nil {
+		r.startPump()
+		<-r.pumpDone
+		return nil, r.sessionClosedError()
+	}
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
 	}
@@ -365,7 +375,7 @@ func (r *AppendSession) Close() error {
 		r.clearUnacked()
 		for _, entry := range r.inflightQueue {
 			if atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
-				entry.settle(&inflightResult{err: newSessionClosedError(nil)})
+				entry.settle(&inflightResult{err: r.op.fail(newSessionClosedError(nil), 0)})
 			}
 			r.capacity.release(entry.meteredBytes)
 		}
@@ -395,7 +405,7 @@ func (r *AppendSession) Close() error {
 // IsOpen reports whether the session accepts new batches: true until Close
 // is called or the session fails or is aborted.
 func (r *AppendSession) IsOpen() bool {
-	return !r.closing.Load()
+	return !r.closing.Load() && r.pumpCtx.Err() == nil
 }
 
 // UnackedBytes returns the metered bytes of accepted batches that await an
@@ -455,6 +465,15 @@ func (r *AppendSession) enqueueReservedEntry(input *AppendInput, size int64) (*i
 	}
 
 	r.inflightMu.Lock()
+	if r.pumpCtx.Err() != nil {
+		// The session was aborted before the pump marked it closing: ensure
+		// the pump runs and records any failure before reporting
+		// SessionClosedError (spec A4c, A8c).
+		r.startPump()
+		r.inflightMu.Unlock()
+		<-r.pumpDone
+		return nil, r.sessionClosedError()
+	}
 	if r.closing.Load() {
 		r.inflightMu.Unlock()
 		return nil, r.sessionClosedError()
@@ -535,6 +554,9 @@ func (r *AppendSession) closeIdleRequest() {
 	r.sessionMu.Lock()
 	session := r.currentSession
 	r.currentSession = nil
+	if session != nil {
+		session.claimed.Store(true)
+	}
 	r.sessionMu.Unlock()
 	r.inflightMu.RUnlock()
 
@@ -564,16 +586,21 @@ func (r *AppendSession) nextPumpDeadline() time.Time {
 	return deadline
 }
 
-// responseBegan starts the ack timers of the batches already sent once a 200
-// response begins. Until then they wait on the request, which has its own
-// timeout, not on their acks (spec T7b, T7c).
-func (r *AppendSession) responseBegan() {
+// responseBegan starts the ack timers of all pending batches once the current
+// attempt's 200 response begins. Until then they wait on the request, which
+// has its own timeout, not on their acks (spec T7b, T7c).
+func (r *AppendSession) responseBegan(session *transportAppendSession) {
 	now := time.Now()
 	r.inflightMu.Lock()
+	r.sessionMu.RLock()
+	current := r.currentSession == session
+	r.sessionMu.RUnlock()
+	if !current {
+		r.inflightMu.Unlock()
+		return
+	}
 	for _, entry := range r.inflightQueue {
-		if len(entry.sentOnSessions) > 0 {
-			entry.attemptStart = now
-		}
+		entry.attemptStart = now
 	}
 	r.inflightMu.Unlock()
 	r.wakeupPump()
@@ -591,6 +618,27 @@ func (r *AppendSession) headTimeoutDeadline() time.Time {
 		return time.Time{}
 	}
 	return head.attemptStart.Add(head.requestTimeout)
+}
+
+// ensureHeadAckTimer starts the ack timer for the oldest pending batch once
+// session's 200 response has begun if it is not yet timed (spec T7c).
+func (r *AppendSession) ensureHeadAckTimer(session *transportAppendSession) {
+	if session.awaitingResponse.Load() {
+		return
+	}
+	started := false
+	r.inflightMu.Lock()
+	r.sessionMu.RLock()
+	current := r.currentSession == session && !session.claimed.Load()
+	r.sessionMu.RUnlock()
+	if current && len(r.inflightQueue) > 0 && r.inflightQueue[0].attemptStart.IsZero() {
+		r.inflightQueue[0].attemptStart = time.Now()
+		started = true
+	}
+	r.inflightMu.Unlock()
+	if started {
+		r.wakeupPump()
+	}
 }
 
 func resetAppendPumpTimer(timer *time.Timer, deadline time.Time) <-chan time.Time {
@@ -792,7 +840,11 @@ func (r *AppendSession) submitInflightBatches() {
 	r.inflightMu.Unlock()
 
 	for _, entry := range entries {
-		if session.holdInputsForReconnect() || session.sendStopped.Load() {
+		if session.sendStopped.Load() {
+			r.ensureHeadAckTimer(session)
+			return
+		}
+		if session.holdInputsForReconnect() {
 			return
 		}
 
@@ -821,10 +873,11 @@ func (r *AppendSession) submitInflightBatches() {
 			r.inflightMu.Unlock()
 			return
 		}
-		// Reserve the writer while holding inflightMu (same inflightMu ->
-		// session.mu lock order as handleAck) so readAcks cannot half-close
-		// the request and observe a phantom or missing unacked entry between
-		// reserving the write and recording entry in sentOnSessions.
+		// Reserve the writer under inflightMu (same inflightMu -> session.mu
+		// lock order as handleAck). For mock writers, sentOnSessions is
+		// recorded here; for real appendRequestBody writers, onRead records it
+		// under inflightMu right before Read copies bytes to net/http, waiting
+		// on adviceGate if reconnect advice is pending (spec Terms, T6a, T10).
 		writer, err := session.beginWrite()
 		if err != nil {
 			r.inflightMu.Unlock()
@@ -835,17 +888,83 @@ func (r *AppendSession) submitInflightBatches() {
 			session.failSend(err)
 			return
 		}
-		entry.sentOnSessions = append(entry.sentOnSessions, session)
-		r.sessionRefs[session]++
 		if entry.attemptStart.IsZero() && !session.awaitingResponse.Load() {
 			entry.attemptStart = time.Now()
 		}
+		reqBody, isRequestBody := writer.(*appendRequestBody)
+		if !isRequestBody {
+			entry.sentOnSessions = append(entry.sentOnSessions, session)
+			r.sessionRefs[session]++
+			session.markWriteSignalled()
+		}
 		r.inflightMu.Unlock()
 
+		var onRead func() error
+		if isRequestBody {
+			entry := entry
+			onRead = func() error {
+				for {
+					if gate := session.reconnectAdviceGate(); gate != nil {
+						select {
+						case <-gate:
+							continue
+						case <-reqBody.closed:
+							return reqBody.getCloseErr()
+						case <-r.pumpCtx.Done():
+							return errAppendRequestClosed
+						}
+					}
+					r.inflightMu.Lock()
+					if session.claimed.Load() || session.isClosed() || session.reqCanceled() || session.terminalError() != nil || reqBody.isClosed() || r.pumpCtx.Err() != nil {
+						r.inflightMu.Unlock()
+						return errAppendRequestClosed
+					}
+					r.closedMu.RLock()
+					closed := r.closed
+					r.closedMu.RUnlock()
+					if closed {
+						r.inflightMu.Unlock()
+						return errAppendRequestClosed
+					}
+					if session.isHalfClosed() {
+						r.inflightMu.Unlock()
+						return errAppendHalfClosed
+					}
+					if session.reconnectAdviceGate() != nil {
+						// Advice arrived before we acquired inflightMu: wait for the decision.
+						r.inflightMu.Unlock()
+						continue
+					}
+					if atomic.LoadInt32(&entry.completed) != 0 || entry.wasSentOnSessionLocked(session) {
+						r.inflightMu.Unlock()
+						return errAppendRequestClosed
+					}
+					entry.sentOnSessions = append(entry.sentOnSessions, session)
+					r.sessionRefs[session]++
+					startedTimer := false
+					if entry.attemptStart.IsZero() && !session.awaitingResponse.Load() {
+						entry.attemptStart = time.Now()
+						startedTimer = true
+					}
+					session.markWriteSignalled()
+					r.inflightMu.Unlock()
+					if startedTimer {
+						r.wakeupPump()
+					}
+					return nil
+				}
+			}
+		}
+
 		stopWatch := r.watchTimeouts()
-		err = session.writeFrame(writer, frame)
+		err = session.writeFrame(writer, frame, onRead)
 		stopWatch()
 		if err != nil {
+			if errors.Is(err, errAppendHalfClosed) {
+				// Reconnect advice arrived before any byte was read; remaining
+				// entries go on the next request.
+				return
+			}
 			// The server may have ended the response, which closes the
 			// request. Its acks and final error come first (spec T10), so
 			// the reader ends the attempt, not this write.
@@ -869,57 +988,60 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 		}
 	}()
 	handedOver := false
-	processAck := func(ack *AppendAck) {
-		r.handleAck(session, ack)
-		// Advice declined during the cooldown is considered again each time
-		// the server repeats it (spec T6a).
-		if !reconnectAccepted && session.holdInputsForReconnect() {
+	processAck := func(ack *AppendAck) bool {
+		ackAdvised := false
+		if session.ackAdvisedCh != nil {
+			ackAdvised = <-session.ackAdvisedCh
+		}
+		entry, sessionsToClose, ok := r.handleAck(session, ack)
+		if !ok {
+			return true
+		}
+		if session.ackAdvisedCh == nil {
+			ackAdvised = session.holdInputsForReconnect()
+		}
+		// Decide reconnect advice and half-close the request before settling
+		// the batch's ticket, so any batch submitted on observing the ack
+		// cannot start on the advised request (spec T6a). Advice declined
+		// during the cooldown is considered again each time it is repeated.
+		if !reconnectAccepted && ackAdvised {
 			if r.acceptReconnectAdvice() {
 				reconnectAccepted = true
-				// Stop sending so the server acknowledges what it accepted.
 				session.halfClose()
 			} else {
 				session.declineReconnect()
-				r.wakeupPump()
 			}
 		}
+		if entry != nil {
+			entry.settle(&inflightResult{ack: ack})
+		}
+		r.closeStaleSessions(sessionsToClose)
 		// Hand over once everything sent is acknowledged, without waiting
 		// for the server to end the response, which it may not do promptly.
 		if reconnectAccepted && !handedOver && !r.hasUnackedOnSession(session) {
 			handedOver = true
 			r.handOverOnAdvice(session)
+			return true
 		}
+		r.wakeupPump()
+		return false
 	}
 	acksCh := session.acksCh
-	drainAcks := func() {
+	drainAcks := func() bool {
 		for {
 			select {
 			case ack, ok := <-acksCh:
 				if !ok {
-					return
+					return false
 				}
-				processAck(ack)
+				if processAck(ack) {
+					return true
+				}
 			default:
-				return
+				return false
 			}
 		}
 	}
-	// Once sending has stopped and everything sent is acked, nothing more
-	// can arrive, so queued batches move to a new request.
-	endIfSendStopped := func() bool {
-		if !session.sendStopped.Load() || r.hasUnackedOnSession(session) {
-			return false
-		}
-		// The server's error, if it has reported one, is how the request
-		// ended.
-		err := session.terminalError()
-		if err == nil {
-			err = errAppendRequestClosed
-		}
-		r.handleSessionError(session, err)
-		return true
-	}
-
 	for {
 		select {
 		case ack, ok := <-acksCh:
@@ -929,28 +1051,36 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 				acksCh = nil
 				continue
 			}
-			processAck(ack)
-			if endIfSendStopped() {
+			if processAck(ack) {
 				return
+			}
+			if session.reading.Load() && session.sendStopped.Load() {
+				r.ensureHeadAckTimer(session)
 			}
 
 		case err := <-session.sendFailedCh():
 			if session.reading.Load() {
-				// The response says how the request ended. The ack timer
-				// bounds the wait for it.
-				if endIfSendStopped() {
-					return
-				}
+				// The response says how the request ended (spec A3, T9).
+				// The T7c ack timer bounds waiting on a hung response once
+				// a pending batch is at the head of the queue.
+				r.ensureHeadAckTimer(session)
 				continue
 			}
-			drainAcks()
+			if drainAcks() {
+				return
+			}
 			r.handleSessionError(session, err)
 			return
 
 		case <-session.ackTimeoutCh():
-			drainAcks()
+			if drainAcks() {
+				return
+			}
 			if r.endOnAckTimeout(session) {
 				return
+			}
+			if session.reading.Load() && session.sendStopped.Load() {
+				r.ensureHeadAckTimer(session)
 			}
 
 		case err, ok := <-session.errorsCh:
@@ -958,7 +1088,9 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 				// errorsCh closes before acksCh, so drain any remaining
 				// ACKs before treating the response as complete.
 				for ack := range session.acksCh {
-					processAck(ack)
+					if processAck(ack) {
+						return
+					}
 				}
 				endedCleanly = true
 				return
@@ -968,7 +1100,9 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 			// before deciding which remaining entries to retry or fail.
 			// Do not wait for closure: connection failures can report an
 			// error without starting the reader that closes the channels.
-			drainAcks()
+			if drainAcks() {
+				return
+			}
 			r.handleSessionError(session, err)
 			return
 
@@ -989,17 +1123,18 @@ func (r *AppendSession) acceptReconnectAdvice() bool {
 	return true
 }
 
-func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAck) {
+func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAck) (*inflightEntry, []*transportAppendSession, bool) {
 	r.inflightMu.Lock()
 
 	// An ended attempt ignores anything received (spec T10). Its unacked
 	// batches were already resent or failed.
 	if session.claimed.Load() {
 		r.inflightMu.Unlock()
-		return
+		return nil, nil, false
 	}
 
 	if len(r.inflightQueue) == 0 {
+		session.claimed.Store(true)
 		r.inflightMu.Unlock()
 		err := makeProtocolError(
 			errors.New("received append ack with no unacked batch in flight"),
@@ -1009,12 +1144,13 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 			"stream", string(r.streamClient.name),
 			"error", err)
 		r.failAllInflight(err)
-		return
+		return nil, nil, false
 	}
 
 	entry := r.inflightQueue[0]
 
 	if !entry.wasSentOnSessionLocked(session) {
+		session.claimed.Store(true)
 		r.inflightMu.Unlock()
 		err := makeProtocolError(
 			errors.New("received append ack for batch not sent on this session"),
@@ -1024,21 +1160,22 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 			"stream", string(r.streamClient.name),
 			"error", err)
 		r.failAllInflight(err)
-		return
+		return nil, nil, false
 	}
 
 	if err := r.validateAckLocked(entry, ack); err != nil {
+		session.claimed.Store(true)
 		r.inflightMu.Unlock()
 		logDebug(r.streamClient.logger, "append session ack invariant violated",
 			"stream", string(r.streamClient.name),
 			"error", err)
 		r.failAllInflight(err)
-		return
+		return nil, nil, false
 	}
 
 	if !atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
 		r.inflightMu.Unlock()
-		return
+		return nil, nil, true
 	}
 
 	session.markAckReceived()
@@ -1065,10 +1202,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 
 	r.capacity.release(entry.meteredBytes)
 
-	entry.settle(&inflightResult{ack: ack})
-
-	r.closeStaleSessions(sessionsToClose)
-	r.wakeupPump()
+	return entry, sessionsToClose, true
 }
 
 func (r *AppendSession) validateAckLocked(entry *inflightEntry, ack *AppendAck) error {
@@ -1094,16 +1228,27 @@ func (r *AppendSession) handOverOnAdvice(session *transportAppendSession) {
 		return
 	}
 
+	// Acquire inflightMu before sessionMu (matching responseBegan,
+	// closeIdleRequest, handleSessionError, and endOnAckTimeout) so clearing
+	// stale attemptStart timestamps is atomic with releasing currentSession and
+	// cannot race a newly opened session (spec T6a, T7c).
+	r.inflightMu.Lock()
 	r.sessionMu.Lock()
 	if r.currentSession != session {
 		r.sessionMu.Unlock()
+		r.inflightMu.Unlock()
 		// An earlier handover may have found the request still referenced
 		// by an entry the pump then unmarked.
 		r.closeSessionIfUnused(session)
 		return
 	}
 	r.currentSession = nil
+	session.claimed.Store(true)
+	for _, entry := range r.inflightQueue {
+		entry.attemptStart = time.Time{}
+	}
 	r.sessionMu.Unlock()
+	r.inflightMu.Unlock()
 	// The advised connection was already poisoned when the advice was first
 	// decoded, so reconnecting dials a fresh one.
 	r.closeSessionIfUnused(session)
@@ -1114,20 +1259,9 @@ func (r *AppendSession) handOverOnAdvice(session *transportAppendSession) {
 	r.wakeupPump()
 }
 
-func (r *AppendSession) inflightEmpty() bool {
-	r.inflightMu.RLock()
-	defer r.inflightMu.RUnlock()
-	return len(r.inflightQueue) == 0
-}
-
-// endedIdle reports whether a request ended with nothing of its own unacked.
-// Batches queued but not yet sent on it count only if the request made
-// progress, so a server that ends every request at once still exhausts the
-// retry budget rather than being redialed in a loop.
+// endedIdle reports whether an attempt made progress and has no batch of its
+// own still in flight (spec T9).
 func (r *AppendSession) endedIdle(session *transportAppendSession) bool {
-	if r.inflightEmpty() {
-		return true
-	}
 	return session != nil && session.ackReceived.Load() && !r.hasUnackedOnSession(session)
 }
 
@@ -1161,14 +1295,25 @@ func (r *AppendSession) handleSessionError(failedSession *transportAppendSession
 	if failedSession == nil {
 		return
 	}
+	// Hold inflightMu.RLock before sessionMu.Lock (same order as endOnAckTimeout
+	// and closeIdleRequest) so setting claimed is atomic with onRead marking a
+	// batch sent (spec T10).
+	r.inflightMu.RLock()
 	r.sessionMu.Lock()
 	claimed := r.currentSession == failedSession
 	if claimed {
 		r.currentSession = nil
 		failedSession.claimed.Store(true)
+		if isNoSideEffectsError(err) && !isAbortedOrSessionClosed(err) {
+			// A definite non-abort rejection settles this attempt atomically
+			// with claiming it, so a concurrent abort cannot classify its
+			// already-rejected batches as indefinite (spec A6a).
+			failedSession.settled.Store(true)
+		}
 		r.failuresPending.Add(1)
 	}
 	r.sessionMu.Unlock()
+	r.inflightMu.RUnlock()
 	if !claimed {
 		r.closeSessionIfUnused(failedSession)
 		return
@@ -1193,10 +1338,14 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	}()
 
 	// After an abort or a terminal failure, the pump fails every batch; a
-	// transport error caused by the abort must not take its place. The
-	// request stays unsettled, so its batches count as possibly appended.
+	// transport error caused by the abort must not take its place. Leave the
+	// request unsettled unless it had already ended with a definite non-abort
+	// error (such as server_draining or 412), so aborted in-flight batches
+	// remain indefinite while already-rejected ones stay definite (spec A6a, A8c).
 	if r.pumpCtx.Err() != nil {
-		settled = false
+		if !isNoSideEffectsError(err) || isAbortedOrSessionClosed(err) {
+			settled = false
+		}
 		return
 	}
 	// A request that ended cleanly before its batches were acked was lost
@@ -1216,6 +1365,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	if !endsIdleAttemptWithError(err) && r.endedIdle(failedSession) {
 		// Nothing sent on this request is unacked, so nothing failed; queued
 		// batches go out on a new request (spec T9).
+		r.resetInflightAttemptStarts()
 		logDebug(r.streamClient.logger, "append session idle request ended",
 			"stream", string(r.streamClient.name),
 			"error", err)
@@ -1349,9 +1499,9 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	// Each pending batch gets the first matching outcome in spec A6a. A batch
 	// may have been appended if an earlier attempt that sent it may have
 	// taken effect, or if this attempt sent it and err is indefinite. Callers
-	// mark the failed request settled only after this returns, and an abort
-	// leaves requests unsettled, so sentOnUnsettledLocked means sent in this
-	// attempt.
+	// mark an indefinite failed request settled only after this returns, and an
+	// abort leaves indefinite requests unsettled, so sentOnUnsettledLocked means
+	// sent in an attempt that may have taken effect.
 	definite := isNoSideEffectsError(err)
 	type settle struct {
 		entry               *inflightEntry
@@ -1385,20 +1535,25 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 		}
 	}
 
-	// Record the failure before the session reports closing, so a racing
-	// Submit's SessionClosedError carries it (spec E6). Then zero the unacked
-	// counts before any batch settles (spec A9).
+	// Zero unacked counts and record the failure before reporting closing or
+	// waking waiting Submit calls, so neither a new Submit nor a woken waiter
+	// can observe SessionClosedError without the failure or stale A9 state
+	// (spec E6, A8, A9). Only record failure on the transition to closed so a
+	// late error or abort cannot alter a closed session.
+	r.clearUnacked()
 	r.closedMu.Lock()
-	if !r.closed {
+	firstClose := !r.closed
+	if firstClose {
 		r.closed = true
-		r.capacity.Close()
-	}
-	if r.failure == nil {
-		r.failure = failure
+		if r.failure == nil {
+			r.failure = failure
+		}
 	}
 	r.closedMu.Unlock()
 	r.closing.Store(true)
-	r.clearUnacked()
+	if firstClose {
+		r.capacity.Close()
+	}
 
 	for i, s := range settles {
 		s.entry.settle(&inflightResult{err: results[i]})
@@ -1581,11 +1736,13 @@ type inflightEntry struct {
 }
 
 // settle gives the batch its result. Callers settle each batch once.
+// Publish to resultCh before closing settled so Flush never returns before
+// the batch's ticket has settled (spec A7).
 func (e *inflightEntry) settle(result *inflightResult) {
 	e.result = result
-	close(e.settled)
 	e.resultCh <- result
 	close(e.resultCh)
+	close(e.settled)
 }
 
 type inflightResult struct {

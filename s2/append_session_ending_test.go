@@ -334,3 +334,103 @@ func TestAppendSessionResponseAfterRequestTimeoutIsATimeout(t *testing.T) {
 		}
 	})
 }
+
+// When a 200 OK append response is being read and writing the next batch fails
+// after all earlier batches were acked, readAcks waits for readAcksLoop to
+// decode a buffered malformed frame and fails the session with ProtocolError
+// instead of closing the response early and retrying.
+//
+// spec: r1 A3, T9
+func TestAppendSessionReadAcksDeliversProtocolErrorWhenSendFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ackBytes, err := proto.Marshal(&pb.AppendAck{
+			Start: &pb.StreamPosition{SeqNum: 0},
+			End:   &pb.StreamPosition{SeqNum: 1},
+			Tail:  &pb.StreamPosition{SeqNum: 1},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var attempts atomic.Int32
+		respPR, respPW := io.Pipe()
+		releaseMalformed := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseMalformed) }) }
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if attempts.Add(1) > 1 {
+				_ = req.Body.Close()
+				return nil, errors.New("unexpected retry after protocol error")
+			}
+			go func() {
+				// Read Batch 1 frame from req.Body, ack it, then close req.Body
+				// so Batch 2's write fails before resp.Body delivers a malformed
+				// frame.
+				fr := framing.NewFrameReader(req.Body)
+				if _, err := fr.ReadFrame(); err != nil {
+					_ = respPW.Close()
+					return
+				}
+				_, _ = respPW.Write(framing.CreateFrame(ackBytes, false, framing.CompressionNone))
+				_ = req.Body.Close()
+
+				<-releaseMalformed
+				// Invalid frame flags (reserved compression bits = 3) -> ErrMalformedFrame.
+				_, _ = respPW.Write([]byte{0, 0, 1, 0x60})
+				_ = respPW.Close()
+			}()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       respPR,
+				Request:    req,
+			}, nil
+		})
+		defer respPW.Close()
+
+		stream := newFrameServedStreamClient(rt)
+		stream.basinClient.requestTimeout = 5 * time.Second
+		retryConfig := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		defer release()
+
+		t1, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := t1.Ack(ctx); err != nil {
+			t.Fatalf("first batch failed: %v", err)
+		}
+
+		t2, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("b")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Let Batch 2 hit the closed req.Body and deliver sendFailedCh to readAcks.
+		synctest.Wait()
+		release()
+
+		_, err = t2.Ack(ctx)
+		var closedErr *SessionClosedError
+		if !errors.As(err, &closedErr) {
+			t.Fatalf("unsent second batch got %T (%v), want SessionClosedError wrapping ProtocolError", err, err)
+		}
+		var protoErr *ProtocolError
+		if !errors.As(closedErr.Failure(), &protoErr) {
+			t.Fatalf("SessionClosedError.Failure() = %T (%v), want ProtocolError", closedErr.Failure(), closedErr.Failure())
+		}
+		if closeErr := session.Close(); !errors.As(closeErr, &protoErr) {
+			t.Fatalf("session.Close() = %T (%v), want ProtocolError", closeErr, closeErr)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("attempts = %d, want 1", got)
+		}
+	})
+}

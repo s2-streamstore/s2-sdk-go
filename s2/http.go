@@ -147,7 +147,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
 			return nil, timeoutErr
 		}
-		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+		if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
 			return nil, timeoutErr
 		}
 		return nil, transportError(reqCtx, err, "request")
@@ -165,14 +165,17 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		return nil, apiErr
 	}
 
-	if result != nil && resp.StatusCode != http.StatusNoContent {
+	if result != nil {
+		if resp.StatusCode == http.StatusNoContent {
+			return nil, makeProtocolError(errors.New("unexpected 204 No Content response"), "json response body decode")
+		}
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
 			logDebug(h.logger, "s2 http read response error", "error", err, "method", method, "path", path)
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
 				return nil, timeoutErr
 			}
-			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+			if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
 				return nil, timeoutErr
 			}
 			return nil, makeConnectionLostError(err, "response body read")
@@ -287,7 +290,7 @@ func (h *httpClient) requestProto(
 		if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
 			return timeoutErr
 		}
-		if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+		if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
 			return timeoutErr
 		}
 		return transportError(reqCtx, err, "request")
@@ -305,13 +308,16 @@ func (h *httpClient) requestProto(
 		return apiErr
 	}
 
-	if result != nil && resp.StatusCode != http.StatusNoContent {
+	if result != nil {
+		if resp.StatusCode == http.StatusNoContent {
+			return makeProtocolError(errors.New("unexpected 204 No Content response"), "proto response body decode")
+		}
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
 				return timeoutErr
 			}
-			if timeoutErr, ok := asRequestTimeout(ctx, err); ok {
+			if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
 				return timeoutErr
 			}
 			return makeConnectionLostError(err, "response body read")

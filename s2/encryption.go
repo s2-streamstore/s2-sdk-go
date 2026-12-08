@@ -24,25 +24,31 @@ type encryptionKeyMaterial struct {
 	encoded []byte
 }
 
+var (
+	newEncryptionKeyOp          = opScope{operation: "new_encryption_key", readOnly: true}
+	newEncryptionKeyFromBytesOp = opScope{operation: "new_encryption_key_from_bytes", readOnly: true}
+)
+
 // Create a new [EncryptionKey] from base64-encoded key material. An empty key
 // fails with a [ValidationError]; the server checks the length.
 func NewEncryptionKey(key string) (EncryptionKey, error) {
 	normalized := strings.TrimSpace(key)
 	if normalized == "" {
-		return EncryptionKey{}, errEmptyEncryptionKey()
+		return EncryptionKey{}, newEncryptionKeyOp.fail(errEmptyEncryptionKey(), 0)
 	}
 	// base64.StdEncoding.Decode silently skips CR and LF, which are invalid
 	// inside an HTTP header value.
 	if strings.ContainsAny(normalized, "\r\n") {
-		return EncryptionKey{}, newValidationError("invalid encryption key: not valid base64")
+		return EncryptionKey{}, newEncryptionKeyOp.fail(newValidationError("invalid encryption key: not valid base64"), 0)
 	}
 	// Only the encoding is checked; the required key length depends on the
 	// stream's cipher, so the server validates it.
-	decoded := make([]byte, base64.StdEncoding.DecodedLen(len(normalized)))
-	n, err := base64.StdEncoding.Decode(decoded, []byte(normalized))
+	strict := base64.StdEncoding.Strict()
+	decoded := make([]byte, strict.DecodedLen(len(normalized)))
+	n, err := strict.Decode(decoded, []byte(normalized))
 	clear(decoded)
 	if err != nil || n == 0 {
-		return EncryptionKey{}, newValidationError("invalid encryption key: not valid base64")
+		return EncryptionKey{}, newEncryptionKeyOp.fail(newValidationError("invalid encryption key: not valid base64"), 0)
 	}
 
 	material := newEncryptionKeyMaterial(len(normalized))
@@ -55,7 +61,7 @@ func NewEncryptionKey(key string) (EncryptionKey, error) {
 // a [ValidationError]; the server checks the length.
 func NewEncryptionKeyFromBytes(key []byte) (EncryptionKey, error) {
 	if len(key) == 0 {
-		return EncryptionKey{}, errEmptyEncryptionKey()
+		return EncryptionKey{}, newEncryptionKeyFromBytesOp.fail(errEmptyEncryptionKey(), 0)
 	}
 
 	material := newEncryptionKeyMaterial(base64.StdEncoding.EncodedLen(len(key)))

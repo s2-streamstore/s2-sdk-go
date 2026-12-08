@@ -251,6 +251,22 @@ func NewFrameReader(reader io.Reader) *FrameReader {
 	}
 }
 
+// TryReadFrame returns a frame or buffered end-of-stream error already present
+// in the parser buffer without reading from the underlying reader.
+func (fr *FrameReader) TryReadFrame() (*S2SFrame, bool, error) {
+	frame, err := fr.parser.ParseFrame()
+	if err != nil {
+		return nil, true, err
+	}
+	if frame != nil {
+		return frame, true, nil
+	}
+	if fr.pendingErr != nil {
+		return nil, true, fr.endErr()
+	}
+	return nil, false, nil
+}
+
 // ReadFrame reads the next frame from the underlying reader.
 func (fr *FrameReader) ReadFrame() (*S2SFrame, error) {
 	for {
@@ -328,17 +344,12 @@ func CreateFrameWithStatus(data []byte, terminal bool, compression CompressionTy
 	actualCompression := CompressionNone
 
 	if !terminal && compression != CompressionNone && len(data) >= compressionThreshold {
-		switch compression {
-		case CompressionZstd:
-			if compressed, err := compressZstd(data); err == nil {
-				compressedData = compressed
-				actualCompression = CompressionZstd
-			}
-		case CompressionGzip:
-			if compressed, err := compressGzip(data); err == nil {
-				compressedData = compressed
-				actualCompression = CompressionGzip
-			}
+		// Fall back to uncompressed if compression fails, expands the payload,
+		// or pushes it past the s2s wire body limit (spec C6, s2s.md).
+		compressed, err := Compress(data, compression)
+		if err == nil && len(compressed) < len(data) && len(compressed) <= MaxDecompressedSize {
+			compressedData = compressed
+			actualCompression = compression
 		}
 	}
 

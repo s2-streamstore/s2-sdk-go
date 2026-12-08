@@ -2,6 +2,7 @@ package s2
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -63,11 +64,15 @@ type StreamOptions struct {
 }
 
 // StreamWithOptions returns a handle for the named stream with the given
-// options. It fails with a [ValidationError] if the name or an option is
-// invalid.
+// options. It fails with a [ValidationError] if the basin name, stream name,
+// or an option is invalid.
 func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*StreamClient, error) {
+	op := streamOp("stream", BasinName(b.name), name, true)
+	if b.invalidNameErr != nil {
+		return nil, op.fail(b.invalidNameErr, 0)
+	}
 	if err := validateStreamName(name); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	s := b.Stream(name)
 	if opts == nil {
@@ -75,15 +80,19 @@ func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*
 	}
 	if opts.EncryptionKey != nil {
 		if opts.EncryptionKey.isZero() {
-			return nil, newValidationError("stream encryption key cannot be empty; use s2.NewEncryptionKey or s2.NewEncryptionKeyFromBytes")
+			return nil, op.fail(newValidationError("stream encryption key cannot be empty; use s2.NewEncryptionKey or s2.NewEncryptionKeyFromBytes"), 0)
 		}
 		s.encryptionKey = cloneEncryptionKeyPtr(opts.EncryptionKey)
 	}
 	if err := validateStreamConfig(opts.StreamConfig); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	s.streamConfig = cloneStreamConfigPtr(opts.StreamConfig)
-	return s.withRetryConfig(opts.RetryConfig)
+	derived, err := s.withRetryConfig(opts.RetryConfig)
+	if err != nil {
+		return nil, op.fail(err, 0)
+	}
+	return derived, nil
 }
 
 // withRetryConfig returns a copy of the handle whose retry configuration is
@@ -181,12 +190,16 @@ func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 			compression:       s.basinClient.compression,
 		}
 
-		var result tailResponse
-		if err := httpClient.requestWithHeaders(ctx, "GET", path, nil, &result, headers); err != nil {
+		var raw map[string]json.RawMessage
+		if err := httpClient.requestWithHeaders(ctx, "GET", path, nil, &raw, headers); err != nil {
 			return StreamPosition{}, err
 		}
+		tail, ok := decodeTailObject(raw["tail"])
+		if !ok {
+			return StreamPosition{}, makeProtocolError(errors.New("tail response missing required tail position"), "check_tail response decode")
+		}
 
-		return result.Tail, nil
+		return tail, nil
 	})
 }
 
@@ -204,8 +217,12 @@ func parseHTTPError(resp *http.Response) error {
 	}
 	// Requests that set Accept-Encoding themselves get compressed error
 	// bodies back as-is.
-	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" {
-		decompressed, err := internalframing.Decompress(body, internalframing.ParseContentEncoding(encoding))
+	comp, _, ok := responseContentEncoding(resp.Header)
+	if !ok {
+		return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
+	}
+	if comp != internalframing.CompressionNone {
+		decompressed, err := internalframing.Decompress(body, comp)
 		if err != nil {
 			// A body that cannot be decompressed is treated as empty, so
 			// the call still fails with this status (spec E2).
@@ -253,12 +270,27 @@ func parseRetryAfter(header http.Header) (time.Duration, bool) {
 	return time.Duration(min(ms, maxRetryAfterMs)) * time.Millisecond, true
 }
 
+func responseContentEncoding(header http.Header) (internalframing.CompressionType, string, bool) {
+	values := header.Values("Content-Encoding")
+	if len(values) == 0 {
+		return internalframing.CompressionNone, "", true
+	}
+	if len(values) > 1 {
+		return internalframing.CompressionNone, strings.Join(values, ", "), false
+	}
+	comp, ok := internalframing.ParseContentEncoding(values[0])
+	return comp, values[0], ok
+}
+
 func decompressResponseBody(resp *http.Response, data []byte) ([]byte, error) {
-	encoding := resp.Header.Get("Content-Encoding")
-	if encoding == "" {
+	comp, raw, ok := responseContentEncoding(resp.Header)
+	if !ok {
+		return nil, makeProtocolError(fmt.Errorf("unsupported Content-Encoding %q", raw), "response body decompression")
+	}
+	if comp == internalframing.CompressionNone {
 		return data, nil
 	}
-	decompressed, err := internalframing.DecompressUnlimited(data, internalframing.ParseContentEncoding(encoding))
+	decompressed, err := internalframing.DecompressUnlimited(data, comp)
 	if err != nil {
 		return nil, makeProtocolError(err, "response body decompression")
 	}
@@ -445,11 +477,17 @@ func isFenceCommand(record AppendRecord) bool {
 }
 
 func prepareAppendInput(input *AppendInput) (*AppendInput, int64, error) {
-	size, err := validateAppendInput(input)
+	// Checked before copying, so an oversized batch is rejected without being
+	// copied, then re-validated on the immutable snapshot (spec C10).
+	if _, err := validateAppendInput(input); err != nil {
+		return nil, 0, err
+	}
+	cloned := cloneAppendInput(input)
+	size, err := validateAppendInput(cloned)
 	if err != nil {
 		return nil, 0, err
 	}
-	return cloneAppendInput(input), size, nil
+	return cloned, size, nil
 }
 
 func cloneAppendInput(input *AppendInput) *AppendInput {

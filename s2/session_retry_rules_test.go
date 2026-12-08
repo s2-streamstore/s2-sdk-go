@@ -182,6 +182,8 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 			defer cancel()
 			// Each step appends one batch, has the server ack it with
 			// reconnect advice, and reports how many requests exist so far.
+			// Do not yield after ticket.Ack: the advised request must already
+			// be half-closed so an immediate next Submit never lands on it.
 			step := func(seqNum uint64) int {
 				t.Helper()
 				ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
@@ -194,7 +196,6 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 				if _, err := ticket.Ack(ctx); err != nil {
 					t.Fatalf("ack %d: %v", seqNum, err)
 				}
-				synctest.Wait()
 				return requests
 			}
 			if got := step(0); got != 1 {
@@ -205,7 +206,9 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 			if got := step(1); got != 2 {
 				t.Fatalf("batch after the handover went out on request %d, want 2", got)
 			}
-			time.Sleep(advisedReconnectIdle + time.Second)
+			synctest.Wait()
+			// Advance exactly 60 s (advisedReconnectIdle): cooldown has elapsed.
+			time.Sleep(advisedReconnectIdle)
 			// Still request 2; its repeated advice now comes after the cooldown.
 			if got := step(2); got != 2 {
 				t.Fatalf("batch after declined advice went out on request %d, want 2", got)
@@ -246,7 +249,7 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 			defer session.Close()
 			for seqNum := range uint64(4) {
 				if seqNum == 2 {
-					time.Sleep(advisedReconnectIdle + time.Second)
+					time.Sleep(advisedReconnectIdle)
 				}
 				if !session.Next() || session.Record().SeqNum != seqNum {
 					t.Fatalf("expected record %d, got err %v", seqNum, session.Err())

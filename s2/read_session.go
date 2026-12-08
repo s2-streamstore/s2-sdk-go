@@ -55,14 +55,15 @@ type streamReader struct {
 	batchesAtStart uint64
 	recordsAtStart uint64
 	batchesRead    uint64
-	ended          bool
-	endErr         error
-	// closed mirrors ended for IsOpen, which may run on another goroutine.
+	// closed mirrors ended for lock-free fast-path checks in IsOpen.
 	closed atomic.Bool
 
 	advisedReconnects advisedReconnects
 
-	stateMu sync.RWMutex
+	stateMu   sync.RWMutex
+	ended     bool
+	endErr    error
+	stopAbort func() bool
 	// lastTail and caughtUp are the R7 state that accessors read.
 	lastTail *StreamPosition
 	caughtUp bool
@@ -82,12 +83,13 @@ type streamReader struct {
 
 // readAttempt is one request of a read session.
 type readAttempt struct {
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	body    io.ReadCloser
-	frames  *internalframing.FrameReader
-	capture *poisonCapture
-	opts    *ReadOptions
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
+	stopClose func() bool
+	body      io.ReadCloser
+	frames    *internalframing.FrameReader
+	capture   *poisonCapture
+	opts      *ReadOptions
 	// expired is set when the heartbeat timer fired as a frame arrived.
 	expired bool
 	// lastFrame is the latest frame read, checked for reconnect advice.
@@ -95,8 +97,14 @@ type readAttempt struct {
 }
 
 func (a *readAttempt) close() {
-	a.cancel(nil)
+	if a.stopClose != nil {
+		a.stopClose()
+	}
+	// Close the body before canceling attemptCtx so net/http removes the
+	// HTTP/2 stream before CloseIdleConnections runs on a retired connection
+	// (spec C13c).
 	_ = a.body.Close()
+	a.cancel(nil)
 }
 
 // fetchedBatch is a received batch whose records iteration delivers.
@@ -155,28 +163,100 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 		r.nextSeq, r.hasNextSeq = seqNum, true
 		r.position = &StreamPosition{SeqNum: seqNum}
 	}
-	// A session that is closed or aborted while nobody iterates it stops
-	// watching the client right away.
+	// Settle immediately on abort (including while parked) and release the
+	// client lifecycle hook when closed or aborted (spec R7d, R9d).
+	r.stateMu.Lock()
+	r.stopAbort = context.AfterFunc(r.parentCtx, r.abort)
+	r.stateMu.Unlock()
 	context.AfterFunc(sessionCtx, r.release)
 	return r, nil
 }
 
 func (r *streamReader) release() {
 	r.releaseOnce.Do(func() {
+		r.stateMu.Lock()
+		stopAbort := r.stopAbort
+		r.stopAbort = nil
+		r.stateMu.Unlock()
+		if stopAbort != nil {
+			stopAbort()
+		}
 		if r.releaseClient != nil {
 			r.releaseClient()
 		}
 	})
 }
 
-// end settles the session with err, its failure, or nil for a clean end.
-func (r *streamReader) end(err error) {
+func (r *streamReader) outcome() (bool, error) {
+	r.stateMu.RLock()
+	ended, err := r.ended, r.endErr
+	r.stateMu.RUnlock()
+	return ended, err
+}
+
+// settleCanceledLocked records a close or abort outcome if the session has not
+// already settled. Caller must hold stateMu.
+func (r *streamReader) settleCanceledLocked() {
 	if r.ended {
 		return
 	}
 	r.ended = true
 	r.closed.Store(true)
-	r.endErr = err
+	if errors.Is(context.Cause(r.ctx), errReaderClosed) {
+		r.endErr = r.op.fail(newSessionClosedError(nil), 0)
+	} else {
+		r.endErr = r.op.fail(newAbortedError(abortCause(r.parentCtx)), 0)
+	}
+}
+
+// abort settles the session on parentCtx cancel or client close, atomically
+// with respect to consumer settling and state updates (spec R9, R9d).
+func (r *streamReader) abort() {
+	if r.parentCtx.Err() == nil {
+		return
+	}
+	r.stateMu.Lock()
+	if !r.ended {
+		r.ended = true
+		r.endErr = r.op.fail(newAbortedError(abortCause(r.parentCtx)), 0)
+		r.closed.Store(true)
+	}
+	r.stateMu.Unlock()
+	r.release()
+}
+
+// closeByCaller settles the session on Close, atomically with respect to
+// consumer settling and state updates (spec R9, R9b).
+func (r *streamReader) closeByCaller() {
+	r.stateMu.Lock()
+	if !r.ended {
+		if r.parentCtx.Err() != nil {
+			r.ended = true
+			r.endErr = r.op.fail(newAbortedError(abortCause(r.parentCtx)), 0)
+		} else {
+			r.ended = true
+			r.endErr = r.op.fail(newSessionClosedError(nil), 0)
+		}
+		r.closed.Store(true)
+	}
+	r.stateMu.Unlock()
+	r.cancel(errReaderClosed)
+	r.release()
+}
+
+// end settles the session with err, its failure, or nil for a clean end.
+func (r *streamReader) end(err error) {
+	r.stateMu.Lock()
+	if !r.ended {
+		if r.ctx.Err() != nil {
+			r.settleCanceledLocked()
+		} else {
+			r.ended = true
+			r.closed.Store(true)
+			r.endErr = err
+		}
+	}
+	r.stateMu.Unlock()
 	r.closeAttempt()
 	r.release()
 }
@@ -184,11 +264,11 @@ func (r *streamReader) end(err error) {
 // endCanceled settles a session that was closed (spec R9b) or aborted (spec
 // R9d) before it ended on its own.
 func (r *streamReader) endCanceled() {
-	if errors.Is(context.Cause(r.ctx), errReaderClosed) {
-		r.end(r.op.fail(newSessionClosedError(nil), 0))
-		return
-	}
-	r.end(r.op.fail(newAbortedError(abortCause(r.parentCtx)), 0))
+	r.stateMu.Lock()
+	r.settleCanceledLocked()
+	r.stateMu.Unlock()
+	r.closeAttempt()
+	r.release()
 }
 
 func (r *streamReader) closeAttempt() {
@@ -214,7 +294,8 @@ func (r *streamReader) attemptLimit(unbounded bool) any {
 // ends, or, when stopWhenCaughtUp is set, a message leaves it caught up.
 func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome) {
 	for {
-		if r.ended {
+		if ended, _ := r.outcome(); ended {
+			r.closeAttempt()
 			return nil, fetchEnded
 		}
 		if r.ctx.Err() != nil {
@@ -248,8 +329,16 @@ func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome
 		r.attempts = 0
 
 		if len(batch.Records) == 0 {
-			// A heartbeat (spec R7).
+			// A heartbeat (spec R7). Check close/abort atomically under stateMu
+			// so R7 state never mutates after Close or abort (spec R7, R9).
 			r.stateMu.Lock()
+			if r.ended || r.ctx.Err() != nil {
+				r.settleCanceledLocked()
+				r.stateMu.Unlock()
+				r.closeAttempt()
+				r.release()
+				return nil, fetchEnded
+			}
 			r.nextSeq, r.nextTS, r.hasNextSeq = batch.Tail.SeqNum, batch.Tail.Timestamp, true
 			if r.lastTailAt.IsZero() {
 				r.lastTailAt = time.Now()
@@ -309,36 +398,48 @@ func (r *streamReader) afterBatch() {
 	}
 }
 
-// applyBatchEnd sets the state for a batch whose records have all been
-// delivered.
-func (r *streamReader) applyBatchEnd(b *fetchedBatch) {
-	r.stateMu.Lock()
-	defer r.stateMu.Unlock()
-	if b.tail != nil {
-		tail := *b.tail
-		r.lastTail = &tail
-	}
-	end := b.end
-	r.position = &end
-	r.caughtUp = b.tail != nil && b.end.SeqNum == b.tail.SeqNum
-}
-
 // deliver sets the state for handing record i of b to the caller (spec R7):
-// the first record also takes the batch's tail.
-func (r *streamReader) deliver(b *fetchedBatch, i int) {
-	if i == len(b.records)-1 {
-		r.applyBatchEnd(b)
-		return
-	}
-	rec := b.records[i]
+// the first record also takes the batch's tail, and when closeOnFinal is true
+// on the final record, the clean close applies in the same atomic step as R7
+// (spec R9, R10c). Returns false if the session was already closed or aborted.
+func (r *streamReader) deliver(b *fetchedBatch, i int, closeOnFinal bool) bool {
+	isLast := i == len(b.records)-1
 	r.stateMu.Lock()
-	defer r.stateMu.Unlock()
-	if i == 0 && b.tail != nil {
-		tail := *b.tail
-		r.lastTail = &tail
+	if r.ended || r.ctx.Err() != nil {
+		r.settleCanceledLocked()
+		r.stateMu.Unlock()
+		r.closeAttempt()
+		r.release()
+		return false
 	}
-	r.position = &StreamPosition{SeqNum: rec.SeqNum + 1, Timestamp: rec.Timestamp}
-	r.caughtUp = b.tail != nil && rec.SeqNum+1 == b.tail.SeqNum
+	if isLast {
+		if b.tail != nil {
+			tail := *b.tail
+			r.lastTail = &tail
+		}
+		end := b.end
+		r.position = &end
+		r.caughtUp = b.tail != nil && b.end.SeqNum == b.tail.SeqNum
+		if closeOnFinal {
+			r.ended = true
+			r.closed.Store(true)
+			r.endErr = nil
+		}
+	} else {
+		rec := b.records[i]
+		if i == 0 && b.tail != nil {
+			tail := *b.tail
+			r.lastTail = &tail
+		}
+		r.position = &StreamPosition{SeqNum: rec.SeqNum + 1, Timestamp: rec.Timestamp}
+		r.caughtUp = b.tail != nil && rec.SeqNum+1 == b.tail.SeqNum
+	}
+	r.stateMu.Unlock()
+	if isLast && closeOnFinal {
+		r.closeAttempt()
+		r.release()
+	}
+	return true
 }
 
 // attemptEnded handles the end of an attempt: err is nil for a clean end.
@@ -489,14 +590,15 @@ func (r *streamReader) openAttempt() error {
 	// Closing, aborting, or a heartbeat timeout cancels attemptCtx from
 	// another goroutine; closing the body unblocks a pending read even on a
 	// transport that ignores cancellation.
-	context.AfterFunc(attemptCtx, func() { _ = resp.Body.Close() })
+	stopClose := context.AfterFunc(attemptCtx, func() { _ = resp.Body.Close() })
 	r.attempt = &readAttempt{
-		ctx:     attemptCtx,
-		cancel:  cancel,
-		body:    resp.Body,
-		frames:  internalframing.NewFrameReader(resp.Body),
-		capture: capture,
-		opts:    opts,
+		ctx:       attemptCtx,
+		cancel:    cancel,
+		stopClose: stopClose,
+		body:      resp.Body,
+		frames:    internalframing.NewFrameReader(resp.Body),
+		capture:   capture,
+		opts:      opts,
 	}
 	return nil
 }
@@ -505,13 +607,19 @@ func (r *streamReader) openAttempt() error {
 // nil batch once the attempt ends: with a nil error for a clean end.
 func (r *streamReader) nextBatch() (*ReadBatch, error) {
 	a := r.attempt
-	// The heartbeat timeout counts only time spent waiting on the network
-	// (spec T7d). A frame that finished reading is kept even if the timer
-	// fired meanwhile, but the timer canceled the request, so the session
-	// moves on to a new one.
-	timer := time.AfterFunc(tailWatchdogTimeout, func() { a.cancel(errHeartbeatTimeout) })
-	frame, err := a.frames.ReadFrame()
-	a.expired = !timer.Stop() && err == nil
+	// Consume any already-buffered frame or end-of-stream before arming the
+	// heartbeat timer (spec R6b, T7d). The heartbeat timeout counts only time
+	// spent waiting on the network. A frame that finished reading is kept even
+	// if the timer fired meanwhile, but the timer canceled the request, so the
+	// session moves on to a new one.
+	frame, buffered, err := a.frames.TryReadFrame()
+	if !buffered {
+		timer := time.AfterFunc(tailWatchdogTimeout, func() { a.cancel(errHeartbeatTimeout) })
+		frame, err = a.frames.ReadFrame()
+		a.expired = !timer.Stop() && err == nil
+	} else {
+		a.expired = false
+	}
 	a.lastFrame = frame
 
 	if err != nil {
@@ -583,11 +691,12 @@ func (a *readAttempt) reconnectAdvised() bool {
 // Call those from one goroutine at a time. [ReadSession.Close] and canceling
 // the opening context work from any goroutine.
 type ReadSession struct {
-	reader  *streamReader
-	batch   *fetchedBatch
-	index   int
-	current SequencedRecord
-	err     error
+	reader      *streamReader
+	batch       *fetchedBatch
+	index       int
+	current     SequencedRecord
+	err         error
+	errObserved bool
 }
 
 // Opens a streaming read session. It sends no request until you call Next or
@@ -618,8 +727,10 @@ const (
 // advance moves iteration to the next record.
 func (s *ReadSession) advance(stopWhenCaughtUp bool) advanceResult {
 	r := s.reader
-	if r.ended {
-		s.err = r.endErr
+	if ended, endErr := r.outcome(); ended {
+		s.batch = nil
+		r.closeAttempt()
+		s.err = endErr
 		return advancedEnd
 	}
 	if r.ctx.Err() != nil {
@@ -627,14 +738,14 @@ func (s *ReadSession) advance(stopWhenCaughtUp bool) advanceResult {
 		// (spec R9).
 		s.batch = nil
 		r.endCanceled()
-		s.err = r.endErr
+		_, s.err = r.outcome()
 		return advancedEnd
 	}
 	if s.batch == nil {
 		batch, outcome := r.fetch(stopWhenCaughtUp)
 		switch outcome {
 		case fetchEnded:
-			s.err = r.endErr
+			_, s.err = r.outcome()
 			return advancedEnd
 		case fetchedCaughtUp:
 			return advancedCaughtUp
@@ -643,16 +754,18 @@ func (s *ReadSession) advance(stopWhenCaughtUp bool) advanceResult {
 	}
 
 	i := s.index
+	// A count or bytes stop settles atomically on its final record (spec R9, R10c).
+	closeOnFinal := r.attempt == nil && r.limitsReached()
+	if !r.deliver(s.batch, i, closeOnFinal) {
+		s.batch = nil
+		_, s.err = r.outcome()
+		return advancedEnd
+	}
 	s.current = s.batch.records[i]
-	r.deliver(s.batch, i)
 	s.batch.records[i] = SequencedRecord{} // release delivered records
 	s.index++
 	if s.index == len(s.batch.records) {
 		s.batch = nil
-		// A count or bytes stop settles on its final record (spec R10c).
-		if r.attempt == nil && r.limitsReached() {
-			r.end(nil)
-		}
 	}
 	return advancedRecord
 }
@@ -668,6 +781,7 @@ func (s *ReadSession) Next() bool {
 		case advancedRecord:
 			return true
 		case advancedEnd:
+			s.errObserved = true
 			return false
 		}
 	}
@@ -688,7 +802,6 @@ func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 			return
 		}
 		for !s.IsCaughtUp() {
-			ended := s.reader.ended
 			switch s.advance(true) {
 			case advancedCaughtUp:
 				return
@@ -697,7 +810,9 @@ func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 				// the session, but a closed session fails every loop (spec
 				// R9b, R9c, R9d).
 				var closed *SessionClosedError
-				if s.err != nil && (!ended || errors.As(s.err, &closed)) {
+				shouldYield := s.err != nil && (!s.errObserved || errors.As(s.err, &closed))
+				s.errObserved = true
+				if shouldYield {
 					yield(SequencedRecord{}, s.err)
 				}
 				return
@@ -726,7 +841,7 @@ func (s *ReadSession) Close() error {
 	if s == nil || s.reader == nil {
 		return nil
 	}
-	s.reader.cancel(errReaderClosed)
+	s.reader.closeByCaller()
 	return nil
 }
 
@@ -738,7 +853,15 @@ func (s *ReadSession) IsOpen() bool {
 	if s == nil || s.reader == nil {
 		return false
 	}
-	return !s.reader.closed.Load() && s.reader.ctx.Err() == nil
+	r := s.reader
+	if r.closed.Load() {
+		return false
+	}
+	if r.ctx.Err() != nil {
+		r.abort()
+		return false
+	}
+	return true
 }
 
 // IsCaughtUp reports whether the latest message the session received showed

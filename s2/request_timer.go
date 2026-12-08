@@ -102,6 +102,30 @@ func (t *requestTimer) gotConn() {
 	t.restartLocked(errRequestTimedOut, t.requestTimeout)
 }
 
+// resetConnecting returns the timer to the connecting state when the pool
+// transparently retries a request that failed before writing any header or
+// body bytes on a stale connection (spec C13, T7a, T7b).
+func (t *requestTimer) resetConnecting() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped {
+		return
+	}
+	if t.timer != nil && !t.paused && !t.timer.Stop() {
+		// The timer already fired; keep the state it observed.
+		return
+	}
+	t.connecting = true
+	t.connected = false
+	if t.timer != nil {
+		t.cause = errNoConnection
+		t.paused = t.connectionTimeout <= 0
+		if !t.paused {
+			t.timer.Reset(t.connectionTimeout)
+		}
+	}
+}
+
 // restartLocked runs the timer for d, canceling with cause, unless it was
 // stopped or has fired. A d of 0 or less pauses it.
 func (t *requestTimer) restartLocked(cause error, d time.Duration) {

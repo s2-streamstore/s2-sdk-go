@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/net/http2"
 )
 
 // S2Error is implemented by every error the SDK returns. To check
@@ -171,9 +173,10 @@ func (e *TimeoutError) HasNoSideEffects() bool {
 // client's Timeout expired (spec T7b). net/http reports that, while waiting
 // for the response or reading its body, as an error matching
 // context.DeadlineExceeded. So does the caller's own deadline, which is
-// excluded, and a dial timeout, which is a connect failure (T7a).
-func asRequestTimeout(ctx context.Context, err error) (*TimeoutError, bool) {
-	if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || isConnectError(err) {
+// excluded, and a dial or TLS handshake timeout, which is a connect failure
+// (T7a).
+func asRequestTimeout(callerCtx, reqCtx context.Context, err error) (*TimeoutError, bool) {
+	if callerCtx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || isConnectError(err) || failedConnecting(reqCtx) {
 		return nil, false
 	}
 	return &TimeoutError{Message: fmt.Sprintf("request timed out: %v", err)}, true
@@ -233,9 +236,9 @@ func (e *ServerError) HasNoSideEffects() bool {
 		return true
 	}
 
-	// Every 412 (append precondition failed) and 416 (read unwritten) response
-	// guarantees no mutation occurred (spec E4e, E2).
-	if e.Status == http.StatusPreconditionFailed || e.Status == http.StatusRequestedRangeNotSatisfiable {
+	// Every 412 (append precondition failed) response guarantees no mutation
+	// occurred (spec E4e).
+	if e.Status == http.StatusPreconditionFailed {
 		return true
 	}
 
@@ -477,19 +480,10 @@ func decodeAPIError(status int, body []byte) error {
 	}
 
 	// A 416 without a tail is a plain server error: callers rely on Tail
-	// to reposition, so it must never be fabricated.
+	// to reposition, so it must never be fabricated (spec E2b).
 	if status == http.StatusRequestedRangeNotSatisfiable && isObject {
-		var payload struct {
-			Tail *struct {
-				SeqNum    *uint64 `json:"seq_num"`
-				Timestamp *uint64 `json:"timestamp"`
-			} `json:"tail"`
-		}
-		if json.Unmarshal(body, &payload) == nil && payload.Tail != nil && payload.Tail.SeqNum != nil && payload.Tail.Timestamp != nil {
-			return newReadUnwrittenError(status, message, StreamPosition{
-				SeqNum:    *payload.Tail.SeqNum,
-				Timestamp: *payload.Tail.Timestamp,
-			})
+		if tail, ok := decodeTailObject(fields["tail"]); ok {
+			return newReadUnwrittenError(status, message, tail)
 		}
 	}
 
@@ -530,12 +524,37 @@ func decodeAppendConditionFailed(status int, message string, fields map[string]j
 	return nil
 }
 
+// decodeTailObject decodes a JSON object with exact required uint64 fields
+// "seq_num" and "timestamp".
+func decodeTailObject(raw json.RawMessage) (StreamPosition, bool) {
+	raw, ok := nonNullJSON(raw)
+	if !ok {
+		return StreamPosition{}, false
+	}
+	var tailFields map[string]json.RawMessage
+	if json.Unmarshal(raw, &tailFields) != nil {
+		return StreamPosition{}, false
+	}
+	seqRaw, hasSeq := nonNullJSON(tailFields["seq_num"])
+	tsRaw, hasTS := nonNullJSON(tailFields["timestamp"])
+	if !hasSeq || !hasTS {
+		return StreamPosition{}, false
+	}
+	var seqNum, timestamp uint64
+	if json.Unmarshal(seqRaw, &seqNum) != nil || json.Unmarshal(tsRaw, &timestamp) != nil {
+		return StreamPosition{}, false
+	}
+	return StreamPosition{SeqNum: seqNum, Timestamp: timestamp}, true
+}
+
 func nonNullJSON(raw json.RawMessage) (json.RawMessage, bool) {
+	raw = bytes.TrimSpace(raw)
 	return raw, len(raw) > 0 && !bytes.Equal(raw, jsonNull)
 }
 
 // jsonString decodes raw if it is a JSON string.
 func jsonString(raw json.RawMessage) (string, bool) {
+	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '"' {
 		return "", false
 	}
@@ -639,7 +658,9 @@ type ConnectionLostError struct {
 	Message string
 	cause   error
 	call    errorContext
-	// unsent is set when the append session had no batch in flight.
+	// unsent is set when the request could not have been processed by the
+	// server, such as a pre-send connection failure, REFUSED_STREAM, or an
+	// append session with no batch in flight.
 	unsent bool
 }
 
@@ -657,9 +678,9 @@ func (e *ConnectionLostError) IsRetryable() bool {
 	return true
 }
 
-// HasNoSideEffects is false unless the call was read-only, or an append
-// session had no batch in flight: otherwise the server may have processed
-// the request.
+// HasNoSideEffects is false unless the call was read-only, the request was
+// rejected before the server could act on it, or an append session had no
+// batch in flight: otherwise the server may have processed the request.
 func (e *ConnectionLostError) HasNoSideEffects() bool {
 	return e.call.op.readOnly || e.unsent
 }
@@ -672,6 +693,20 @@ func makeConnectionLostError(err error, context string) *ConnectionLostError {
 		message = fmt.Sprintf("%s: %v", message, err)
 	}
 	return &ConnectionLostError{Message: message, cause: err}
+}
+
+// isRefusedStreamError reports whether the peer rejected an HTTP/2 stream with
+// REFUSED_STREAM before processing any of the request (RFC 9113 §8.7; spec
+// Terms, E3). Both golang.org/x/net/http2 and stdlib net/http's internal
+// StreamError match http2.StreamError via errors.As without inspecting error
+// message text.
+func isRefusedStreamError(err error) bool {
+	var streamErr http2.StreamError
+	if errors.As(err, &streamErr) && streamErr.Code == http2.ErrCodeRefusedStream {
+		return true
+	}
+	var streamErrPtr *http2.StreamError
+	return errors.As(err, &streamErrPtr) && streamErrPtr != nil && streamErrPtr.Code == http2.ErrCodeRefusedStream
 }
 
 // transportError classifies an error from sending a request with reqCtx or
@@ -687,6 +722,9 @@ func transportError(reqCtx context.Context, err error, context string) error {
 	}
 	if isConnectError(err) || failedConnecting(reqCtx) {
 		return &ConnectError{Message: fmt.Sprintf("failed to connect during %s: %v", context, err), cause: err}
+	}
+	if isRefusedStreamError(err) {
+		return &ConnectionLostError{Message: fmt.Sprintf("connection lost during %s: %v", context, err), cause: err, unsent: true}
 	}
 	return makeConnectionLostError(err, context)
 }

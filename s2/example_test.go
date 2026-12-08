@@ -494,7 +494,10 @@ func ExampleNewFenceCommandRecord() {
 	stream := client.Basin("my-basin").Stream("my-stream")
 	ctx := context.Background()
 
-	fenceRecord := s2.NewFenceCommandRecord("my-writer-id", nil)
+	fenceRecord, err := s2.NewFenceCommandRecord("my-writer-id", nil)
+	if err != nil {
+		log.Fatalf("fence record: %v", err)
+	}
 
 	ack, err := stream.Append(ctx, &s2.AppendInput{
 		Records: []s2.AppendRecord{fenceRecord},

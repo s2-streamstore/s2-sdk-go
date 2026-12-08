@@ -15,7 +15,8 @@ var errClientClosed = errors.New("s2: client closed")
 // clientLifecycle tracks what a client must stop when it closes (spec C12):
 // the contexts of its calls and sessions, and the connections it dialed.
 type clientLifecycle struct {
-	closed atomic.Bool
+	closed    atomic.Bool
+	closeOnce sync.Once
 
 	mu       sync.Mutex
 	nextID   uint64
@@ -35,21 +36,19 @@ func newClientLifecycle() *clientLifecycle {
 // canceled before connections close, so work that sees its connection close
 // already sees the abort.
 func (l *clientLifecycle) close() {
-	l.mu.Lock()
-	if l.closed.Load() {
+	l.closeOnce.Do(func() {
+		l.mu.Lock()
+		l.closed.Store(true)
+		contexts, conns := l.contexts, l.conns
+		l.contexts, l.conns = nil, nil
 		l.mu.Unlock()
-		return
-	}
-	l.closed.Store(true)
-	contexts, conns := l.contexts, l.conns
-	l.contexts, l.conns = nil, nil
-	l.mu.Unlock()
-	for _, cancel := range contexts {
-		cancel(errClientClosed)
-	}
-	for conn := range conns {
-		_ = conn.Conn.Close()
-	}
+		for _, cancel := range contexts {
+			cancel(errClientClosed)
+		}
+		for conn := range conns {
+			_ = conn.Conn.Close()
+		}
+	})
 }
 
 // bind returns ctx, also canceled when the client closes. release stops

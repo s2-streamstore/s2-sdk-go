@@ -104,30 +104,39 @@ func validateAccessToken(token string) error {
 	return nil
 }
 
+var (
+	newClientOp = opScope{operation: "new_client", readOnly: true}
+	fromEnvOp   = opScope{operation: "from_env", readOnly: true}
+)
+
 // New creates a client that authenticates with accessToken. It fails with
 // a [ValidationError] if the token is empty or not a valid HTTP header
 // value, or if any option is invalid.
 func New(accessToken string, opts *ClientOptions) (*Client, error) {
+	return newClient(accessToken, opts, newClientOp)
+}
+
+func newClient(accessToken string, opts *ClientOptions, op opScope) (*Client, error) {
 	if err := validateAccessToken(accessToken); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	if opts == nil {
 		opts = &ClientOptions{}
 	}
 	if opts.RequestTimeout < 0 {
-		return nil, newValidationError("RequestTimeout must not be negative")
+		return nil, op.fail(newValidationError("RequestTimeout must not be negative"), 0)
 	}
 	if opts.ConnectionTimeout < 0 {
-		return nil, newValidationError("ConnectionTimeout must not be negative")
+		return nil, op.fail(newValidationError("ConnectionTimeout must not be negative"), 0)
 	}
 	switch opts.Compression {
 	case CompressionNone, CompressionGzip, CompressionZstd:
 	default:
-		return nil, newValidationError(fmt.Sprintf("unknown Compression %d", opts.Compression))
+		return nil, op.fail(newValidationError(fmt.Sprintf("unknown Compression %d", opts.Compression)), 0)
 	}
 	retryConfig, err := resolveRetryConfig(defaultRetryConfig, opts.RetryConfig)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	endpoints := defaultEndpoints
 	if opts.Endpoints != nil {
@@ -135,7 +144,7 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	}
 	resolved, err := endpoints.resolve()
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	connectionTimeout := opts.ConnectionTimeout
@@ -165,7 +174,9 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 		// Sessions carry over the TLS and proxy settings of the caller's
 		// transport so they reach the same endpoints.
 		if t, ok := baseTransport.(*http.Transport); ok {
-			streamingTLSConfig = t.TLSClientConfig
+			if t.TLSClientConfig != nil {
+				streamingTLSConfig = t.TLSClientConfig.Clone()
+			}
 			streamingProxy = proxyConfigFromTransport(t)
 		}
 		httpClient.Transport = userAgentRoundTripper{
@@ -202,31 +213,10 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	return c, nil
 }
 
-type schemeAwareTransport struct {
-	https *http.Transport
-	h2c   *http.Transport
-}
-
-func (t *schemeAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Scheme == schemeHTTP {
-		return t.h2c.RoundTrip(req)
-	}
-	return t.https.RoundTrip(req)
-}
-
-func (t *schemeAwareTransport) CloseIdleConnections() {
-	t.https.CloseIdleConnections()
-	t.h2c.CloseIdleConnections()
-}
-
 func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig, life *clientLifecycle) *http.Client {
-	newTransport := func() http.RoundTripper {
-		return newStreamingTransport(connectionTimeout, tlsConfig, proxy, life)
-	}
-
 	return &http.Client{
 		Transport: userAgentRoundTripper{
-			base:      newSpreadTransport(newTransport),
+			base:      newStreamingTransport(connectionTimeout, tlsConfig, proxy, life),
 			userAgent: defaultUserAgent(),
 		},
 		Timeout: 0, // No timeout for streaming
@@ -250,18 +240,6 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		return dialer.dial(ctx, schemeHTTPS, network, addr)
 	})
 
-	// The receive windows keep net/http's defaults, 4 MiB per stream and
-	// 1 GiB per connection, so a connection's full set of paused read sessions
-	// can't stall the rest (spec C13d).
-	newHTTP2Config := func() *http.HTTP2Config {
-		return &http.HTTP2Config{
-			MaxReadFrameSize:            http2MaxReadFrameSize,
-			SendPingTimeout:             http2ReadIdleTimeout,
-			PingTimeout:                 http2PingTimeout,
-			WriteByteTimeout:            http2WriteByteTimeout,
-			StrictMaxConcurrentRequests: false,
-		}
-	}
 	dialContext := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, connectionTimeout)
 		defer cancel()
@@ -274,9 +252,9 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		}
 		return conn, nil
 	}
-	// Handshake here rather than via TLSClientConfig so that dial, proxy and
-	// TLS share one ConnectionTimeout, and so that a server that does not
-	// negotiate h2 is rejected instead of net/http falling back to HTTP/1.1.
+	// Handshake here so dial, proxy CONNECT, and TLS share one
+	// ConnectionTimeout, and so a server that does not negotiate h2 fails with
+	// ConnectError instead of falling back to HTTP/1.1.
 	dialTLSContext := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, connectionTimeout)
 		defer cancel()
@@ -316,33 +294,7 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		return tlsConn, nil
 	}
 
-	// Each pooled transport carries one HTTP/2 connection (spreadTransport
-	// adds transports as sessions grow), so limit it to a single dial; without
-	// this, net/http dials once per concurrent request during a cold start.
-	h2cProtocols := new(http.Protocols)
-	h2cProtocols.SetUnencryptedHTTP2(true)
-	h2cTransport := &http.Transport{
-		Protocols:              h2cProtocols,
-		HTTP2:                  newHTTP2Config(),
-		MaxResponseHeaderBytes: http2MaxHeaderListSize,
-		IdleConnTimeout:        http2IdleConnTimeout,
-		MaxConnsPerHost:        1,
-		DialContext:            dialContext,
-	}
-
-	httpsProtocols := new(http.Protocols)
-	httpsProtocols.SetHTTP2(true)
-	httpsTransport := &http.Transport{
-		Protocols:              httpsProtocols,
-		HTTP2:                  newHTTP2Config(),
-		MaxResponseHeaderBytes: http2MaxHeaderListSize,
-		IdleConnTimeout:        http2IdleConnTimeout,
-		MaxConnsPerHost:        1,
-		TLSClientConfig:        tlsConfig,
-		DialTLSContext:         dialTLSContext,
-	}
-
-	return &schemeAwareTransport{https: httpsTransport, h2c: h2cTransport}
+	return newH2PoolTransport(dialContext, dialTLSContext, connectionTimeout)
 }
 
 // FromEnv creates a client from the S2_ACCESS_TOKEN, S2_ACCOUNT_ENDPOINT and
@@ -353,11 +305,11 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 func FromEnv(opts *ClientOptions) (*Client, error) {
 	token := os.Getenv(envAccessToken)
 	if token == "" {
-		return nil, newValidationError(envAccessToken + " must be set")
+		return nil, fromEnvOp.fail(newValidationError(envAccessToken+" must be set"), 0)
 	}
-	endpoints, err := EndpointsFromEnv()
+	endpoints, err := endpointsFromEnv()
 	if err != nil {
-		return nil, err
+		return nil, fromEnvOp.fail(err, 0)
 	}
 	var merged ClientOptions
 	if opts != nil {
@@ -365,11 +317,11 @@ func FromEnv(opts *ClientOptions) (*Client, error) {
 	}
 	if endpoints != nil {
 		if merged.Endpoints != nil {
-			return nil, newValidationError("Endpoints must not be set when " + envAccountEndpoint + " and " + envBasinEndpoint + " are set")
+			return nil, fromEnvOp.fail(newValidationError("Endpoints must not be set when "+envAccountEndpoint+" and "+envBasinEndpoint+" are set"), 0)
 		}
 		merged.Endpoints = endpoints
 	}
-	return New(token, &merged)
+	return newClient(token, &merged, fromEnvOp)
 }
 
 // Create a new BasinClient.
@@ -464,6 +416,9 @@ var moduleVersion = func() string {
 // caller and stay open.
 func (c *Client) Close() error {
 	c.life.close()
+	if c.streamingClient != nil {
+		c.streamingClient.CloseIdleConnections()
+	}
 	return nil
 }
 

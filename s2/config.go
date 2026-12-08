@@ -164,8 +164,13 @@ func validateHost(host string, placeholder bool) error {
 		}
 		return nil
 	}
-	if len(name) > 253 {
-		return fmt.Errorf("host is longer than 253 characters")
+	maxLen := 253
+	if placeholder {
+		// The shortest valid basin name is 8 bytes plus its separating dot.
+		maxLen = 253 - 9
+	}
+	if len(name) > maxLen {
+		return fmt.Errorf("host is longer than %d characters", maxLen)
 	}
 	for _, label := range labels {
 		if label == "" || len(label) > 63 {
@@ -178,10 +183,20 @@ func validateHost(host string, placeholder bool) error {
 	return nil
 }
 
+var endpointsFromEnvOp = opScope{operation: "endpoints_from_env", readOnly: true}
+
 // EndpointsFromEnv reads S2_ACCOUNT_ENDPOINT and S2_BASIN_ENDPOINT, treating
 // empty variables as unset. It returns nil when neither is set, and fails
 // with a [ValidationError] when only one is.
 func EndpointsFromEnv() (*Endpoints, error) {
+	endpoints, err := endpointsFromEnv()
+	if err != nil {
+		return nil, endpointsFromEnvOp.fail(err, 0)
+	}
+	return endpoints, nil
+}
+
+func endpointsFromEnv() (*Endpoints, error) {
 	account := os.Getenv(envAccountEndpoint)
 	basin := os.Getenv(envBasinEndpoint)
 	if account == "" && basin == "" {

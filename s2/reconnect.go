@@ -34,7 +34,7 @@ func (a *advisedReconnects) shouldReconnect(now time.Time) bool {
 }
 
 func (a *advisedReconnects) isRecent(now time.Time) bool {
-	return !a.last.IsZero() && now.Sub(a.last) <= advisedReconnectIdle
+	return !a.last.IsZero() && now.Sub(a.last) < advisedReconnectIdle
 }
 
 func isServerDraining(err error) bool {
