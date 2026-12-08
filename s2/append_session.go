@@ -1365,6 +1365,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	if !endsIdleAttemptWithError(err) && r.endedIdle(failedSession) {
 		// Nothing sent on this request is unacked, so nothing failed; queued
 		// batches go out on a new request (spec T9).
+		r.resetInflightAttemptStarts()
 		logDebug(r.streamClient.logger, "append session idle request ended",
 			"stream", string(r.streamClient.name),
 			"error", err)

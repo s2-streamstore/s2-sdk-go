@@ -651,7 +651,7 @@ func (t *spreadTransport) acquire(ctx context.Context, scheme, origin, addr stri
 			}
 		}
 		if dial == nil {
-			dialCtx, cancel := context.WithCancel(context.Background())
+			dialCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 			dial = &pendingDial{
 				done:    make(chan struct{}),
 				cancel:  cancel,

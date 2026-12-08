@@ -116,32 +116,34 @@ func (o *ticketOutcome[T]) await(ctx context.Context, ch <-chan *T) (*T, error) 
 	select {
 	case <-o.settled:
 		return o.value, nil
+	default:
+	}
+	select {
 	case value, ok := <-ch:
 		if ok {
 			o.value = value
 			close(o.settled)
 			return o.value, nil
 		}
+		// Another await received the value and is closing o.settled.
+		<-o.settled
+		return o.value, nil
 	default:
 	}
 	select {
 	case <-o.settled:
+		return o.value, nil
 	case value, ok := <-ch:
 		if ok {
 			o.value = value
 			close(o.settled)
-			break
+			return o.value, nil
 		}
-		// Another await received the outcome; wait until it is recorded.
-		select {
-		case <-o.settled:
-		case <-ctx.Done():
-			return nil, newAbortedError(ctx.Err())
-		}
+		<-o.settled
+		return o.value, nil
 	case <-ctx.Done():
 		return nil, newAbortedError(ctx.Err())
 	}
-	return o.value, nil
 }
 
 var newFenceCommandRecordOp = opScope{operation: "new_fence_command_record", readOnly: true}
