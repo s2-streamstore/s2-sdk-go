@@ -51,6 +51,13 @@ func isHotServer(err error) bool {
 		s2Err.Code == "hot_server"
 }
 
+// shouldRetireConnection reports whether err should retire the attempt's
+// pooled connection for new requests without disturbing sibling streams
+// (spec T6, T7).
 func shouldRetireConnection(err error) bool {
-	return isServerDraining(err) || isHotServer(err)
+	if isServerDraining(err) || isHotServer(err) {
+		return true
+	}
+	var timeoutErr *TimeoutError
+	return errors.As(err, &timeoutErr)
 }

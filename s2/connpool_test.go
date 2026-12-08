@@ -1102,84 +1102,184 @@ func (c *writeTrackingConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// A request whose context ends returns at once, even while another write on
-// its connection is blocked on a server that stopped reading. The blocked
-// write holds the connection's write lock until the socket drains, so the
-// pool must not wait on that lock to choose a connection or to evict one.
+// A request whose timeout expires returns on time even while another write on
+// its connection is blocked on a server that stopped reading, retires the
+// stalled connection without closing the active sibling stream, and succeeds on
+// a fresh connection on retry.
 //
-// spec: r1 T7, T7b
+// spec: r1 C13c, T7, T7b
 func TestStreamingTransportDoesNotWaitOnStalledWrite(t *testing.T) {
 	ln := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
+	var getAttemptsMu sync.Mutex
+	var getAttempts []string
 	srv := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			getAttemptsMu.Lock()
+			getAttempts = append(getAttempts, r.Header.Get("s2-attempt"))
+			getAttemptsMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tail":{"seq_num":42,"timestamp":7}}`))
+			return
+		}
 		_, _ = io.Copy(io.Discard, r.Body)
 	})}
-	go func() { _ = srv.Serve(ln) }()
-
-	server := &stallableConn{waiting: make(chan struct{}), resume: make(chan struct{})}
-	var client *writeTrackingConn
-	rt := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
-	rt.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
-		if server.Conn != nil {
-			return nil, errors.New("unexpected second dial")
-		}
-		clientEnd, serverEnd := net.Pipe()
-		server.Conn = serverEnd
-		client = &writeTrackingConn{Conn: clientEnd}
-		select {
-		case ln.conns <- server:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		return client, nil
-	}
-	var requests sync.WaitGroup
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = srv.Serve(ln)
+	}()
 	defer func() {
-		close(server.resume)
-		requests.Wait()
-		rt.CloseIdleConnections()
 		_ = srv.Close()
+		<-serveDone
 	}()
 
-	roundTrip := func(ctx context.Context, body io.Reader) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://pipe/", body)
-		if err != nil {
-			return err
+	client, err := New("test-token", &ClientOptions{
+		Endpoints: &Endpoints{
+			Account: "http://pipe",
+			Basin:   "http://pipe",
+		},
+		RequestTimeout: 100 * time.Millisecond,
+		RetryConfig: &RetryConfig{
+			MaxAttempts:  2,
+			MinBaseDelay: Ptr(time.Millisecond),
+			MaxBaseDelay: Ptr(time.Millisecond),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := &stallableConn{waiting: make(chan struct{}), resume: make(chan struct{})}
+	var resumeOnce sync.Once
+	resumeServer := func() { resumeOnce.Do(func() { close(server.resume) }) }
+	conn1Closed := make(chan struct{})
+	var conn1Client *writeTrackingConn
+	var dials atomic.Int32
+
+	pool := client.streamingClient.Transport.(userAgentRoundTripper).base.(*spreadTransport)
+	pool.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		n := dials.Add(1)
+		if n > 2 {
+			return nil, errors.New("unexpected third dial")
 		}
-		resp, err := rt.RoundTrip(req)
-		if err == nil {
+		clientEnd, serverEnd := net.Pipe()
+		srvConn := serverEnd
+		cliConn := clientEnd
+		if n == 1 {
+			server.Conn = serverEnd
+			srvConn = server
+			conn1Client = &writeTrackingConn{Conn: &closeNotifyConn{Conn: clientEnd, closed: conn1Closed}}
+			cliConn = conn1Client
+		}
+		select {
+		case ln.conns <- srvConn:
+		case <-ctx.Done():
+			_ = clientEnd.Close()
+			_ = serverEnd.Close()
+			return nil, ctx.Err()
+		}
+		return cliConn, nil
+	}
+
+	var requests sync.WaitGroup
+	stalledCtx, cancelStalled := context.WithCancel(context.Background())
+	defer func() {
+		cancelStalled()
+		resumeServer()
+		requests.Wait()
+		_ = client.Close()
+	}()
+
+	stream := client.Basin("test-basin").Stream("test-stream")
+	wantTail := StreamPosition{SeqNum: 42, Timestamp: 7}
+	gotTail, err := stream.CheckTail(context.Background())
+	if err != nil {
+		t.Fatalf("warm-up check tail: %v", err)
+	}
+	if gotTail != wantTail {
+		t.Fatalf("warm-up tail = %+v, want %+v", gotTail, wantTail)
+	}
+
+	// Block writes on the first connection so its write lock is held.
+	server.stalled.Store(true)
+	siblingErr := make(chan error, 1)
+	requests.Go(func() {
+		req, reqErr := http.NewRequestWithContext(stalledCtx, http.MethodPost, "http://pipe/", bytes.NewReader(make([]byte, 1<<20)))
+		if reqErr != nil {
+			siblingErr <- reqErr
+			return
+		}
+		resp, rtErr := pool.RoundTrip(req)
+		if rtErr == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 		}
-		return err
+		siblingErr <- rtErr
+	})
+	select {
+	case <-server.waiting:
+	case err := <-siblingErr:
+		t.Fatalf("sibling stream ended before stalling: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not stall on sibling write")
 	}
-	if err := roundTrip(context.Background(), nil); err != nil {
-		t.Fatalf("first request: %v", err)
-	}
-
-	server.stalled.Store(true)
-	stalledCtx, cancelStalled := context.WithCancel(context.Background())
-	defer cancelStalled()
-	requests.Go(func() { _ = roundTrip(stalledCtx, bytes.NewReader(make([]byte, 1<<20))) })
-	// Wait until the server has stopped reading and a write is blocked.
-	<-server.waiting
-	for deadline := time.Now().Add(2 * time.Second); client.writing.Load() == 0; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(2 * time.Second); conn1Client.writing.Load() == 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no write blocked on the stalled server")
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	// Attempt 1 hits the stalled connection, times out on schedule, and
+	// retires it; attempt 2 dials a fresh connection and succeeds.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	done := make(chan error, 1)
-	requests.Go(func() { done <- roundTrip(ctx, nil) })
+	type tailResult struct {
+		pos StreamPosition
+		err error
+	}
+	done := make(chan tailResult, 1)
+	requests.Go(func() {
+		pos, err := stream.CheckTail(ctx)
+		done <- tailResult{pos: pos, err: err}
+	})
 	select {
-	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("expected the request to end with its context, got %v", err)
+	case res := <-done:
+		if res.err != nil {
+			t.Fatalf("check tail while sibling write stalled: %v", res.err)
+		}
+		if res.pos != wantTail {
+			t.Fatalf("tail = %+v, want %+v", res.pos, wantTail)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("request did not return after its context ended")
+		t.Fatal("check tail did not return on time while sibling write stalled")
+	}
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("dials = %d, want 2 after retiring timed-out connection", got)
+	}
+	getAttemptsMu.Lock()
+	attempts := append([]string(nil), getAttempts...)
+	getAttemptsMu.Unlock()
+	if len(attempts) != 2 || attempts[0] != "1" || attempts[1] != "2" {
+		t.Fatalf("observed GET s2-attempt headers = %v, want [1 2]", attempts)
+	}
+	select {
+	case <-conn1Closed:
+		t.Fatal("retiring timed-out connection closed active sibling stream")
+	default:
+	}
+
+	// Unblocking the server lets the sibling stream finish, after which the
+	// retired connection closes immediately.
+	resumeServer()
+	requests.Wait()
+	if err := <-siblingErr; err != nil {
+		t.Fatalf("sibling stream failed after connection retired: %v", err)
+	}
+	select {
+	case <-conn1Closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retired connection did not close after its last stream ended")
 	}
 }

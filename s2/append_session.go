@@ -1698,8 +1698,10 @@ func (r *AppendSession) endOnAckTimeout(session *transportAppendSession) bool {
 	r.sessionMu.Unlock()
 	r.inflightMu.RUnlock()
 
-	// The attempt is over even while batches still reference it. Closing it
-	// also unblocks a write stalled on it.
+	// Retire the timed-out connection for new requests without disturbing
+	// sibling streams (spec T7). The attempt is over even while batches still
+	// reference it; closing it also unblocks a write stalled on it.
+	session.poisonCapture.poison()
 	session.Close()
 
 	elapsed := now.Sub(attemptStart)

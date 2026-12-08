@@ -108,7 +108,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	reqCtx, done := withRequestTimeout(ctx, h.requestTimeout, h.connectionTimeout)
 	defer done()
 	// On the session pool, record which connection serves the request so a
-	// server_draining or hot_server response can retire it (spec T6c).
+	// server_draining, hot_server, or timeout can retire it (spec T6c, T7).
 	reqCtx, connection := capturePoisonHandle(reqCtx)
 	req, err := http.NewRequestWithContext(reqCtx, method, url, reqBody)
 	if err != nil {
@@ -145,9 +145,13 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	if err != nil {
 		logDebug(h.logger, "s2 http perform error", "error", err, "method", method, "path", path)
 		if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
+			if shouldRetireConnection(timeoutErr) {
+				connection.poison()
+			}
 			return nil, timeoutErr
 		}
 		if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
+			connection.poison()
 			return nil, timeoutErr
 		}
 		return nil, transportError(reqCtx, err, "request")
@@ -158,7 +162,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := parseHTTPError(resp)
-		if shouldRetireConnection(apiErr) {
+		if shouldRetireConnection(apiErr) || errors.Is(context.Cause(reqCtx), errRequestTimedOut) {
 			connection.poison()
 		}
 		logDebug(h.logger, "s2 http error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
@@ -173,9 +177,13 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		if err != nil {
 			logDebug(h.logger, "s2 http read response error", "error", err, "method", method, "path", path)
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
+				if shouldRetireConnection(timeoutErr) {
+					connection.poison()
+				}
 				return nil, timeoutErr
 			}
 			if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
+				connection.poison()
 				return nil, timeoutErr
 			}
 			return nil, makeConnectionLostError(err, "response body read")
@@ -248,7 +256,7 @@ func (h *httpClient) requestProto(
 	reqCtx, done := withRequestTimeout(ctx, h.requestTimeout, h.connectionTimeout)
 	defer done()
 	// On the session pool, record which connection serves the request so a
-	// server_draining or hot_server response can retire it (spec T6c).
+	// server_draining, hot_server, or timeout can retire it (spec T6c, T7).
 	reqCtx, connection := capturePoisonHandle(reqCtx)
 	req, err := http.NewRequestWithContext(reqCtx, method, url, reqBody)
 	if err != nil {
@@ -288,9 +296,13 @@ func (h *httpClient) requestProto(
 	if err != nil {
 		logDebug(h.logger, "s2 http proto perform error", "error", err, "method", method, "path", path)
 		if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
+			if shouldRetireConnection(timeoutErr) {
+				connection.poison()
+			}
 			return timeoutErr
 		}
 		if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
+			connection.poison()
 			return timeoutErr
 		}
 		return transportError(reqCtx, err, "request")
@@ -301,7 +313,7 @@ func (h *httpClient) requestProto(
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := parseHTTPError(resp)
-		if shouldRetireConnection(apiErr) {
+		if shouldRetireConnection(apiErr) || errors.Is(context.Cause(reqCtx), errRequestTimedOut) {
 			connection.poison()
 		}
 		logDebug(h.logger, "s2 http proto error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
@@ -315,9 +327,13 @@ func (h *httpClient) requestProto(
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
+				if shouldRetireConnection(timeoutErr) {
+					connection.poison()
+				}
 				return timeoutErr
 			}
 			if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
+				connection.poison()
 				return timeoutErr
 			}
 			return makeConnectionLostError(err, "response body read")
