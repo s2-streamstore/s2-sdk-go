@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/net/http2"
 )
 
 // S2Error is implemented by every error the SDK returns. To check
@@ -656,7 +658,9 @@ type ConnectionLostError struct {
 	Message string
 	cause   error
 	call    errorContext
-	// unsent is set when the append session had no batch in flight.
+	// unsent is set when the request could not have been processed by the
+	// server, such as a pre-send connection failure, REFUSED_STREAM, or an
+	// append session with no batch in flight.
 	unsent bool
 }
 
@@ -674,9 +678,9 @@ func (e *ConnectionLostError) IsRetryable() bool {
 	return true
 }
 
-// HasNoSideEffects is false unless the call was read-only, or an append
-// session had no batch in flight: otherwise the server may have processed
-// the request.
+// HasNoSideEffects is false unless the call was read-only, the request was
+// rejected before the server could act on it, or an append session had no
+// batch in flight: otherwise the server may have processed the request.
 func (e *ConnectionLostError) HasNoSideEffects() bool {
 	return e.call.op.readOnly || e.unsent
 }
@@ -689,6 +693,34 @@ func makeConnectionLostError(err error, context string) *ConnectionLostError {
 		message = fmt.Sprintf("%s: %v", message, err)
 	}
 	return &ConnectionLostError{Message: message, cause: err}
+}
+
+// isUnprocessedStreamError reports whether the peer rejected an HTTP/2 stream
+// before processing any of the request (RFC 9113 §6.8, §8.7): a REFUSED_STREAM
+// reset or a GOAWAY whose last stream ID precedes this stream (spec Terms, E3).
+func isUnprocessedStreamError(err error) bool {
+	var streamErr http2.StreamError
+	if errors.As(err, &streamErr) && streamErr.Code == http2.ErrCodeRefusedStream {
+		return true
+	}
+	var streamErrPtr *http2.StreamError
+	if errors.As(err, &streamErrPtr) && streamErrPtr != nil && streamErrPtr.Code == http2.ErrCodeRefusedStream {
+		return true
+	}
+	if err != nil {
+		msg := err.Error()
+		// net/http's bundled HTTP/2 client uses an unexported http2StreamError
+		// type, and both net/http and x/net/http2 use an unexported sentinel
+		// for GOAWAY on an unprocessed stream.
+		if strings.Contains(msg, "stream error: stream ID ") && strings.Contains(msg, "; REFUSED_STREAM") {
+			return true
+		}
+		if strings.Contains(msg, "http2: Transport received Server's graceful shutdown GOAWAY") ||
+			strings.Contains(msg, "http2: Transport received GOAWAY from server ErrCode:") {
+			return true
+		}
+	}
+	return false
 }
 
 // transportError classifies an error from sending a request with reqCtx or
@@ -704,6 +736,9 @@ func transportError(reqCtx context.Context, err error, context string) error {
 	}
 	if isConnectError(err) || failedConnecting(reqCtx) {
 		return &ConnectError{Message: fmt.Sprintf("failed to connect during %s: %v", context, err), cause: err}
+	}
+	if isUnprocessedStreamError(err) {
+		return &ConnectionLostError{Message: fmt.Sprintf("connection lost during %s: %v", context, err), cause: err, unsent: true}
 	}
 	return makeConnectionLostError(err, context)
 }

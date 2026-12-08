@@ -537,3 +537,275 @@ func TestAppendSessionIgnoresLateAckAfterIdleClose(t *testing.T) {
 		}
 	})
 }
+
+// When a 200 OK append response is being read and writing the next batch fails
+// after all earlier batches were acked, readAcks waits for readAcksLoop to
+// decode a buffered malformed frame and fails the session with ProtocolError
+// instead of closing the response early and retrying.
+//
+// spec: r1 A3, T9
+func TestAppendSessionReadAcksDeliversProtocolErrorWhenSendFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ackBytes, err := proto.Marshal(&pb.AppendAck{
+			Start: &pb.StreamPosition{SeqNum: 0},
+			End:   &pb.StreamPosition{SeqNum: 1},
+			Tail:  &pb.StreamPosition{SeqNum: 1},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var attempts atomic.Int32
+		respPR, respPW := io.Pipe()
+		releaseMalformed := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseMalformed) }) }
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if attempts.Add(1) > 1 {
+				_ = req.Body.Close()
+				return nil, errors.New("unexpected retry after protocol error")
+			}
+			go func() {
+				// Read Batch 1 frame from req.Body, ack it, then close req.Body
+				// so Batch 2's write fails before resp.Body delivers a malformed
+				// frame.
+				fr := framing.NewFrameReader(req.Body)
+				if _, err := fr.ReadFrame(); err != nil {
+					_ = respPW.Close()
+					return
+				}
+				_, _ = respPW.Write(framing.CreateFrame(ackBytes, false, framing.CompressionNone))
+				_ = req.Body.Close()
+
+				<-releaseMalformed
+				// Invalid frame flags (reserved compression bits = 3) -> ErrMalformedFrame.
+				_, _ = respPW.Write([]byte{0, 0, 1, 0x60})
+				_ = respPW.Close()
+			}()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       respPR,
+				Request:    req,
+			}, nil
+		})
+		defer respPW.Close()
+
+		stream := newFrameServedStreamClient(rt)
+		stream.basinClient.requestTimeout = 5 * time.Second
+		retryConfig := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		defer release()
+
+		t1, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := t1.Ack(ctx); err != nil {
+			t.Fatalf("first batch failed: %v", err)
+		}
+
+		t2, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("b")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Let Batch 2 hit the closed req.Body and deliver sendFailedCh to readAcks.
+		synctest.Wait()
+		release()
+
+		_, err = t2.Ack(ctx)
+		var closedErr *SessionClosedError
+		if !errors.As(err, &closedErr) {
+			t.Fatalf("unsent second batch got %T (%v), want SessionClosedError wrapping ProtocolError", err, err)
+		}
+		var protoErr *ProtocolError
+		if !errors.As(closedErr.Failure(), &protoErr) {
+			t.Fatalf("SessionClosedError.Failure() = %T (%v), want ProtocolError", closedErr.Failure(), closedErr.Failure())
+		}
+		if closeErr := session.Close(); !errors.As(closeErr, &protoErr) {
+			t.Fatalf("session.Close() = %T (%v), want ProtocolError", closeErr, closeErr)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("attempts = %d, want 1", got)
+		}
+	})
+}
+
+// When sendStopped is already set on a live 200 OK response and a new batch is
+// submitted while the response hangs open, ensureHeadAckTimer starts the T7c
+// ack timer so the session fails with TimeoutError instead of hanging forever.
+//
+// spec: r1 T7c, T9
+func TestAppendSessionHungResponseAfterSendStoppedTimesOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ackBytes, err := proto.Marshal(&pb.AppendAck{
+			Start: &pb.StreamPosition{SeqNum: 0},
+			End:   &pb.StreamPosition{SeqNum: 1},
+			Tail:  &pb.StreamPosition{SeqNum: 1},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		const requestTimeout = 2 * time.Second
+		respPR, respPW := io.Pipe()
+		defer respPW.Close()
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			go func() {
+				fr := framing.NewFrameReader(req.Body)
+				if _, err := fr.ReadFrame(); err != nil {
+					_ = respPW.Close()
+					return
+				}
+				_, _ = respPW.Write(framing.CreateFrame(ackBytes, false, framing.CompressionNone))
+				_ = req.Body.Close()
+				// Intentionally leave respPW open until the test or request
+				// context cancels.
+				<-req.Context().Done()
+				_ = respPW.Close()
+			}()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       respPR,
+				Request:    req,
+			}, nil
+		})
+
+		stream := newFrameServedStreamClient(rt)
+		stream.basinClient.requestTimeout = requestTimeout
+		retryConfig := &RetryConfig{MaxAttempts: 1}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+
+		t1, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := t1.Ack(ctx); err != nil {
+			t.Fatalf("first batch failed: %v", err)
+		}
+
+		// Stop sending while the session is idle on the open 200 response, then
+		// submit a fresh untimed batch; ensureHeadAckTimer must arm T7c.
+		session.sessionMu.RLock()
+		cur := session.currentSession
+		session.sessionMu.RUnlock()
+		cur.failSend(io.ErrClosedPipe)
+		synctest.Wait()
+
+		start := time.Now()
+		t2, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("b")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = t2.Ack(ctx)
+		var closedErr *SessionClosedError
+		if !errors.As(err, &closedErr) {
+			t.Fatalf("unsent second batch got %T (%v), want SessionClosedError wrapping TimeoutError", err, err)
+		}
+		var timeoutErr *TimeoutError
+		if !errors.As(closedErr.Failure(), &timeoutErr) {
+			t.Fatalf("SessionClosedError.Failure() = %T (%v), want TimeoutError", closedErr.Failure(), closedErr.Failure())
+		}
+		if elapsed := time.Since(start); elapsed != requestTimeout {
+			t.Fatalf("timed out after %v, want %v", elapsed, requestTimeout)
+		}
+	})
+}
+
+type hookWriteCloser struct {
+	onWrite func()
+	onClose func()
+}
+
+func (h *hookWriteCloser) Write(p []byte) (int, error) {
+	if h.onWrite != nil {
+		h.onWrite()
+	}
+	return len(p), nil
+}
+
+func (h *hookWriteCloser) Close() error {
+	if h.onClose != nil {
+		h.onClose()
+	}
+	return nil
+}
+
+// Claiming a failed attempt with a definite non-abort error (such as
+// server_draining) settles that attempt atomically with claiming it, so a
+// concurrent abort settles already-rejected batches with definite
+// SessionClosedError instead of indefinite AbortedError.
+//
+// spec: r1 A6a
+func TestAppendSessionDefiniteErrorSettledBeforeAbort(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, abort := context.WithCancel(context.Background())
+		defer abort()
+
+		retryConfig := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+		stream := newTestStreamClientForAppend(retryConfig)
+		written := make(chan struct{}, 1)
+		var session *AppendSession
+		var transport *transportAppendSession
+		var closeOnce sync.Once
+		stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+			transport = newTransportSession(stream, &hookWriteCloser{
+				onWrite: func() {
+					select {
+					case written <- struct{}{}:
+					default:
+					}
+				},
+				onClose: func() {
+					// Runs inside failedSession.Close() right after
+					// handleSessionError claims the attempt and before
+					// handleClaimedSessionError runs.
+					closeOnce.Do(func() {
+						abort()
+						<-session.closeDone
+					})
+				},
+			})
+			return transport, nil
+		}
+
+		var err error
+		session, err = stream.AppendSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+
+		ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-written
+
+		transport.errorsCh <- &ServerError{Status: http.StatusServiceUnavailable, Code: "server_draining", Message: "draining"}
+
+		_, err = ticket.Ack(context.Background())
+		var closedErr *SessionClosedError
+		if !errors.As(err, &closedErr) {
+			t.Fatalf("batch got %T (%v), want definite SessionClosedError", err, err)
+		}
+		if !hasNoSideEffects(err) {
+			t.Fatalf("batch error %v has HasNoSideEffects() == false, want true", err)
+		}
+	})
+}

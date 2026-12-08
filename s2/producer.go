@@ -139,7 +139,7 @@ func (p *Producer) Submit(ctx context.Context, record AppendRecord) (*RecordTick
 
 func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTicket, error) {
 	if !p.IsOpen() {
-		return nil, p.closedError()
+		return nil, p.closedAfterSessionEnd()
 	}
 	// Checked before copying, so an oversized record is rejected without
 	// being copied.
@@ -169,13 +169,19 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	if prev != nil {
 		select {
 		case <-prev:
+		case <-p.stop.Done():
+			go func() { <-prev; close(done) }()
+			return nil, p.closedAfterSessionEnd()
+		case <-p.session.pumpCtx.Done():
+			go func() { <-prev; close(done) }()
+			return nil, p.closedAfterSessionEnd()
 		case <-ctx.Done():
 			// The next Submit still waits for the ones before this one.
 			go func() { <-prev; close(done) }()
+			if p.session.pumpCtx.Err() != nil || p.stop.Err() != nil || p.session.closing.Load() {
+				return nil, p.closedAfterSessionEnd()
+			}
 			return nil, newAbortedSubmitError(ctx.Err())
-		case <-p.stop.Done():
-			go func() { <-prev; close(done) }()
-			return nil, p.closedError()
 		}
 	}
 	defer close(done)
@@ -184,10 +190,19 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 		return nil, err
 	}
 	p.mu.Lock()
+	// The session may have been aborted while this Submit waited, before
+	// runPump recorded its failure. Release p.mu before waiting for pumpDone
+	// so afterClose cannot deadlock and endLocked never runs before the
+	// session records its failure.
+	if !p.closing && !p.closed && p.session.pumpCtx.Err() != nil {
+		p.mu.Unlock()
+		p.session.capacity.release(size)
+		return nil, p.closedAfterSessionEnd()
+	}
 	defer p.mu.Unlock()
-	// The session may have failed or been aborted while this Submit waited,
-	// before the Producer heard of it.
-	if !p.closing && !p.session.IsOpen() {
+	// Only close from session.closing (never pumpCtx alone): failAllInflightLocked
+	// records session.failure before setting closing.
+	if !p.closing && p.session.closing.Load() {
 		p.endLocked()
 	}
 	if p.closing || p.closed {
@@ -209,23 +224,52 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	return p.acceptLocked(record, uint64(size)), nil
 }
 
+// closedAfterSessionEnd ensures a Producer whose session has closed, failed,
+// or been aborted has recorded its failure before returning
+// SessionClosedError (spec A4c, A8b, A8c, E6). Caller must not hold p.mu.
+func (p *Producer) closedAfterSessionEnd() error {
+	for {
+		pumpStopped := false
+		if p.session.pumpCtx.Err() != nil {
+			p.session.startPump()
+			<-p.session.pumpDone
+			pumpStopped = true
+		}
+		p.mu.Lock()
+		if !pumpStopped && p.session.pumpCtx.Err() != nil {
+			// Aborted between the outer check and acquiring p.mu; wait for
+			// pumpDone outside p.mu so endLocked never runs before the
+			// session records its failure.
+			p.mu.Unlock()
+			continue
+		}
+		if p.session.closing.Load() && (!p.closing || pumpStopped || p.session.failureSoFar() != nil) {
+			p.endLocked()
+		}
+		err := p.closedErrorLocked()
+		p.mu.Unlock()
+		return err
+	}
+}
+
 // reserve waits for size bytes of the session's capacity.
 func (p *Producer) reserve(ctx context.Context, size int64) error {
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopWaiting := context.AfterFunc(p.stop, cancel)
 	defer stopWaiting()
+	stopOnAbort := context.AfterFunc(p.session.pumpCtx, cancel)
+	defer stopOnAbort()
 	err := p.session.capacity.reserve(waitCtx, size)
 	if err == nil {
 		return nil
 	}
-	if p.stop.Err() == nil && !isSessionClosed(err) {
+	if p.stop.Err() == nil && p.session.pumpCtx.Err() == nil && !isSessionClosed(err) {
 		return err
 	}
 	// The Producer is closing, or its session failed or was aborted. Wait
 	// until the Producer has recorded its failure.
-	<-p.stop.Done()
-	return p.closedError()
+	return p.closedAfterSessionEnd()
 }
 
 // fitsLocked reports whether a record of size bytes fits in the partial
@@ -456,12 +500,6 @@ func (p *Producer) Close() error {
 	return p.closeErr
 }
 
-func (p *Producer) closedError() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.closedErrorLocked()
-}
-
 // closedErrorLocked reports a call the Producer won't handle, with its
 // failure so far (spec E6). Caller must hold mu.
 func (p *Producer) closedErrorLocked() error {
@@ -473,7 +511,7 @@ func (p *Producer) closedErrorLocked() error {
 func (p *Producer) IsOpen() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return !p.closing && !p.closed
+	return !p.closing && !p.closed && p.session.IsOpen()
 }
 
 // UnackedBytes returns the metered bytes of accepted records that await an

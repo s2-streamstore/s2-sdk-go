@@ -183,6 +183,11 @@ func (r *AppendSession) afterClose(f func()) {
 // [ValidationError] if MatchSeqNum plus the number of records would exceed
 // the largest uint64.
 func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket, error) {
+	if r.pumpCtx.Err() != nil {
+		r.startPump()
+		<-r.pumpDone
+		return nil, r.sessionClosedError()
+	}
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
 	}
@@ -214,6 +219,11 @@ func (r *AppendSession) Submit(ctx context.Context, input *AppendInput) (*Ticket
 // in submit order now, and the returned future resolves once it is accepted.
 // The session keeps input, so the caller must not change it.
 func (r *AppendSession) submitAsync(input *AppendInput) (*submitFuture, error) {
+	if r.pumpCtx.Err() != nil {
+		r.startPump()
+		<-r.pumpDone
+		return nil, r.sessionClosedError()
+	}
 	if r.closing.Load() {
 		return nil, r.sessionClosedError()
 	}
@@ -395,7 +405,7 @@ func (r *AppendSession) Close() error {
 // IsOpen reports whether the session accepts new batches: true until Close
 // is called or the session fails or is aborted.
 func (r *AppendSession) IsOpen() bool {
-	return !r.closing.Load()
+	return !r.closing.Load() && r.pumpCtx.Err() == nil
 }
 
 // UnackedBytes returns the metered bytes of accepted batches that await an
@@ -455,6 +465,15 @@ func (r *AppendSession) enqueueReservedEntry(input *AppendInput, size int64) (*i
 	}
 
 	r.inflightMu.Lock()
+	if r.pumpCtx.Err() != nil {
+		// The session was aborted before the pump marked it closing: ensure
+		// the pump runs and records any failure before reporting
+		// SessionClosedError (spec A4c, A8c).
+		r.startPump()
+		r.inflightMu.Unlock()
+		<-r.pumpDone
+		return nil, r.sessionClosedError()
+	}
 	if r.closing.Load() {
 		r.inflightMu.Unlock()
 		return nil, r.sessionClosedError()
@@ -599,6 +618,27 @@ func (r *AppendSession) headTimeoutDeadline() time.Time {
 		return time.Time{}
 	}
 	return head.attemptStart.Add(head.requestTimeout)
+}
+
+// ensureHeadAckTimer starts the ack timer for the oldest pending batch once
+// session's 200 response has begun if it is not yet timed (spec T7c).
+func (r *AppendSession) ensureHeadAckTimer(session *transportAppendSession) {
+	if session.awaitingResponse.Load() {
+		return
+	}
+	started := false
+	r.inflightMu.Lock()
+	r.sessionMu.RLock()
+	current := r.currentSession == session && !session.claimed.Load()
+	r.sessionMu.RUnlock()
+	if current && len(r.inflightQueue) > 0 && r.inflightQueue[0].attemptStart.IsZero() {
+		r.inflightQueue[0].attemptStart = time.Now()
+		started = true
+	}
+	r.inflightMu.Unlock()
+	if started {
+		r.wakeupPump()
+	}
 }
 
 func resetAppendPumpTimer(timer *time.Timer, deadline time.Time) <-chan time.Time {
@@ -800,7 +840,11 @@ func (r *AppendSession) submitInflightBatches() {
 	r.inflightMu.Unlock()
 
 	for _, entry := range entries {
-		if session.holdInputsForReconnect() || session.sendStopped.Load() {
+		if session.sendStopped.Load() {
+			r.ensureHeadAckTimer(session)
+			return
+		}
+		if session.holdInputsForReconnect() {
 			return
 		}
 
@@ -998,22 +1042,6 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 			}
 		}
 	}
-	// Once sending has stopped and everything sent is acked, nothing more
-	// can arrive, so queued batches move to a new request.
-	endIfSendStopped := func() bool {
-		if !session.sendStopped.Load() || r.hasUnackedOnSession(session) {
-			return false
-		}
-		// The server's error, if it has reported one, is how the request
-		// ended.
-		err := session.terminalError()
-		if err == nil {
-			err = errAppendRequestClosed
-		}
-		r.handleSessionError(session, err)
-		return true
-	}
-
 	for {
 		select {
 		case ack, ok := <-acksCh:
@@ -1026,17 +1054,16 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 			if processAck(ack) {
 				return
 			}
-			if endIfSendStopped() {
-				return
+			if session.reading.Load() && session.sendStopped.Load() {
+				r.ensureHeadAckTimer(session)
 			}
 
 		case err := <-session.sendFailedCh():
 			if session.reading.Load() {
-				// The response says how the request ended. The ack timer
-				// bounds the wait for it.
-				if endIfSendStopped() {
-					return
-				}
+				// The response says how the request ended (spec A3, T9).
+				// The T7c ack timer bounds waiting on a hung response once
+				// a pending batch is at the head of the queue.
+				r.ensureHeadAckTimer(session)
 				continue
 			}
 			if drainAcks() {
@@ -1051,6 +1078,9 @@ func (r *AppendSession) readAcks(session *transportAppendSession) {
 			}
 			if r.endOnAckTimeout(session) {
 				return
+			}
+			if session.reading.Load() && session.sendStopped.Load() {
+				r.ensureHeadAckTimer(session)
 			}
 
 		case err, ok := <-session.errorsCh:
@@ -1264,6 +1294,12 @@ func (r *AppendSession) handleSessionError(failedSession *transportAppendSession
 	if claimed {
 		r.currentSession = nil
 		failedSession.claimed.Store(true)
+		if isNoSideEffectsError(err) && !isAbortedOrSessionClosed(err) {
+			// A definite non-abort rejection settles this attempt atomically
+			// with claiming it, so a concurrent abort cannot classify its
+			// already-rejected batches as indefinite (spec A6a).
+			failedSession.settled.Store(true)
+		}
 		r.failuresPending.Add(1)
 	}
 	r.sessionMu.Unlock()
@@ -1452,9 +1488,9 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	// Each pending batch gets the first matching outcome in spec A6a. A batch
 	// may have been appended if an earlier attempt that sent it may have
 	// taken effect, or if this attempt sent it and err is indefinite. Callers
-	// mark the failed request settled only after this returns, and an abort
-	// leaves requests unsettled, so sentOnUnsettledLocked means sent in this
-	// attempt.
+	// mark an indefinite failed request settled only after this returns, and an
+	// abort leaves indefinite requests unsettled, so sentOnUnsettledLocked means
+	// sent in an attempt that may have taken effect.
 	definite := isNoSideEffectsError(err)
 	type settle struct {
 		entry               *inflightEntry

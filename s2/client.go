@@ -104,30 +104,39 @@ func validateAccessToken(token string) error {
 	return nil
 }
 
+var (
+	newClientOp = opScope{operation: "new_client", readOnly: true}
+	fromEnvOp   = opScope{operation: "from_env", readOnly: true}
+)
+
 // New creates a client that authenticates with accessToken. It fails with
 // a [ValidationError] if the token is empty or not a valid HTTP header
 // value, or if any option is invalid.
 func New(accessToken string, opts *ClientOptions) (*Client, error) {
+	return newClient(accessToken, opts, newClientOp)
+}
+
+func newClient(accessToken string, opts *ClientOptions, op opScope) (*Client, error) {
 	if err := validateAccessToken(accessToken); err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	if opts == nil {
 		opts = &ClientOptions{}
 	}
 	if opts.RequestTimeout < 0 {
-		return nil, newValidationError("RequestTimeout must not be negative")
+		return nil, op.fail(newValidationError("RequestTimeout must not be negative"), 0)
 	}
 	if opts.ConnectionTimeout < 0 {
-		return nil, newValidationError("ConnectionTimeout must not be negative")
+		return nil, op.fail(newValidationError("ConnectionTimeout must not be negative"), 0)
 	}
 	switch opts.Compression {
 	case CompressionNone, CompressionGzip, CompressionZstd:
 	default:
-		return nil, newValidationError(fmt.Sprintf("unknown Compression %d", opts.Compression))
+		return nil, op.fail(newValidationError(fmt.Sprintf("unknown Compression %d", opts.Compression)), 0)
 	}
 	retryConfig, err := resolveRetryConfig(defaultRetryConfig, opts.RetryConfig)
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 	endpoints := defaultEndpoints
 	if opts.Endpoints != nil {
@@ -135,7 +144,7 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	}
 	resolved, err := endpoints.resolve()
 	if err != nil {
-		return nil, err
+		return nil, op.fail(err, 0)
 	}
 
 	connectionTimeout := opts.ConnectionTimeout
@@ -296,11 +305,11 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 func FromEnv(opts *ClientOptions) (*Client, error) {
 	token := os.Getenv(envAccessToken)
 	if token == "" {
-		return nil, newValidationError(envAccessToken + " must be set")
+		return nil, fromEnvOp.fail(newValidationError(envAccessToken+" must be set"), 0)
 	}
-	endpoints, err := EndpointsFromEnv()
+	endpoints, err := endpointsFromEnv()
 	if err != nil {
-		return nil, err
+		return nil, fromEnvOp.fail(err, 0)
 	}
 	var merged ClientOptions
 	if opts != nil {
@@ -308,11 +317,11 @@ func FromEnv(opts *ClientOptions) (*Client, error) {
 	}
 	if endpoints != nil {
 		if merged.Endpoints != nil {
-			return nil, newValidationError("Endpoints must not be set when " + envAccountEndpoint + " and " + envBasinEndpoint + " are set")
+			return nil, fromEnvOp.fail(newValidationError("Endpoints must not be set when "+envAccountEndpoint+" and "+envBasinEndpoint+" are set"), 0)
 		}
 		merged.Endpoints = endpoints
 	}
-	return New(token, &merged)
+	return newClient(token, &merged, fromEnvOp)
 }
 
 // Create a new BasinClient.

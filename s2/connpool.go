@@ -583,7 +583,10 @@ func (t *spreadTransport) acquire(ctx context.Context, scheme, origin, addr stri
 				// example by CloseIdleConnections racing this waiter).
 				st := dial.entry.conn.State()
 				if (st.closed || st.closing) && !dial.entry.wasUsed() && !dial.entry.wasRetired() {
-					return nil, false, false, &ConnectError{Message: "connection closed before request could be sent"}
+					return nil, false, false, &ConnectionLostError{
+						Message: "connection closed before request could be sent",
+						unsent:  true,
+					}
 				}
 			}
 		case <-ctx.Done():
@@ -958,12 +961,11 @@ func (t *spreadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				}
 				continue
 			}
-			if connUnusable {
-				if !reused {
-					return fail(&ConnectError{Message: err.Error(), cause: err})
-				}
-				return fail(&ConnectionLostError{Message: err.Error(), cause: err, unsent: true})
+			var s2Err S2Error
+			if errors.As(err, &s2Err) {
+				return fail(err)
 			}
+			return fail(&ConnectionLostError{Message: err.Error(), cause: err, unsent: true})
 		}
 		return fail(err)
 	}

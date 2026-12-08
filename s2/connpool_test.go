@@ -1,6 +1,7 @@
 package s2
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 )
 
 type idleCountingRoundTripper struct {
@@ -1112,4 +1114,346 @@ func (c *closeFailingReader) Read(p []byte) (int, error) {
 func (c *closeFailingReader) Close() error {
 	c.closed.Store(true)
 	return nil
+}
+
+// An HTTP/2 REFUSED_STREAM reset guarantees the server did not process the
+// request, so unary Append under AppendRetryPolicyNoSideEffects retries without
+// tainting a later 412 with IndefiniteAppendError, and AccessTokens.Issue also
+// retries.
+//
+// spec: r1 E3, E4d, E5, T2c, T2d
+func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
+	runH2Server := func(t *testing.T, status string, respBody []byte) (*Client, *atomic.Int32, func()) {
+		t.Helper()
+		var attempts atomic.Int32
+		var wg sync.WaitGroup
+		var connsMu sync.Mutex
+		var serverConns []net.Conn
+
+		client, err := New("test-token", &ClientOptions{
+			Endpoints: &Endpoints{
+				Account: "http://pipe",
+				Basin:   "http://pipe",
+			},
+			RetryConfig: &RetryConfig{
+				MaxAttempts:       2,
+				MinBaseDelay:      Ptr(time.Millisecond),
+				MaxBaseDelay:      Ptr(time.Millisecond),
+				AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool := client.streamingClient.Transport.(userAgentRoundTripper).base.(*spreadTransport)
+		pool.h2cDial = func(_ context.Context, _, _ string) (net.Conn, error) {
+			cConn, sConn := net.Pipe()
+			connsMu.Lock()
+			serverConns = append(serverConns, sConn)
+			connsMu.Unlock()
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer sConn.Close()
+				fr := http2.NewFramer(sConn, sConn)
+				outCh := make(chan func() error, 16)
+				writerDone := make(chan struct{})
+				go func() {
+					defer close(writerDone)
+					for fn := range outCh {
+						if err := fn(); err != nil {
+							_ = sConn.Close()
+							return
+						}
+					}
+				}()
+				defer func() {
+					close(outCh)
+					<-writerDone
+				}()
+				outCh <- func() error { return fr.WriteSettings() }
+
+				var preface [http2ClientPrefaceLen]byte
+				if _, err := io.ReadFull(sConn, preface[:]); err != nil {
+					return
+				}
+				respond := func(streamID uint32) {
+					outCh <- func() error {
+						var hdrBuf bytes.Buffer
+						enc := hpack.NewEncoder(&hdrBuf)
+						_ = enc.WriteField(hpack.HeaderField{Name: ":status", Value: status})
+						_ = enc.WriteField(hpack.HeaderField{Name: "content-type", Value: "application/json"})
+						if err := fr.WriteHeaders(http2.HeadersFrameParam{
+							StreamID:      streamID,
+							BlockFragment: hdrBuf.Bytes(),
+							EndHeaders:    true,
+						}); err != nil {
+							return err
+						}
+						return fr.WriteData(streamID, true, respBody)
+					}
+				}
+				refusedStreams := make(map[uint32]bool)
+				for {
+					f, err := fr.ReadFrame()
+					if err != nil {
+						return
+					}
+					switch f := f.(type) {
+					case *http2.SettingsFrame:
+						if !f.IsAck() {
+							outCh <- func() error { return fr.WriteSettingsAck() }
+						}
+					case *http2.HeadersFrame:
+						streamID := f.StreamID
+						if attempts.Add(1) == 1 {
+							refusedStreams[streamID] = true
+							outCh <- func() error { return fr.WriteRSTStream(streamID, http2.ErrCodeRefusedStream) }
+						} else if f.StreamEnded() {
+							respond(streamID)
+						}
+					case *http2.DataFrame:
+						if f.StreamEnded() && !refusedStreams[f.StreamID] {
+							respond(f.StreamID)
+						}
+					}
+				}
+			}()
+			return cConn, nil
+		}
+
+		cleanup := func() {
+			_ = client.Close()
+			connsMu.Lock()
+			for _, c := range serverConns {
+				_ = c.Close()
+			}
+			connsMu.Unlock()
+			wg.Wait()
+		}
+		return client, &attempts, cleanup
+	}
+
+	t.Run("append retries under noSideEffects and keeps 412 unwrapped", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client, attempts, cleanup := runH2Server(t, "412", []byte(`{"seq_num_mismatch":7}`))
+			defer cleanup()
+
+			_, err := client.Basin("test-basin").Stream("test-stream").Append(context.Background(), &AppendInput{
+				Records: []AppendRecord{{Body: []byte("hello")}},
+			})
+			if got := attempts.Load(); got != 2 {
+				t.Fatalf("attempts = %d, want 2 (REFUSED_STREAM must be retried under noSideEffects)", got)
+			}
+			var indefinite *IndefiniteAppendError
+			if errors.As(err, &indefinite) {
+				t.Fatalf("412 after REFUSED_STREAM must not be wrapped in IndefiniteAppendError: %v", err)
+			}
+			var mismatch *SeqNumMismatchError
+			if !errors.As(err, &mismatch) || mismatch.AssignableSeqNum != 7 {
+				t.Fatalf("got %T (%v), want SeqNumMismatchError(7)", err, err)
+			}
+		})
+	})
+
+	t.Run("access token issue retries on REFUSED_STREAM", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client, attempts, cleanup := runH2Server(t, "201", []byte(`{"access_token":"tok-123"}`))
+			defer cleanup()
+
+			resp, err := client.AccessTokens.Issue(context.Background(), IssueAccessTokenArgs{
+				ID: "my-token",
+			})
+			if err != nil {
+				t.Fatalf("Issue failed after REFUSED_STREAM: %v", err)
+			}
+			if got := attempts.Load(); got != 2 {
+				t.Fatalf("attempts = %d, want 2", got)
+			}
+			if resp.AccessToken != "tok-123" {
+				t.Fatalf("access token = %q, want tok-123", resp.AccessToken)
+			}
+		})
+	})
+
+	t.Run("append retries on stream-1 GOAWAY with LastStreamID 0", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts atomic.Int32
+			var wg sync.WaitGroup
+			var connsMu sync.Mutex
+			var serverConns []net.Conn
+
+			client, err := New("test-token", &ClientOptions{
+				Endpoints: &Endpoints{Account: "http://pipe", Basin: "http://pipe"},
+				RetryConfig: &RetryConfig{
+					MaxAttempts:       2,
+					MinBaseDelay:      Ptr(time.Millisecond),
+					MaxBaseDelay:      Ptr(time.Millisecond),
+					AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = client.Close()
+				connsMu.Lock()
+				for _, c := range serverConns {
+					_ = c.Close()
+				}
+				connsMu.Unlock()
+				wg.Wait()
+			}()
+			pool := client.streamingClient.Transport.(userAgentRoundTripper).base.(*spreadTransport)
+			pool.h2cDial = func(_ context.Context, _, _ string) (net.Conn, error) {
+				cConn, sConn := net.Pipe()
+				connsMu.Lock()
+				serverConns = append(serverConns, sConn)
+				connsMu.Unlock()
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer sConn.Close()
+					fr := http2.NewFramer(sConn, sConn)
+					outCh := make(chan func() error, 16)
+					writerDone := make(chan struct{})
+					go func() {
+						defer close(writerDone)
+						for fn := range outCh {
+							if err := fn(); err != nil {
+								_ = sConn.Close()
+								return
+							}
+						}
+					}()
+					defer func() {
+						close(outCh)
+						<-writerDone
+					}()
+					outCh <- func() error { return fr.WriteSettings() }
+					var preface [http2ClientPrefaceLen]byte
+					if _, err := io.ReadFull(sConn, preface[:]); err != nil {
+						return
+					}
+					respond412 := func(streamID uint32) {
+						outCh <- func() error {
+							var hdrBuf bytes.Buffer
+							enc := hpack.NewEncoder(&hdrBuf)
+							_ = enc.WriteField(hpack.HeaderField{Name: ":status", Value: "412"})
+							_ = enc.WriteField(hpack.HeaderField{Name: "content-type", Value: "application/json"})
+							if err := fr.WriteHeaders(http2.HeadersFrameParam{
+								StreamID:      streamID,
+								BlockFragment: hdrBuf.Bytes(),
+								EndHeaders:    true,
+							}); err != nil {
+								return err
+							}
+							return fr.WriteData(streamID, true, []byte(`{"seq_num_mismatch":9}`))
+						}
+					}
+					goAwaySent := false
+					for {
+						f, err := fr.ReadFrame()
+						if err != nil {
+							return
+						}
+						switch f := f.(type) {
+						case *http2.SettingsFrame:
+							if !f.IsAck() {
+								outCh <- func() error { return fr.WriteSettingsAck() }
+							}
+						case *http2.HeadersFrame:
+							if attempts.Add(1) == 1 {
+								goAwaySent = true
+								outCh <- func() error { return fr.WriteGoAway(0, http2.ErrCodeEnhanceYourCalm, nil) }
+							} else if f.StreamEnded() {
+								respond412(f.StreamID)
+							}
+						case *http2.DataFrame:
+							if f.StreamEnded() && !goAwaySent {
+								respond412(f.StreamID)
+							}
+						}
+					}
+				}()
+				return cConn, nil
+			}
+
+			_, err = client.Basin("test-basin").Stream("test-stream").Append(context.Background(), &AppendInput{
+				Records: []AppendRecord{{Body: []byte("hello")}},
+			})
+			if got := attempts.Load(); got != 2 {
+				t.Fatalf("attempts = %d, want 2 (stream-1 GOAWAY(0) must retry under noSideEffects)", got)
+			}
+			var indefinite *IndefiniteAppendError
+			if errors.As(err, &indefinite) {
+				t.Fatalf("412 after GOAWAY(0) must not be wrapped in IndefiniteAppendError: %v", err)
+			}
+			var mismatch *SeqNumMismatchError
+			if !errors.As(err, &mismatch) || mismatch.AssignableSeqNum != 9 {
+				t.Fatalf("got %T (%v), want SeqNumMismatchError(9)", err, err)
+			}
+		})
+	})
+}
+
+// A freshly established HTTP/2 connection that closes after SETTINGS readiness
+// and before any request bytes are written fails with a definite
+// ConnectionLostError (HasNoSideEffects() == true), not ConnectError.
+//
+// spec: r1 C13, E3
+func TestPreSendFailureOnFreshConnIsDefiniteConnectionLost(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ln := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
+		protocols := new(http.Protocols)
+		protocols.SetUnencryptedHTTP2(true)
+		srv := &http.Server{
+			Handler:   http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }),
+			Protocols: protocols,
+		}
+		go func() { _ = srv.Serve(ln) }()
+		defer func() { _ = srv.Close() }()
+
+		pool := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
+		defer pool.CloseIdleConnections()
+		pool.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			client, server := net.Pipe()
+			select {
+			case ln.conns <- server:
+			case <-ctx.Done():
+				_ = client.Close()
+				_ = server.Close()
+				return nil, ctx.Err()
+			}
+			return client, nil
+		}
+
+		// Close the fresh connection right inside GotConn (after SETTINGS
+		// readiness completed, before RoundTrip writes headers).
+		reqCtx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) {
+				pool.mu.Lock()
+				var target *spreadEntry
+				if op := pool.origins["http://pipe"]; op != nil && len(op.conns) > 0 {
+					target = op.conns[0]
+				}
+				pool.mu.Unlock()
+				if target != nil {
+					_ = target.conn.Close()
+				}
+			},
+		})
+		req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://pipe/", strings.NewReader("body"))
+		resp, err := pool.RoundTrip(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		var lostErr *ConnectionLostError
+		if !errors.As(err, &lostErr) {
+			t.Fatalf("got %T (%v), want ConnectionLostError", err, err)
+		}
+		if !lostErr.HasNoSideEffects() {
+			t.Fatalf("pre-send ConnectionLostError has HasNoSideEffects() == false, want true")
+		}
+	})
 }

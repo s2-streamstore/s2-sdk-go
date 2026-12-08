@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -588,5 +589,71 @@ func TestHTTP416ClassificationAndExactKeyDecoding(t *testing.T) {
 		if !errors.As(wrongCase, &srvErr) || srvErr.Status != http.StatusRequestedRangeNotSatisfiable {
 			t.Fatalf("%s: got %T (%v), want plain 416 ServerError", bad, wrongCase, wrongCase)
 		}
+	}
+}
+
+// Validation errors from constructors name the failing operation.
+//
+// spec: r1 E7
+func TestConstructorValidationErrorsIncludeOperationName(t *testing.T) {
+	t.Setenv(envAccessToken, "")
+	t.Setenv(envAccountEndpoint, "a.s2.dev")
+	t.Setenv(envBasinEndpoint, "")
+
+	for _, tc := range []struct {
+		name   string
+		err    error
+		prefix string
+	}{
+		{
+			name: "New",
+			err: func() error {
+				_, err := New("", nil)
+				return err
+			}(),
+			prefix: "new_client: ",
+		},
+		{
+			name: "FromEnv",
+			err: func() error {
+				_, err := FromEnv(nil)
+				return err
+			}(),
+			prefix: "from_env: ",
+		},
+		{
+			name: "EndpointsFromEnv",
+			err: func() error {
+				_, err := EndpointsFromEnv()
+				return err
+			}(),
+			prefix: "endpoints_from_env: ",
+		},
+		{
+			name: "NewEncryptionKey",
+			err: func() error {
+				_, err := NewEncryptionKey("")
+				return err
+			}(),
+			prefix: "new_encryption_key: ",
+		},
+		{
+			name: "NewEncryptionKeyFromBytes",
+			err: func() error {
+				_, err := NewEncryptionKeyFromBytes(nil)
+				return err
+			}(),
+			prefix: "new_encryption_key_from_bytes: ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var valErr *ValidationError
+			if !errors.As(tc.err, &valErr) {
+				t.Fatalf("got %T (%v), want ValidationError", tc.err, tc.err)
+			}
+			if !strings.HasPrefix(tc.err.Error(), tc.prefix) {
+				t.Fatalf("Error() = %q, want prefix %q", tc.err.Error(), tc.prefix)
+			}
+		})
 	}
 }
