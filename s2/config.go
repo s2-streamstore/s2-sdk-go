@@ -170,7 +170,7 @@ func validateHost(host string, placeholder bool) error {
 		maxLen = 253 - 9
 	}
 	if len(name) > maxLen {
-		return fmt.Errorf("host is longer than 253 characters")
+		return fmt.Errorf("host is longer than %d characters", maxLen)
 	}
 	for _, label := range labels {
 		if label == "" || len(label) > 63 {

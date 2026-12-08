@@ -23,11 +23,12 @@ import (
 // (spec C13a).
 const maxSessionsPerConnection = 50
 
-// HTTP/2 connection preface and SETTINGS frame constants (RFC 9113).
+// HTTP/2 connection preface and frame constants (RFC 9113).
 const (
 	http2ClientPrefaceLen = 24
 	http2FrameHeaderLen   = 9
 	http2FrameTypeSetting = 0x04
+	http2FrameTypeGoAway  = 0x07
 	http2FlagAck          = 0x01
 )
 
@@ -122,15 +123,16 @@ func (w *settingsWaiter) signal() {
 }
 
 // h2Conn wraps a dialed TCP or *tls.Conn passed to http2.Transport.NewClientConn.
-// Because it sits above *tls.Conn, Write always sees plaintext HTTP/2 frames
-// and signals waiter on the exact 9-byte SETTINGS ACK frame flushed right
-// after readLoop updates maxConcurrentStreams from the server's initial
-// SETTINGS frame. Close notifies the pool immediately so idle-reaped or broken
-// entries are removed without waiting.
+// Because it sits above *tls.Conn, Write sees plaintext outbound HTTP/2 frames
+// (signaling waiter on the 9-byte SETTINGS ACK flushed once readLoop applies
+// the server's initial SETTINGS), Read sees plaintext inbound frames (notifying
+// the pool immediately on GOAWAY on both Go 1.26 and Go 1.27+), and Close
+// notifies the pool so idle-reaped or broken entries are removed immediately.
 type h2Conn struct {
 	net.Conn
-	waiter *settingsWaiter
-	done   atomic.Bool
+	waiter     *settingsWaiter
+	done       atomic.Bool
+	goAwaySeen atomic.Bool
 
 	mu          sync.Mutex
 	skipBytes   int
@@ -140,6 +142,14 @@ type h2Conn struct {
 	closed      bool
 	onClose     func()
 	closeOnce   sync.Once
+	goAway      bool
+	onGoAway    func()
+	goAwayOnce  sync.Once
+
+	inMu     sync.Mutex
+	inHdr    [http2FrameHeaderLen]byte
+	inHdrLen int
+	inSkip   int
 }
 
 // h2TLSConn preserves tls.ConnectionState reporting for HTTPS connections
@@ -203,6 +213,78 @@ func (c *h2Conn) notifyClose() {
 			fn()
 		}
 	})
+}
+
+func (c *h2Conn) setOnGoAway(fn func()) {
+	c.mu.Lock()
+	alreadyGoAway := c.goAway
+	if !alreadyGoAway {
+		c.onGoAway = fn
+	}
+	c.mu.Unlock()
+	if alreadyGoAway {
+		fn()
+	}
+}
+
+func (c *h2Conn) notifyGoAway() {
+	c.goAwayOnce.Do(func() {
+		c.goAwaySeen.Store(true)
+		c.mu.Lock()
+		c.goAway = true
+		fn := c.onGoAway
+		c.onGoAway = nil
+		c.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	})
+}
+
+func (c *h2Conn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && !c.goAwaySeen.Load() {
+		c.scanInboundFrames(p[:n])
+	}
+	return n, err
+}
+
+func (c *h2Conn) scanInboundFrames(data []byte) {
+	c.inMu.Lock()
+	if c.goAwaySeen.Load() {
+		c.inMu.Unlock()
+		return
+	}
+	sawGoAway := false
+	for len(data) > 0 {
+		if c.inSkip > 0 {
+			drop := min(c.inSkip, len(data))
+			c.inSkip -= drop
+			data = data[drop:]
+			continue
+		}
+		need := http2FrameHeaderLen - c.inHdrLen
+		take := min(need, len(data))
+		copy(c.inHdr[c.inHdrLen:], data[:take])
+		c.inHdrLen += take
+		data = data[take:]
+		if c.inHdrLen < http2FrameHeaderLen {
+			break
+		}
+		length := int(c.inHdr[0])<<16 | int(c.inHdr[1])<<8 | int(c.inHdr[2])
+		frameType := c.inHdr[3]
+		streamID := (uint32(c.inHdr[5])&0x7f)<<24 | uint32(c.inHdr[6])<<16 | uint32(c.inHdr[7])<<8 | uint32(c.inHdr[8])
+		c.inHdrLen = 0
+		if frameType == http2FrameTypeGoAway && streamID == 0 && length >= 8 {
+			sawGoAway = true
+			break
+		}
+		c.inSkip = length
+	}
+	c.inMu.Unlock()
+	if sawGoAway {
+		c.notifyGoAway()
+	}
 }
 
 func (c *h2Conn) Write(p []byte) (int, error) {
@@ -321,6 +403,7 @@ type spreadEntry struct {
 	sessions int64
 	used     bool
 	retired  bool
+	evicted  bool
 	closed   bool
 }
 
@@ -338,13 +421,20 @@ func (e *spreadEntry) wasRetired() bool {
 	return retired
 }
 
-// release ends one session. Once a retired entry is out of the pool, its last
-// session closes the connection immediately without waiting for the 90 s idle
-// timeout (spec C13c).
+func (e *spreadEntry) wasEvicted() bool {
+	e.mu.Lock()
+	evicted := e.evicted
+	e.mu.Unlock()
+	return evicted
+}
+
+// release ends one session. Once a retired or evicted entry is out of the
+// pool, its last session closes the connection immediately without waiting for
+// the 90 s idle timeout (spec C13c).
 func (e *spreadEntry) release() {
 	e.mu.Lock()
 	e.sessions--
-	closeNow := e.sessions == 0 && e.retired && !e.closed
+	closeNow := e.sessions == 0 && (e.retired || e.evicted) && !e.closed
 	if closeNow {
 		e.closed = true
 	}
@@ -353,6 +443,12 @@ func (e *spreadEntry) release() {
 	if closeNow {
 		_ = e.conn.Close()
 	}
+}
+
+func (e *spreadEntry) markEvicted() {
+	e.mu.Lock()
+	e.evicted = true
+	e.mu.Unlock()
 }
 
 // retire marks the entry out of service and closes it immediately if idle.
@@ -440,7 +536,7 @@ func (t *spreadTransport) dialRaw(ctx context.Context, scheme, addr string) (net
 
 func (t *spreadTransport) tryReserve(origin string, entry *spreadEntry) (bool, bool, bool) {
 	entry.mu.Lock()
-	if entry.retired || entry.closed || entry.sessions >= maxSessionsPerConnection {
+	if entry.retired || entry.evicted || entry.closed || entry.sessions >= maxSessionsPerConnection {
 		entry.mu.Unlock()
 		return false, false, false
 	}
@@ -454,7 +550,7 @@ func (t *spreadTransport) tryReserve(origin string, entry *spreadEntry) (bool, b
 	if st := entry.conn.State(); st.unusable() {
 		entry.release()
 		t.evict(origin, entry)
-		if !st.closed && !st.closing {
+		if !st.closed {
 			entry.closeIfIdle()
 		}
 		return false, false, false
@@ -463,7 +559,7 @@ func (t *spreadTransport) tryReserve(origin string, entry *spreadEntry) (bool, b
 		entry.release()
 		if st := entry.conn.State(); st.unusable() {
 			t.evict(origin, entry)
-			if !st.closed && !st.closing {
+			if !st.closed {
 				entry.closeIfIdle()
 			}
 		}
@@ -582,7 +678,7 @@ func (t *spreadTransport) acquire(ctx context.Context, scheme, origin, addr stri
 				// dialing in a tight loop, unless it was retired locally (for
 				// example by CloseIdleConnections racing this waiter).
 				st := dial.entry.conn.State()
-				if (st.closed || st.closing) && !dial.entry.wasUsed() && !dial.entry.wasRetired() {
+				if (st.closed || st.closing || dial.entry.wasEvicted()) && !dial.entry.wasUsed() && !dial.entry.wasRetired() {
 					return nil, false, false, &ConnectionLostError{
 						Message: "connection closed before request could be sent",
 						unsent:  true,
@@ -637,7 +733,7 @@ func (t *spreadTransport) runDial(dialCtx context.Context, origin, scheme, addr 
 	}
 
 	st := cc.State()
-	if st.Closed || st.Closing {
+	if st.Closed || st.Closing || h2c.goAwaySeen.Load() {
 		_ = cc.Close()
 		t.finishDialError(origin, d, wrapDialConnectErr(dialCtx, errors.New("connection closed before HTTP/2 settings completed")))
 		return
@@ -671,13 +767,24 @@ func (t *spreadTransport) runDial(dialCtx context.Context, origin, scheme, addr 
 		return
 	}
 
-	// Remove the entry from the pool as soon as the connection closes (90 s
-	// idle reaping, lost keep-alive ping, server EOF, or GOAWAY drain).
+	// Remove the entry from the pool as soon as the connection receives GOAWAY
+	// or closes (90 s idle reaping, lost keep-alive ping, server EOF, or GOAWAY
+	// drain). Watching inbound GOAWAY frames directly keeps Go 1.27's
+	// transport_wrap.go aligned with Go 1.26's MarkDead behavior.
+	h2c.setOnGoAway(func() {
+		entry.conn.SetDoNotReuse()
+		t.evict(origin, entry)
+		entry.closeIfIdleAsync()
+	})
 	h2c.setOnClose(func() {
 		t.evict(origin, entry)
 	})
-	if st := cc.State(); st.Closed || st.Closing {
+	if st := cc.State(); st.Closed || st.Closing || h2c.goAwaySeen.Load() {
+		entry.conn.SetDoNotReuse()
 		t.evict(origin, entry)
+		if !st.Closed {
+			entry.closeIfIdleAsync()
+		}
 	}
 	close(d.done)
 }
@@ -761,6 +868,7 @@ func (t *spreadTransport) evict(origin string, target *spreadEntry) {
 	t.mu.Lock()
 	t.evictLocked(origin, target)
 	t.mu.Unlock()
+	target.markEvicted()
 }
 
 func (t *spreadTransport) evictLocked(origin string, target *spreadEntry) {
@@ -794,8 +902,11 @@ func (t *spreadTransport) evictByClientConn(cc *http2.ClientConn) {
 	// If the server sent GOAWAY on an idle connection without closing TCP,
 	// close it asynchronously so readLoop does not block and the socket does
 	// not linger until the 90 s idle timer fires.
-	if ok && !cc.State().Closed {
-		loc.entry.closeIfIdleAsync()
+	if ok {
+		loc.entry.markEvicted()
+		if !cc.State().Closed {
+			loc.entry.closeIfIdleAsync()
+		}
 	}
 }
 
@@ -941,7 +1052,7 @@ func (t *spreadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		connUnusable := st.unusable()
 		if connUnusable {
 			t.evict(origin, entry)
-			if !st.closed && !st.closing {
+			if !st.closed {
 				entry.closeIfIdle()
 			}
 		}

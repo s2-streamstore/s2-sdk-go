@@ -612,7 +612,7 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 	// spent waiting on the network. A frame that finished reading is kept even
 	// if the timer fired meanwhile, but the timer canceled the request, so the
 	// session moves on to a new one.
-	frame, err, buffered := a.frames.TryReadFrame()
+	frame, buffered, err := a.frames.TryReadFrame()
 	if !buffered {
 		timer := time.AfterFunc(tailWatchdogTimeout, func() { a.cancel(errHeartbeatTimeout) })
 		frame, err = a.frames.ReadFrame()

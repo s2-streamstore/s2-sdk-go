@@ -171,8 +171,7 @@ type ResourceSet struct {
 	// Wire tag of a kind this SDK version does not recognize, if any. No other
 	// field is set then. Sending a value with Unknown set fails with a
 	// [ValidationError].
-	Unknown      string `json:"-"`
-	emptyUnknown bool
+	Unknown string `json:"-"`
 }
 
 // Access permissions at operation group level.
@@ -291,8 +290,7 @@ type RetentionPolicy struct {
 	// Wire tag of a kind this SDK version does not recognize, if any. No other
 	// field is set then. Sending a value with Unknown set fails with a
 	// [ValidationError].
-	Unknown      string `json:"-"`
-	emptyUnknown bool
+	Unknown string `json:"-"`
 }
 
 // Retain records unless explicitly trimmed.
@@ -826,8 +824,7 @@ type PublicNetPolicy struct {
 	// Wire tag of a kind this SDK version does not recognize, if any. No other
 	// field is set then. Sending a value with Unknown set fails with a
 	// [ValidationError].
-	Unknown      string `json:"-"`
-	emptyUnknown bool
+	Unknown string `json:"-"`
 }
 
 // Private networks a token may be used through. Exactly one kind applies.
@@ -837,8 +834,7 @@ type PrivateNetPolicy struct {
 	// Wire tag of a kind this SDK version does not recognize, if any. No other
 	// field is set then. Sending a value with Unknown set fails with a
 	// [ValidationError].
-	Unknown      string `json:"-"`
-	emptyUnknown bool
+	Unknown string `json:"-"`
 }
 
 type AwsPrivateNetPolicy struct {

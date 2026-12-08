@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -806,6 +807,142 @@ func TestAppendSessionDefiniteErrorSettledBeforeAbort(t *testing.T) {
 		}
 		if !hasNoSideEffects(err) {
 			t.Fatalf("batch error %v has HasNoSideEffects() == false, want true", err)
+		}
+	})
+}
+
+// A planned handover on reconnect advice clears stale attemptStart timestamps
+// from the old attempt so the T7c ack timer does not kill the new attempt while
+// it is still connecting or awaiting its 200 OK response.
+//
+// spec: r1 T6a, T7c
+func TestAppendSessionHandoverResetsAckTimerForNewAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			requestTimeout    = 300 * time.Millisecond
+			connectionTimeout = 2 * time.Second
+		)
+		makeAck := func(seq uint64, advised bool) []byte {
+			data, err := proto.Marshal(&pb.AppendAck{
+				Start: &pb.StreamPosition{SeqNum: seq},
+				End:   &pb.StreamPosition{SeqNum: seq + 1},
+				Tail:  &pb.StreamPosition{SeqNum: seq + 1},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame := framing.CreateFrame(data, false, framing.CompressionNone)
+			if advised {
+				frame[3] |= 0x10
+			}
+			return frame
+		}
+		readOneFrameExact := func(r io.Reader) error {
+			var hdr [4]byte
+			if _, err := io.ReadFull(r, hdr[:]); err != nil {
+				return err
+			}
+			length := int(hdr[0])<<16 | int(hdr[1])<<8 | int(hdr[2])
+			if length > 1 {
+				body := make([]byte, length-1)
+				if _, err := io.ReadFull(r, body); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+
+		var attempts atomic.Int32
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			attempt := attempts.Add(1)
+			respPR, respPW := io.Pipe()
+			trace := httptrace.ContextClientTrace(req.Context())
+			if attempt == 1 {
+				if trace != nil && trace.GetConn != nil {
+					trace.GetConn("pipe")
+				}
+				if trace != nil && trace.GotConn != nil {
+					trace.GotConn(httptrace.GotConnInfo{})
+				}
+				// Let both batches queue before 200 OK stamps attemptStart on
+				// both, then read ONLY Batch 1 and ack it with reconnect advice.
+				time.Sleep(10 * time.Millisecond)
+				go func() {
+					defer respPW.Close()
+					defer req.Body.Close()
+					if err := readOneFrameExact(req.Body); err != nil {
+						return
+					}
+					_, _ = respPW.Write(makeAck(0, true))
+				}()
+			} else {
+				// Attempt 2 connects in 500ms (longer than requestTimeout=300ms,
+				// well under connectionTimeout=2s). Without resetting
+				// attemptStart on handover, the stale T7c timer fires at 300ms
+				// while attempt 2 is still connecting.
+				if trace != nil && trace.GetConn != nil {
+					trace.GetConn("pipe")
+				}
+				select {
+				case <-time.After(500 * time.Millisecond):
+				case <-req.Context().Done():
+					_ = respPW.Close()
+					return nil, req.Context().Err()
+				}
+				if trace != nil && trace.GotConn != nil {
+					trace.GotConn(httptrace.GotConnInfo{})
+				}
+				go func() {
+					defer respPW.Close()
+					defer req.Body.Close()
+					if err := readOneFrameExact(req.Body); err != nil {
+						return
+					}
+					_, _ = respPW.Write(makeAck(1, false))
+				}()
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       respPR,
+				Request:    req,
+			}, nil
+		})
+
+		stream := newFrameServedStreamClient(rt)
+		stream.basinClient.requestTimeout = requestTimeout
+		stream.basinClient.connectionTimeout = connectionTimeout
+		retryConfig := &RetryConfig{MaxAttempts: 1}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+
+		t1, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t2, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("b")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := t1.Ack(ctx); err != nil {
+			t.Fatalf("batch 1 failed: %v", err)
+		}
+		ack2, err := t2.Ack(ctx)
+		if err != nil {
+			t.Fatalf("batch 2 failed on handover (stale ack timer?): %v", err)
+		}
+		if ack2.Start.SeqNum != 1 {
+			t.Fatalf("batch 2 seq_num = %d, want 1", ack2.Start.SeqNum)
+		}
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("attempts = %d, want 2", got)
 		}
 	})
 }

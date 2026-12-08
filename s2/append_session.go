@@ -1228,9 +1228,15 @@ func (r *AppendSession) handOverOnAdvice(session *transportAppendSession) {
 		return
 	}
 
+	// Acquire inflightMu before sessionMu (matching responseBegan,
+	// closeIdleRequest, handleSessionError, and endOnAckTimeout) so clearing
+	// stale attemptStart timestamps is atomic with releasing currentSession and
+	// cannot race a newly opened session (spec T6a, T7c).
+	r.inflightMu.Lock()
 	r.sessionMu.Lock()
 	if r.currentSession != session {
 		r.sessionMu.Unlock()
+		r.inflightMu.Unlock()
 		// An earlier handover may have found the request still referenced
 		// by an entry the pump then unmarked.
 		r.closeSessionIfUnused(session)
@@ -1238,7 +1244,11 @@ func (r *AppendSession) handOverOnAdvice(session *transportAppendSession) {
 	}
 	r.currentSession = nil
 	session.claimed.Store(true)
+	for _, entry := range r.inflightQueue {
+		entry.attemptStart = time.Time{}
+	}
 	r.sessionMu.Unlock()
+	r.inflightMu.Unlock()
 	// The advised connection was already poisoned when the advice was first
 	// decoded, so reconnecting dials a fresh one.
 	r.closeSessionIfUnused(session)

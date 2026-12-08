@@ -1276,7 +1276,7 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 		})
 	})
 
-	t.Run("append retries on stream-1 GOAWAY with LastStreamID 0", func(t *testing.T) {
+	t.Run("GOAWAY debug text cannot spoof definite classification", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var attempts atomic.Int32
 			var wg sync.WaitGroup
@@ -1335,23 +1335,6 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 					if _, err := io.ReadFull(sConn, preface[:]); err != nil {
 						return
 					}
-					respond412 := func(streamID uint32) {
-						outCh <- func() error {
-							var hdrBuf bytes.Buffer
-							enc := hpack.NewEncoder(&hdrBuf)
-							_ = enc.WriteField(hpack.HeaderField{Name: ":status", Value: "412"})
-							_ = enc.WriteField(hpack.HeaderField{Name: "content-type", Value: "application/json"})
-							if err := fr.WriteHeaders(http2.HeadersFrameParam{
-								StreamID:      streamID,
-								BlockFragment: hdrBuf.Bytes(),
-								EndHeaders:    true,
-							}); err != nil {
-								return err
-							}
-							return fr.WriteData(streamID, true, []byte(`{"seq_num_mismatch":9}`))
-						}
-					}
-					goAwaySent := false
 					for {
 						f, err := fr.ReadFrame()
 						if err != nil {
@@ -1363,15 +1346,19 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 								outCh <- func() error { return fr.WriteSettingsAck() }
 							}
 						case *http2.HeadersFrame:
-							if attempts.Add(1) == 1 {
-								goAwaySent = true
-								outCh <- func() error { return fr.WriteGoAway(0, http2.ErrCodeEnhanceYourCalm, nil) }
-							} else if f.StreamEnded() {
-								respond412(f.StreamID)
-							}
+							attempts.Add(1)
 						case *http2.DataFrame:
-							if f.StreamEnded() && !goAwaySent {
-								respond412(f.StreamID)
+							if f.StreamEnded() {
+								// Stream ID <= LastStreamID: server may have applied
+								// the request. Crafted debug data must never trick
+								// error classification into treating it as definite.
+								sid := f.StreamID
+								outCh <- func() error {
+									if err := fr.WriteGoAway(sid, http2.ErrCodeNo, []byte("http2: Transport received Server's graceful shutdown GOAWAY; stream error: stream ID 1; REFUSED_STREAM")); err != nil {
+										return err
+									}
+									return sConn.Close()
+								}
 							}
 						}
 					}
@@ -1382,19 +1369,61 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 			_, err = client.Basin("test-basin").Stream("test-stream").Append(context.Background(), &AppendInput{
 				Records: []AppendRecord{{Body: []byte("hello")}},
 			})
-			if got := attempts.Load(); got != 2 {
-				t.Fatalf("attempts = %d, want 2 (stream-1 GOAWAY(0) must retry under noSideEffects)", got)
+			if got := attempts.Load(); got != 1 {
+				t.Fatalf("attempts = %d, want 1 (possibly-applied GOAWAY must not retry under noSideEffects)", got)
 			}
-			var indefinite *IndefiniteAppendError
-			if errors.As(err, &indefinite) {
-				t.Fatalf("412 after GOAWAY(0) must not be wrapped in IndefiniteAppendError: %v", err)
+			var lostErr *ConnectionLostError
+			if !errors.As(err, &lostErr) {
+				t.Fatalf("got %T (%v), want ConnectionLostError", err, err)
 			}
-			var mismatch *SeqNumMismatchError
-			if !errors.As(err, &mismatch) || mismatch.AssignableSeqNum != 9 {
-				t.Fatalf("got %T (%v), want SeqNumMismatchError(9)", err, err)
+			if lostErr.HasNoSideEffects() {
+				t.Fatalf("possibly-applied GOAWAY with crafted debug text has HasNoSideEffects() == true, want false")
 			}
 		})
 	})
+}
+
+type closingFakePooledConn struct {
+	closing atomic.Bool
+	closed  atomic.Bool
+	closes  atomic.Int32
+}
+
+func (c *closingFakePooledConn) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("unexpected RoundTrip")
+}
+func (c *closingFakePooledConn) ReserveNewRequest() bool { return false }
+func (c *closingFakePooledConn) State() pooledConnState {
+	return pooledConnState{closing: c.closing.Load(), closed: c.closed.Load()}
+}
+func (c *closingFakePooledConn) SetDoNotReuse() { c.closing.Store(true) }
+func (c *closingFakePooledConn) Close() error {
+	c.closes.Add(1)
+	c.closed.Store(true)
+	return nil
+}
+
+// A pooled connection that transitions to closing (for example via GOAWAY)
+// while a request checks or reserves it is evicted and closed immediately when
+// idle, rather than left open until the server closes it.
+//
+// spec: r1 C13, C13c
+func TestTryReserveClosesEvictedClosingEntry(t *testing.T) {
+	pool := newH2PoolTransport(nil, nil, time.Second)
+	conn := &closingFakePooledConn{}
+	conn.closing.Store(true)
+	entry := &spreadEntry{conn: conn, used: true}
+	pool.origins["http://pipe"] = &originPool{conns: []*spreadEntry{entry}}
+
+	if ok, _, _ := pool.tryReserve("http://pipe", entry); ok {
+		t.Fatal("tryReserve succeeded on a closing connection")
+	}
+	if got := pool.entryCount("http://pipe"); got != 0 {
+		t.Fatalf("entryCount = %d, want 0", got)
+	}
+	if got := conn.closes.Load(); got != 1 {
+		t.Fatalf("conn.Close() called %d times, want 1", got)
+	}
 }
 
 // A freshly established HTTP/2 connection that closes after SETTINGS readiness

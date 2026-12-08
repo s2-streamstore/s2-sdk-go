@@ -695,32 +695,18 @@ func makeConnectionLostError(err error, context string) *ConnectionLostError {
 	return &ConnectionLostError{Message: message, cause: err}
 }
 
-// isUnprocessedStreamError reports whether the peer rejected an HTTP/2 stream
-// before processing any of the request (RFC 9113 §6.8, §8.7): a REFUSED_STREAM
-// reset or a GOAWAY whose last stream ID precedes this stream (spec Terms, E3).
-func isUnprocessedStreamError(err error) bool {
+// isRefusedStreamError reports whether the peer rejected an HTTP/2 stream with
+// REFUSED_STREAM before processing any of the request (RFC 9113 §8.7; spec
+// Terms, E3). Both golang.org/x/net/http2 and stdlib net/http's internal
+// StreamError match http2.StreamError via errors.As without inspecting error
+// message text.
+func isRefusedStreamError(err error) bool {
 	var streamErr http2.StreamError
 	if errors.As(err, &streamErr) && streamErr.Code == http2.ErrCodeRefusedStream {
 		return true
 	}
 	var streamErrPtr *http2.StreamError
-	if errors.As(err, &streamErrPtr) && streamErrPtr != nil && streamErrPtr.Code == http2.ErrCodeRefusedStream {
-		return true
-	}
-	if err != nil {
-		msg := err.Error()
-		// net/http's bundled HTTP/2 client uses an unexported http2StreamError
-		// type, and both net/http and x/net/http2 use an unexported sentinel
-		// for GOAWAY on an unprocessed stream.
-		if strings.Contains(msg, "stream error: stream ID ") && strings.Contains(msg, "; REFUSED_STREAM") {
-			return true
-		}
-		if strings.Contains(msg, "http2: Transport received Server's graceful shutdown GOAWAY") ||
-			strings.Contains(msg, "http2: Transport received GOAWAY from server ErrCode:") {
-			return true
-		}
-	}
-	return false
+	return errors.As(err, &streamErrPtr) && streamErrPtr != nil && streamErrPtr.Code == http2.ErrCodeRefusedStream
 }
 
 // transportError classifies an error from sending a request with reqCtx or
@@ -737,7 +723,7 @@ func transportError(reqCtx context.Context, err error, context string) error {
 	if isConnectError(err) || failedConnecting(reqCtx) {
 		return &ConnectError{Message: fmt.Sprintf("failed to connect during %s: %v", context, err), cause: err}
 	}
-	if isUnprocessedStreamError(err) {
+	if isRefusedStreamError(err) {
 		return &ConnectionLostError{Message: fmt.Sprintf("connection lost during %s: %v", context, err), cause: err, unsent: true}
 	}
 	return makeConnectionLostError(err, context)
