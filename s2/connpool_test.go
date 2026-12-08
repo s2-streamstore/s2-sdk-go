@@ -1069,3 +1069,94 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 		}
 	})
 }
+
+// stallableConn is the server's end of a pipe. Once stalled, it stops
+// reading, so the client's writes block, as they do on a socket the server
+// has stopped reading.
+type stallableConn struct {
+	net.Conn
+	stalled atomic.Bool
+	resume  chan struct{}
+}
+
+func (c *stallableConn) Read(p []byte) (int, error) {
+	if c.stalled.Load() {
+		<-c.resume
+	}
+	return c.Conn.Read(p)
+}
+
+// A request whose context ends returns at once, even while another request's
+// body write is blocked on a server that stopped reading. Before, choosing
+// the connection and deciding whether to evict it waited on the connection's
+// write lock, which the blocked write holds until the socket drains.
+//
+// spec: r1 T7, T7b
+func TestStreamingTransportDoesNotWaitOnStalledWrite(t *testing.T) {
+	ln := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	srv := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+
+	server := &stallableConn{resume: make(chan struct{})}
+	rt := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
+	rt.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		if server.Conn != nil {
+			return nil, errors.New("unexpected second dial")
+		}
+		client, end := net.Pipe()
+		server.Conn = end
+		select {
+		case ln.conns <- server:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return client, nil
+	}
+	var requests sync.WaitGroup
+	defer func() {
+		close(server.resume)
+		requests.Wait()
+		rt.CloseIdleConnections()
+		_ = srv.Close()
+	}()
+
+	roundTrip := func(ctx context.Context, body io.Reader) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://pipe/", body)
+		if err != nil {
+			return err
+		}
+		resp, err := rt.RoundTrip(req)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	if err := roundTrip(context.Background(), nil); err != nil {
+		t.Fatalf("first request: %v", err)
+	}
+
+	server.stalled.Store(true)
+	stalledCtx, cancelStalled := context.WithCancel(context.Background())
+	defer cancelStalled()
+	requests.Go(func() { _ = roundTrip(stalledCtx, bytes.NewReader(make([]byte, 1<<20))) })
+	// Give the large body time to fill the pipe and block its writer.
+	time.Sleep(200 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	requests.Go(func() { done <- roundTrip(ctx, nil) })
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected the request to end with its context, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("request did not return after its context ended")
+	}
+}

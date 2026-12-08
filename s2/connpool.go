@@ -48,6 +48,12 @@ func (s pooledConnState) unusable() bool {
 type pooledConn interface {
 	RoundTrip(*http.Request) (*http.Response, error)
 	ReserveNewRequest() bool
+	// CanTakeNewRequest reports whether the connection can take a new request.
+	// Unlike State, it never waits on the connection's write lock.
+	CanTakeNewRequest() bool
+	// State waits on the connection's write lock, which a request whose
+	// write is blocked on a socket the server stopped reading holds until the
+	// socket drains. Call it only on a connection no request has used.
 	State() pooledConnState
 	SetDoNotReuse()
 	Close() error
@@ -68,6 +74,10 @@ func (c h2ClientConn) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func (c h2ClientConn) ReserveNewRequest() bool {
 	return c.cc.ReserveNewRequest()
+}
+
+func (c h2ClientConn) CanTakeNewRequest() bool {
+	return c.cc.CanTakeNewRequest()
 }
 
 func (c h2ClientConn) State() pooledConnState {
@@ -96,6 +106,7 @@ func (c roundTripperConn) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (c roundTripperConn) ReserveNewRequest() bool { return true }
+func (c roundTripperConn) CanTakeNewRequest() bool { return true }
 func (c roundTripperConn) State() pooledConnState {
 	return pooledConnState{}
 }
@@ -541,28 +552,30 @@ func (t *spreadTransport) tryReserve(origin string, entry *spreadEntry) (bool, b
 		return false, false, false
 	}
 	wasIdle := entry.sessions == 0 && entry.used
+	neverUsed := !entry.used
 	entry.sessions++
 	entry.mu.Unlock()
 
-	// Check State first: x/net/http2 allows ReserveNewRequest on a never-used
-	// closed connection so the first caller sees an error, which we want to
-	// evict instead of reserving.
-	if st := entry.conn.State(); st.unusable() {
-		entry.release()
-		t.evict(origin, entry)
-		if !st.closed {
-			entry.closeIfIdle()
-		}
-		return false, false, false
-	}
-	if !entry.conn.ReserveNewRequest() {
-		entry.release()
+	// x/net/http2 lets a never-used closed connection take a request so the
+	// first caller sees an error, which we want to evict instead of reserving.
+	// No request has written on a never-used connection, so State can't wait
+	// on a blocked write here.
+	if neverUsed {
 		if st := entry.conn.State(); st.unusable() {
+			entry.release()
 			t.evict(origin, entry)
 			if !st.closed {
 				entry.closeIfIdle()
 			}
+			return false, false, false
 		}
+	}
+	if !entry.conn.ReserveNewRequest() {
+		entry.release()
+		// The connection is closed, closing, idle too long, or at the
+		// server's stream limit. State could wait on a blocked write, so
+		// don't evict here: the close and GOAWAY callbacks evict a closed or
+		// closing connection, and x/net closes one that stays idle.
 		return false, false, false
 	}
 
@@ -677,11 +690,12 @@ func (t *spreadTransport) acquire(ctx context.Context, scheme, origin, addr stri
 				// Surface early death of a freshly dialed connection instead of
 				// dialing in a tight loop, unless it was retired locally (for
 				// example by CloseIdleConnections racing this waiter).
-				st := dial.entry.conn.State()
-				if (st.closed || st.closing || dial.entry.wasEvicted()) && !dial.entry.wasUsed() && !dial.entry.wasRetired() {
-					return nil, false, false, &ConnectionLostError{
-						Message: "connection closed before request could be sent",
-						unsent:  true,
+				if !dial.entry.wasUsed() && !dial.entry.wasRetired() {
+					if st := dial.entry.conn.State(); st.closed || st.closing || dial.entry.wasEvicted() {
+						return nil, false, false, &ConnectionLostError{
+							Message: "connection closed before request could be sent",
+							unsent:  true,
+						}
 					}
 				}
 			}
@@ -1048,13 +1062,12 @@ func (t *spreadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		entry.release()
-		st := entry.conn.State()
-		connUnusable := st.unusable()
+		// Another request's write may be blocked on this connection, so
+		// don't wait on State here.
+		connUnusable := !entry.conn.CanTakeNewRequest()
 		if connUnusable {
 			t.evict(origin, entry)
-			if !st.closed {
-				entry.closeIfIdle()
-			}
+			entry.closeIfIdle()
 		}
 
 		// If a connection rejected the request before any header or body bytes
