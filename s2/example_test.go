@@ -41,6 +41,32 @@ func ExampleStreamClient_ReadSession() {
 	}
 }
 
+func ExampleStreamClient_ReadBatchSession() {
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
+	stream := client.Basin("my-basin").Stream("my-stream")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	session, err := stream.ReadBatchSession(ctx, &s2.ReadOptions{Start: s2.ReadFromSeqNum(0)})
+	if err != nil {
+		log.Fatalf("open read batch session: %v", err)
+	}
+	defer session.Close()
+
+	// Read the records already on the stream, a batch at a time.
+	for batch, err := range session.UntilCaughtUp() {
+		if err != nil {
+			log.Fatalf("read batch session error: %v", err)
+		}
+		first, last := batch.Records[0], batch.Records[len(batch.Records)-1]
+		fmt.Printf("records %d to %d\n", first.SeqNum, last.SeqNum)
+	}
+}
+
 func ExampleStreamClient_AppendSession() {
 	client, err := s2.New("your-access-token", nil)
 	if err != nil {
