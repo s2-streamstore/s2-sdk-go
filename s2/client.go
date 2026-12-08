@@ -204,31 +204,10 @@ func New(accessToken string, opts *ClientOptions) (*Client, error) {
 	return c, nil
 }
 
-type schemeAwareTransport struct {
-	https *http.Transport
-	h2c   *http.Transport
-}
-
-func (t *schemeAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Scheme == schemeHTTP {
-		return t.h2c.RoundTrip(req)
-	}
-	return t.https.RoundTrip(req)
-}
-
-func (t *schemeAwareTransport) CloseIdleConnections() {
-	t.https.CloseIdleConnections()
-	t.h2c.CloseIdleConnections()
-}
-
 func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig, life *clientLifecycle) *http.Client {
-	newTransport := func() http.RoundTripper {
-		return newStreamingTransport(connectionTimeout, tlsConfig, proxy, life)
-	}
-
 	return &http.Client{
 		Transport: userAgentRoundTripper{
-			base:      newSpreadTransport(newTransport),
+			base:      newStreamingTransport(connectionTimeout, tlsConfig, proxy, life),
 			userAgent: defaultUserAgent(),
 		},
 		Timeout: 0, // No timeout for streaming
@@ -252,18 +231,6 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		return dialer.dial(ctx, schemeHTTPS, network, addr)
 	})
 
-	// The receive windows keep net/http's defaults, 4 MiB per stream and
-	// 1 GiB per connection, so a connection's full set of paused read sessions
-	// can't stall the rest (spec C13d).
-	newHTTP2Config := func() *http.HTTP2Config {
-		return &http.HTTP2Config{
-			MaxReadFrameSize:            http2MaxReadFrameSize,
-			SendPingTimeout:             http2ReadIdleTimeout,
-			PingTimeout:                 http2PingTimeout,
-			WriteByteTimeout:            http2WriteByteTimeout,
-			StrictMaxConcurrentRequests: false,
-		}
-	}
 	dialContext := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, connectionTimeout)
 		defer cancel()
@@ -276,9 +243,9 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		}
 		return conn, nil
 	}
-	// Handshake here rather than via TLSClientConfig so that dial, proxy and
-	// TLS share one ConnectionTimeout, and so that a server that does not
-	// negotiate h2 is rejected instead of net/http falling back to HTTP/1.1.
+	// Handshake here so dial, proxy CONNECT, and TLS share one
+	// ConnectionTimeout, and so a server that does not negotiate h2 fails with
+	// ConnectError instead of falling back to HTTP/1.1.
 	dialTLSContext := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, connectionTimeout)
 		defer cancel()
@@ -318,33 +285,7 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		return tlsConn, nil
 	}
 
-	// Each pooled transport carries one HTTP/2 connection (spreadTransport
-	// adds transports as sessions grow), so limit it to a single dial; without
-	// this, net/http dials once per concurrent request during a cold start.
-	h2cProtocols := new(http.Protocols)
-	h2cProtocols.SetUnencryptedHTTP2(true)
-	h2cTransport := &http.Transport{
-		Protocols:              h2cProtocols,
-		HTTP2:                  newHTTP2Config(),
-		MaxResponseHeaderBytes: http2MaxHeaderListSize,
-		IdleConnTimeout:        http2IdleConnTimeout,
-		MaxConnsPerHost:        1,
-		DialContext:            dialContext,
-	}
-
-	httpsProtocols := new(http.Protocols)
-	httpsProtocols.SetHTTP2(true)
-	httpsTransport := &http.Transport{
-		Protocols:              httpsProtocols,
-		HTTP2:                  newHTTP2Config(),
-		MaxResponseHeaderBytes: http2MaxHeaderListSize,
-		IdleConnTimeout:        http2IdleConnTimeout,
-		MaxConnsPerHost:        1,
-		TLSClientConfig:        tlsConfig,
-		DialTLSContext:         dialTLSContext,
-	}
-
-	return &schemeAwareTransport{https: httpsTransport, h2c: h2cTransport}
+	return newH2PoolTransport(dialContext, dialTLSContext, connectionTimeout)
 }
 
 // FromEnv creates a client from the S2_ACCESS_TOKEN, S2_ACCOUNT_ENDPOINT and
@@ -466,6 +407,9 @@ var moduleVersion = func() string {
 // caller and stay open.
 func (c *Client) Close() error {
 	c.life.close()
+	if c.streamingClient != nil {
+		c.streamingClient.CloseIdleConnections()
+	}
 	return nil
 }
 
