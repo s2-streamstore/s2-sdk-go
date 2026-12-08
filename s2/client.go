@@ -295,7 +295,7 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		return tlsConn, nil
 	}
 
-	return newH2PoolTransport(dialContext, dialTLSContext, connectionTimeout)
+	return newH2PoolTransport(dialContext, dialTLSContext)
 }
 
 // FromEnv creates a client from the S2_ACCESS_TOKEN, S2_ACCOUNT_ENDPOINT and

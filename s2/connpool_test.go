@@ -1283,3 +1283,230 @@ func TestStreamingTransportDoesNotWaitOnStalledWrite(t *testing.T) {
 		t.Fatal("retired connection did not close after its last stream ended")
 	}
 }
+
+// gatedListener holds back Accept until gate closes. The kernel still completes
+// the TCP handshake and buffers what the client writes, as it does for a
+// server process that is frozen, so the client connects but gets no HTTP/2
+// settings until the gate opens.
+type gatedListener struct {
+	net.Listener
+	gate <-chan struct{}
+}
+
+func (l *gatedListener) Accept() (net.Conn, error) {
+	<-l.gate
+	return l.Listener.Accept()
+}
+
+// Once the socket is connected, the request timeout, not the connection
+// timeout, bounds the wait for the server's HTTP/2 settings. A server slow to
+// send them is waited for, and one that never does fails the request with a
+// definite ConnectError when the request timeout expires.
+//
+// spec: r1 C13a, T7a, T7b
+func TestStreamingTransportWaitsForServerSettingsWithinRequestTimeout(t *testing.T) {
+	const connectionTimeout, requestTimeout = 200 * time.Millisecond, 1500 * time.Millisecond
+	for _, tc := range []struct {
+		name string
+		// settingsAfter is when the server starts serving; 0 means never.
+		settingsAfter time.Duration
+	}{
+		{"slow settings", 3 * connectionTimeout},
+		{"no settings", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate := make(chan struct{})
+			var openGate sync.Once
+			protocols := new(http.Protocols)
+			protocols.SetUnencryptedHTTP2(true)
+			srv := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"tail":{"seq_num":42,"timestamp":7}}`))
+			})}
+			serveDone := make(chan struct{})
+			go func() {
+				defer close(serveDone)
+				_ = srv.Serve(&gatedListener{Listener: inner, gate: gate})
+			}()
+			defer func() {
+				openGate.Do(func() { close(gate) })
+				_ = srv.Close()
+				<-serveDone
+			}()
+			if tc.settingsAfter > 0 {
+				timer := time.AfterFunc(tc.settingsAfter, func() { openGate.Do(func() { close(gate) }) })
+				defer timer.Stop()
+			}
+
+			endpoint := "http://" + inner.Addr().String()
+			client, err := New("test-token", &ClientOptions{
+				Endpoints:         &Endpoints{Account: endpoint, Basin: endpoint},
+				ConnectionTimeout: connectionTimeout,
+				RequestTimeout:    requestTimeout,
+				RetryConfig:       &RetryConfig{MaxAttempts: 1},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+
+			start := time.Now()
+			pos, err := client.Basin("test-basin").Stream("test-stream").CheckTail(context.Background())
+			elapsed := time.Since(start)
+			if tc.settingsAfter > 0 {
+				if err != nil {
+					t.Fatalf("check tail after %v: %v", elapsed, err)
+				}
+				if want := (StreamPosition{SeqNum: 42, Timestamp: 7}); pos != want {
+					t.Fatalf("tail = %+v, want %+v", pos, want)
+				}
+				return
+			}
+			var connectErr *ConnectError
+			if !errors.As(err, &connectErr) {
+				t.Fatalf("check tail failed with %T (%v), want ConnectError", err, err)
+			}
+			if elapsed < requestTimeout {
+				t.Fatalf("check tail failed after %v, before the %v request timeout", elapsed, requestTimeout)
+			}
+		})
+	}
+}
+
+// silentConn is a connected socket whose server never answers: writes
+// succeed and reads block until it is closed.
+type silentConn struct {
+	once   sync.Once
+	closed chan struct{}
+}
+
+func newSilentConn() *silentConn { return &silentConn{closed: make(chan struct{})} }
+
+func (c *silentConn) Read([]byte) (int, error) {
+	<-c.closed
+	return 0, io.EOF
+}
+
+func (c *silentConn) Write(p []byte) (int, error) {
+	select {
+	case <-c.closed:
+		return 0, net.ErrClosed
+	default:
+		return len(p), nil
+	}
+}
+
+func (c *silentConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
+func (c *silentConn) LocalAddr() net.Addr              { return pipeAddr{} }
+func (c *silentConn) RemoteAddr() net.Addr             { return pipeAddr{} }
+func (c *silentConn) SetDeadline(time.Time) error      { return nil }
+func (c *silentConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *silentConn) SetWriteDeadline(time.Time) error { return nil }
+
+// A request that times out waiting for a socket's HTTP/2 settings marks that
+// socket stale: its retry dials afresh instead of rejoining it, while a
+// request already waiting on it keeps waiting. The socket closes once no
+// request waits on it.
+//
+// spec: r1 T7, T7a, T7b
+func TestStreamingTransportRetryDoesNotRejoinASilentSocket(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const connectionTimeout, requestTimeout = 3 * time.Second, 5 * time.Second
+		pool := newStreamingTransport(connectionTimeout, nil, proxyConfig{}, nil).(*spreadTransport)
+		var mu sync.Mutex
+		var sockets []*silentConn
+		pool.h2cDial = func(context.Context, string, string) (net.Conn, error) {
+			c := newSilentConn()
+			mu.Lock()
+			sockets = append(sockets, c)
+			mu.Unlock()
+			return c, nil
+		}
+		roundTrip := func() error {
+			ctx, done := withRequestTimeout(context.Background(), requestTimeout, connectionTimeout)
+			defer done()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://pipe/", nil)
+			if err != nil {
+				return err
+			}
+			resp, err := pool.RoundTrip(req)
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+			return err
+		}
+		dials := func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(sockets)
+		}
+
+		var wg sync.WaitGroup
+		errs := make(chan error, 2)
+		wg.Go(func() { errs <- roundTrip() })
+		time.Sleep(2 * time.Second)
+		wg.Go(func() { errs <- roundTrip() })
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		var connectErr *ConnectError
+		if err := <-errs; !errors.As(err, &connectErr) {
+			t.Fatalf("first request failed with %T (%v), want ConnectError", err, err)
+		}
+		if n := dials(); n != 1 {
+			t.Fatalf("dials = %d before the retry, want 1", n)
+		}
+
+		wg.Go(func() { errs <- roundTrip() })
+		synctest.Wait()
+		if n := dials(); n != 2 {
+			t.Fatalf("dials = %d after the retry, want 2: the retry rejoined the silent socket", n)
+		}
+		wg.Wait()
+		for range 2 {
+			if err := <-errs; !errors.As(err, &connectErr) {
+				t.Fatalf("request failed with %T (%v), want ConnectError", err, err)
+			}
+		}
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		for i, c := range sockets {
+			select {
+			case <-c.closed:
+			default:
+				t.Fatalf("socket %d left open after every request waiting on it gave up", i)
+			}
+		}
+	})
+}
+
+// A request whose request timeout already runs, because an earlier dial it
+// waited on connected, and which then times out waiting on a dial that never
+// connects, has sent nothing: it fails with a definite ConnectError.
+//
+// spec: r1 E3, T7b
+func TestStreamingTransportTimeoutWaitingOnALaterDialIsDefinite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const origin = "http://pipe"
+		pool := &spreadTransport{origins: map[string]*originPool{}}
+		ctx, done := withRequestTimeout(context.Background(), 5*time.Second, 3*time.Second)
+		defer done()
+		timerFrom(ctx).getConn()
+		timerFrom(ctx).connectionEstablished()
+
+		dial := &pendingDial{established: make(chan struct{}), done: make(chan struct{}), cancel: func() {}, waiters: 1}
+		pool.origins[origin] = &originPool{dialing: []*pendingDial{dial}}
+		_, _, _, _, err := pool.awaitDial(ctx, origin, dial)
+		var connectErr *ConnectError
+		if !errors.As(err, &connectErr) {
+			t.Fatalf("got %T (%v), want ConnectError", err, err)
+		}
+	})
+}

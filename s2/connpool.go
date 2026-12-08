@@ -365,11 +365,10 @@ type connLoc struct {
 type spreadTransport struct {
 	// Exactly one of h2t or newTransport is set.
 	//nolint:staticcheck // single-connection HTTP/2 framing with Closing/State and StrictMaxConcurrentStreams=false
-	h2t               *http2.Transport
-	h2cDial           dialFunc
-	tlsDial           dialFunc
-	connectionTimeout time.Duration
-	newTransport      func() http.RoundTripper
+	h2t          *http2.Transport
+	h2cDial      dialFunc
+	tlsDial      dialFunc
+	newTransport func() http.RoundTripper
 
 	mu      sync.Mutex
 	origins map[string]*originPool
@@ -383,13 +382,20 @@ type originPool struct {
 }
 
 type pendingDial struct {
-	done     chan struct{}
-	cancel   context.CancelFunc
-	waiters  int // guarded by spreadTransport.mu
-	finished bool
-	canceled bool
-	entry    *spreadEntry
-	err      error
+	// established closes once the socket is connected (TCP, and TLS on
+	// https), before the server's HTTP/2 settings arrive.
+	established chan struct{}
+	done        chan struct{}
+	cancel      context.CancelFunc
+	waiters     int // guarded by spreadTransport.mu
+	finished    bool
+	canceled    bool
+	// stale is set once a request timed out waiting for this dial's HTTP/2
+	// settings, so no new request joins it (spec T7). Its other waiters
+	// keep waiting, each within its own request timeout.
+	stale bool
+	entry *spreadEntry
+	err   error
 }
 
 type spreadEntry struct {
@@ -507,12 +513,11 @@ func (e *spreadEntry) closeIfIdleAsync() {
 	}
 }
 
-func newH2PoolTransport(h2cDial, tlsDial dialFunc, connectionTimeout time.Duration) *spreadTransport {
+func newH2PoolTransport(h2cDial, tlsDial dialFunc) *spreadTransport {
 	t := &spreadTransport{
-		h2cDial:           h2cDial,
-		tlsDial:           tlsDial,
-		connectionTimeout: connectionTimeout,
-		origins:           make(map[string]*originPool),
+		h2cDial: h2cDial,
+		tlsDial: tlsDial,
+		origins: make(map[string]*originPool),
 		//nolint:staticcheck // maps ClientConn back to its pool entry for O(1) MarkDead eviction
 		byConn: make(map[*http2.ClientConn]connLoc),
 	}
@@ -659,7 +664,7 @@ func (t *spreadTransport) acquire(ctx context.Context, scheme, origin, addr stri
 
 		var dial *pendingDial
 		for _, d := range op.dialing {
-			if !d.canceled && d.waiters < maxSessionsPerConnection {
+			if !d.canceled && !d.stale && d.waiters < maxSessionsPerConnection {
 				d.waiters++
 				dial = d
 				break
@@ -668,40 +673,77 @@ func (t *spreadTransport) acquire(ctx context.Context, scheme, origin, addr stri
 		if dial == nil {
 			dialCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 			dial = &pendingDial{
-				done:    make(chan struct{}),
-				cancel:  cancel,
-				waiters: 1,
+				established: make(chan struct{}),
+				done:        make(chan struct{}),
+				cancel:      cancel,
+				waiters:     1,
 			}
 			op.dialing = append(op.dialing, dial)
 			go t.runDial(dialCtx, origin, scheme, addr, dial)
 		}
 		t.mu.Unlock()
 
+		entry, reused, wasIdle, again, err := t.awaitDial(ctx, origin, dial)
+		if !again {
+			return entry, reused, wasIdle, err
+		}
+	}
+}
+
+// awaitDial waits for a dial the request joined. Once the socket is
+// connected, the request timeout bounds the wait for the server's HTTP/2
+// settings instead of the connection timeout (spec T7a, T7b), so a server
+// slow to send them gets as long as it would to answer the request. It
+// returns the reserved entry, whether it was reused, whether it was idle,
+// and whether the caller should look for a connection again.
+func (t *spreadTransport) awaitDial(ctx context.Context, origin string, dial *pendingDial) (*spreadEntry, bool, bool, bool, error) {
+	established := dial.established
+	for {
 		select {
+		case <-established:
+			established = nil
+			if rt := timerFrom(ctx); rt != nil {
+				rt.connectionEstablished()
+			}
 		case <-dial.done:
 			if err := ctx.Err(); err != nil {
-				return nil, false, false, err
+				return nil, false, false, false, err
 			}
 			if dial.err != nil {
-				return nil, false, false, dial.err
+				return nil, false, false, false, dial.err
 			}
 			if dial.entry != nil {
 				if ok, reused, wasIdle := t.tryReserve(origin, dial.entry); ok {
-					return dial.entry, reused, wasIdle, nil
+					return dial.entry, reused, wasIdle, false, nil
 				}
 				// Surface early death of a freshly dialed connection instead of
 				// dialing in a tight loop, unless it was retired locally (for
 				// example by CloseIdleConnections racing this waiter).
 				if (dial.entry.conn.closedOrClosing() || dial.entry.wasEvicted()) && !dial.entry.wasUsed() && !dial.entry.wasRetired() {
-					return nil, false, false, &ConnectionLostError{
+					return nil, false, false, false, &ConnectionLostError{
 						Message: "connection closed before request could be sent",
 						unsent:  true,
 					}
 				}
 			}
+			return nil, false, false, true, nil
 		case <-ctx.Done():
+			timedOut := errors.Is(context.Cause(ctx), errRequestTimedOut)
+			if timedOut && established == nil {
+				// Like a connection a request timed out on, a socket whose
+				// server sent no settings within a request timeout takes no
+				// new requests: a retry dials afresh.
+				t.mu.Lock()
+				dial.stale = true
+				t.mu.Unlock()
+			}
 			t.leaveDial(origin, dial)
-			return nil, false, false, ctx.Err()
+			if timedOut {
+				// The request has had no connection, so nothing was sent and
+				// the failure is definite.
+				return nil, false, false, false, &ConnectError{Message: "timed out waiting for HTTP/2 server settings", cause: context.DeadlineExceeded}
+			}
+			return nil, false, false, false, ctx.Err()
 		}
 	}
 }
@@ -720,7 +762,6 @@ func wrapDialConnectErr(dialCtx context.Context, err error) error {
 func (t *spreadTransport) runDial(dialCtx context.Context, origin, scheme, addr string, d *pendingDial) {
 	defer d.cancel()
 
-	start := time.Now()
 	rawConn, err := t.dialRaw(dialCtx, scheme, addr)
 	if err != nil {
 		t.finishDialError(origin, d, err)
@@ -737,12 +778,18 @@ func (t *spreadTransport) runDial(dialCtx context.Context, origin, scheme, addr 
 		return
 	}
 
+	close(d.established)
+
 	// Wait for the server's initial SETTINGS frame before exposing the
 	// connection so ReserveNewRequest observes the server's real
-	// SETTINGS_MAX_CONCURRENT_STREAMS on cold-start bursts (spec C13a).
-	if err := t.waitForInitialSettings(dialCtx, waiter, start); err != nil {
+	// SETTINGS_MAX_CONCURRENT_STREAMS on cold-start bursts (spec C13a). Each
+	// waiting request's own timeout bounds this wait; the dial stops once
+	// none is left.
+	select {
+	case <-waiter.done:
+	case <-dialCtx.Done():
 		_ = cc.Close()
-		t.finishDialError(origin, d, err)
+		t.finishDialError(origin, d, dialCtx.Err())
 		return
 	}
 
@@ -806,31 +853,6 @@ func (t *spreadTransport) runDial(dialCtx context.Context, origin, scheme, addr 
 		}
 	}
 	close(d.done)
-}
-
-func (t *spreadTransport) waitForInitialSettings(
-	dialCtx context.Context,
-	waiter *settingsWaiter,
-	start time.Time,
-) error {
-	var timer <-chan time.Time
-	if t.connectionTimeout > 0 {
-		remaining := t.connectionTimeout - time.Since(start)
-		if remaining <= 0 {
-			return &ConnectError{Message: "timed out waiting for HTTP/2 server settings", cause: context.DeadlineExceeded}
-		}
-		tm := time.NewTimer(remaining)
-		defer tm.Stop()
-		timer = tm.C
-	}
-	select {
-	case <-waiter.done:
-		return nil
-	case <-timer:
-		return &ConnectError{Message: "timed out waiting for HTTP/2 server settings", cause: context.DeadlineExceeded}
-	case <-dialCtx.Done():
-		return dialCtx.Err()
-	}
 }
 
 func (t *spreadTransport) finishDialError(origin string, d *pendingDial, err error) {
@@ -1074,11 +1096,13 @@ func (t *spreadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		} else {
 			entry.releaseReservation()
 		}
-		// x/net and stdlib HTTP/2 return "http2: client conn not usable" when
-		// rejecting a stream pre-send for idle expiry (stopping idleTimer),
-		// stream-ID exhaustion, or doNotReuse without closing the socket.
-		connUnusable := entry.conn.closedOrClosing() || entry.wasRetired() || entry.wasEvicted() ||
-			err.Error() == "http2: client conn not usable"
+		connUnusable := entry.conn.closedOrClosing() || entry.wasRetired() || entry.wasEvicted()
+		// x/net returns "http2: client conn not usable" before sending when the
+		// connection can take no new stream right now. That includes a healthy
+		// connection that is full: resets still in flight count toward the
+		// server's stream limit. So don't evict for it; retry, and let
+		// ReserveNewRequest skip the connection while it stays unusable.
+		notUsable := err.Error() == "http2: client conn not usable"
 		if connUnusable {
 			t.evict(origin, entry)
 			entry.closeIfIdle()
@@ -1091,7 +1115,7 @@ func (t *spreadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		preSend := !sent && req.Context().Err() == nil
 		if preSend {
 			canRetry := retries < maxStaleRetries &&
-				((connUnusable && (reused || entry.wasRetired())) ||
+				((connUnusable && (reused || entry.wasRetired())) || notUsable ||
 					(!connUnusable && reused && retries == 0))
 			if canRetry {
 				if rb != nil {
