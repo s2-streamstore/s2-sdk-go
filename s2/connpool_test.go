@@ -1510,3 +1510,77 @@ func TestStreamingTransportTimeoutWaitingOnALaterDialIsDefinite(t *testing.T) {
 		}
 	})
 }
+
+// fullConn is a pooled connection that rejects its first stream with x/net's
+// "client conn not usable", as a healthy connection does while resets in
+// flight fill the server's stream limit, and then accepts streams again.
+type fullConn struct {
+	rejected atomic.Bool
+	closed   atomic.Bool
+}
+
+func (c *fullConn) RoundTrip(req *http.Request) (*http.Response, error) {
+	if c.rejected.CompareAndSwap(false, true) {
+		return nil, errors.New("http2: client conn not usable")
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
+}
+func (c *fullConn) ReserveNewRequest() bool { return true }
+func (c *fullConn) closedOrClosing() bool   { return c.closed.Load() }
+func (c *fullConn) SetDoNotReuse()          {}
+func (c *fullConn) Close() error {
+	c.closed.Store(true)
+	return nil
+}
+
+// A connection that refuses a stream before sending it while its other
+// streams are open is only full: it stays in the pool, and the request is
+// retried instead of failing. One with no other streams open cannot be full,
+// so it is evicted, since x/net stops a too-idle connection's idle timer when
+// it refuses a stream.
+//
+// spec: r1 C13, C13a, C13c
+func TestStreamingTransportKeepsAConnectionThatIsOnlyFull(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		siblings  int64
+		wantEvict bool
+	}{
+		{"busy", 1, false},
+		{"idle", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const origin = "http://pipe"
+			conn := &fullConn{}
+			entry := &spreadEntry{conn: conn, used: true, sessions: tc.siblings}
+			pool := &spreadTransport{origins: map[string]*originPool{origin: {conns: []*spreadEntry{entry}}}}
+			var dials atomic.Int32
+			pool.h2cDial = func(context.Context, string, string) (net.Conn, error) {
+				dials.Add(1)
+				return nil, errors.New("no server")
+			}
+
+			req, err := http.NewRequest(http.MethodGet, origin+"/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := pool.RoundTrip(req)
+			if tc.wantEvict {
+				if !entry.wasEvicted() || !conn.closed.Load() {
+					t.Fatalf("idle connection that refused a stream kept (evicted=%v, closed=%v)", entry.wasEvicted(), conn.closed.Load())
+				}
+				if err == nil || dials.Load() != 1 {
+					t.Fatalf("got err=%v after %d dials, want the retry to dial a new connection", err, dials.Load())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("request refused by a full connection: %v", err)
+			}
+			_ = resp.Body.Close()
+			if got := pool.entryCount(origin); got != 1 || entry.wasEvicted() || conn.closed.Load() || dials.Load() != 0 {
+				t.Fatalf("full connection evicted (entries=%d, evicted=%v, closed=%v, dials=%d)", got, entry.wasEvicted(), conn.closed.Load(), dials.Load())
+			}
+		})
+	}
+}

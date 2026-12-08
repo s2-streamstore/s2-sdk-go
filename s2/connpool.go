@@ -1096,13 +1096,16 @@ func (t *spreadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		} else {
 			entry.releaseReservation()
 		}
-		connUnusable := entry.conn.closedOrClosing() || entry.wasRetired() || entry.wasEvicted()
 		// x/net returns "http2: client conn not usable" before sending when the
-		// connection can take no new stream right now. That includes a healthy
-		// connection that is full: resets still in flight count toward the
-		// server's stream limit. So don't evict for it; retry, and let
-		// ReserveNewRequest skip the connection while it stays unusable.
+		// connection can take no new stream right now: it is closing, out of
+		// stream IDs, too idle (x/net then stops its idle timer, so nothing
+		// else would close it), or full, since resets still in flight count
+		// toward the server's stream limit. Only a connection with other
+		// streams open can be full, so evict one without them; for a busy
+		// one, retry and let ReserveNewRequest skip it while it stays full.
 		notUsable := err.Error() == "http2: client conn not usable"
+		connUnusable := entry.conn.closedOrClosing() || entry.wasRetired() || entry.wasEvicted() ||
+			(notUsable && wasIdle)
 		if connUnusable {
 			t.evict(origin, entry)
 			entry.closeIfIdle()
