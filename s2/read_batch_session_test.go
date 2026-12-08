@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	pb "github.com/s2-streamstore/s2-sdk-go/generated"
@@ -152,6 +153,9 @@ func TestReadBatchSessionUntilCaughtUp(t *testing.T) {
 	got, errs := collect()
 	if got != nil || len(errs) != 1 || !errors.As(errs[0], &s2Err) || s2Err.Code != "BAD_READ" {
 		t.Fatalf("expected the BAD_READ error once, got %v %v", got, errs)
+	}
+	if !strings.HasPrefix(errs[0].Error(), "read_batch_session (") {
+		t.Fatalf("expected error message to name read_batch_session, got %q", errs[0].Error())
 	}
 	if got, errs := collect(); got != nil || errs != nil {
 		t.Fatalf("expected a later loop to yield nothing, got %v %v", got, errs)

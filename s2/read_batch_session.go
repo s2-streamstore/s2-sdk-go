@@ -30,7 +30,7 @@ type ReadBatchSession struct {
 // so pass a context that lasts as long as the session. A Count or Bytes of 0
 // fails with a [ValidationError].
 func (s *StreamClient) ReadBatchSession(ctx context.Context, opts *ReadOptions) (*ReadBatchSession, error) {
-	reader, err := s.openStreamReader(ctx, opts)
+	reader, err := s.openStreamReader(ctx, opts, "read_batch_session")
 	if err != nil {
 		return nil, err
 	}

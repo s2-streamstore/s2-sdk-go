@@ -127,7 +127,7 @@ const (
 	fetchEnded
 )
 
-func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (*streamReader, error) {
+func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions, op opScope) (*streamReader, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -137,7 +137,6 @@ func (s *StreamClient) newStreamReader(ctx context.Context, opts *ReadOptions) (
 
 	retryCfg := s.retry()
 
-	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	ctx, releaseClient, err := op.life.bind(ctx)
 	if err != nil {
 		return nil, err
@@ -719,19 +718,19 @@ type ReadSession struct {
 // so pass a context that lasts as long as the session. A Count or Bytes of 0
 // fails with a [ValidationError].
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
-	reader, err := s.openStreamReader(ctx, opts)
+	reader, err := s.openStreamReader(ctx, opts, "read_session")
 	if err != nil {
 		return nil, err
 	}
 	return &ReadSession{reader: reader}, nil
 }
 
-func (s *StreamClient) openStreamReader(ctx context.Context, opts *ReadOptions) (*streamReader, error) {
-	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
+func (s *StreamClient) openStreamReader(ctx context.Context, opts *ReadOptions, operation string) (*streamReader, error) {
+	op := streamOp(operation, BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if err := s.invalidErr; err != nil {
 		return nil, op.fail(err, 0)
 	}
-	reader, err := s.newStreamReader(ctx, opts)
+	reader, err := s.newStreamReader(ctx, opts, op)
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
