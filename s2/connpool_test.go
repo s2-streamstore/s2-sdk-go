@@ -1072,24 +1072,40 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 
 // stallableConn is the server's end of a pipe. Once stalled, it stops
 // reading, so the client's writes block, as they do on a socket the server
-// has stopped reading.
+// has stopped reading. waiting closes once it has stopped.
 type stallableConn struct {
 	net.Conn
-	stalled atomic.Bool
-	resume  chan struct{}
+	stalled     atomic.Bool
+	waiting     chan struct{}
+	waitingOnce sync.Once
+	resume      chan struct{}
 }
 
 func (c *stallableConn) Read(p []byte) (int, error) {
 	if c.stalled.Load() {
+		c.waitingOnce.Do(func() { close(c.waiting) })
 		<-c.resume
 	}
 	return c.Conn.Read(p)
 }
 
-// A request whose context ends returns at once, even while another request's
-// body write is blocked on a server that stopped reading. Before, choosing
-// the connection and deciding whether to evict it waited on the connection's
-// write lock, which the blocked write holds until the socket drains.
+// writeTrackingConn is the client's end of a pipe. It counts writes in
+// progress, so a test can tell when one is blocked.
+type writeTrackingConn struct {
+	net.Conn
+	writing atomic.Int32
+}
+
+func (c *writeTrackingConn) Write(p []byte) (int, error) {
+	c.writing.Add(1)
+	defer c.writing.Add(-1)
+	return c.Conn.Write(p)
+}
+
+// A request whose context ends returns at once, even while another write on
+// its connection is blocked on a server that stopped reading. The blocked
+// write holds the connection's write lock until the socket drains, so the
+// pool must not wait on that lock to choose a connection or to evict one.
 //
 // spec: r1 T7, T7b
 func TestStreamingTransportDoesNotWaitOnStalledWrite(t *testing.T) {
@@ -1101,14 +1117,16 @@ func TestStreamingTransportDoesNotWaitOnStalledWrite(t *testing.T) {
 	})}
 	go func() { _ = srv.Serve(ln) }()
 
-	server := &stallableConn{resume: make(chan struct{})}
+	server := &stallableConn{waiting: make(chan struct{}), resume: make(chan struct{})}
+	var client *writeTrackingConn
 	rt := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
 	rt.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		if server.Conn != nil {
 			return nil, errors.New("unexpected second dial")
 		}
-		client, end := net.Pipe()
-		server.Conn = end
+		clientEnd, serverEnd := net.Pipe()
+		server.Conn = serverEnd
+		client = &writeTrackingConn{Conn: clientEnd}
 		select {
 		case ln.conns <- server:
 		case <-ctx.Done():
@@ -1144,8 +1162,13 @@ func TestStreamingTransportDoesNotWaitOnStalledWrite(t *testing.T) {
 	stalledCtx, cancelStalled := context.WithCancel(context.Background())
 	defer cancelStalled()
 	requests.Go(func() { _ = roundTrip(stalledCtx, bytes.NewReader(make([]byte, 1<<20))) })
-	// Give the large body time to fill the pipe and block its writer.
-	time.Sleep(200 * time.Millisecond)
+	// Wait until the server has stopped reading and a write is blocked.
+	<-server.waiting
+	for deadline := time.Now().Add(2 * time.Second); client.writing.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no write blocked on the stalled server")
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
