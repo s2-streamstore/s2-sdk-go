@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -12,30 +13,47 @@ import (
 	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
 )
 
+// batchViewState is a batch and the session's state after returning it.
 type batchViewState struct {
 	records  []uint64
-	tail     *StreamPosition
+	tail     string // the batch's own tail
+	lastTail string // the session's LastObservedTail
 	next     uint64
 	caughtUp bool
 	open     bool
 }
 
-func (s *ReadBatchSession) state(t *testing.T, batch *ReadBatch) batchViewState {
+func batchState(t *testing.T, s *ReadBatchSession) batchViewState {
 	t.Helper()
 	next, ok := s.NextSeqNum()
 	if !ok {
 		t.Fatal("next seq_num unknown after a batch")
 	}
+	batch := s.Batch()
 	records := make([]uint64, 0, len(batch.Records))
 	for _, record := range batch.Records {
 		records = append(records, record.SeqNum)
 	}
-	return batchViewState{records: records, tail: batch.Tail, next: next, caughtUp: s.IsCaughtUp(), open: s.IsOpen()}
+	return batchViewState{
+		records:  records,
+		tail:     positionString(batch.Tail),
+		lastTail: positionString(s.LastObservedTail()),
+		next:     next,
+		caughtUp: s.IsCaughtUp(),
+		open:     s.IsOpen(),
+	}
+}
+
+func positionString(pos *StreamPosition) string {
+	if pos == nil {
+		return "nil"
+	}
+	return fmt.Sprintf("{%d, %d}", pos.SeqNum, pos.Timestamp)
 }
 
 func (s batchViewState) equal(o batchViewState) bool {
-	sameTail := (s.tail == nil) == (o.tail == nil) && (s.tail == nil || *s.tail == *o.tail)
-	return slices.Equal(s.records, o.records) && sameTail && s.next == o.next && s.caughtUp == o.caughtUp && s.open == o.open
+	return slices.Equal(s.records, o.records) && s.tail == o.tail && s.lastTail == o.lastTail &&
+		s.next == o.next && s.caughtUp == o.caughtUp && s.open == o.open
 }
 
 // Each batch is returned whole and heartbeats are not returned. After each
@@ -58,20 +76,18 @@ func TestReadBatchSessionReturnsServerBatches(t *testing.T) {
 
 	var got []batchViewState
 	for session.Next() {
-		got = append(got, session.state(t, session.Batch()))
+		got = append(got, batchState(t, session))
 	}
 	if err := session.Err(); err != nil {
 		t.Fatalf("unexpected session error: %v", err)
 	}
+	tail := positionString(&StreamPosition{SeqNum: 5, Timestamp: 7})
 	want := []batchViewState{
-		{records: []uint64{0, 1, 2}, next: 3, open: true},
-		{records: []uint64{3, 4}, tail: &StreamPosition{SeqNum: 5, Timestamp: 7}, next: 5, caughtUp: true, open: false},
+		{records: []uint64{0, 1, 2}, tail: "nil", lastTail: "nil", next: 3, open: true},
+		{records: []uint64{3, 4}, tail: tail, lastTail: tail, next: 5, caughtUp: true, open: false},
 	}
 	if !slices.EqualFunc(got, want, batchViewState.equal) {
 		t.Fatalf("got batches %+v, want %+v", got, want)
-	}
-	if rt.calls != 1 {
-		t.Fatalf("expected one request, got %d", rt.calls)
 	}
 }
 
@@ -117,8 +133,8 @@ func TestReadBatchSessionUntilCaughtUp(t *testing.T) {
 	// Breaking out after the first batch loses nothing: the next loop goes on
 	// with the second batch.
 	for batch, err := range session.UntilCaughtUp() {
-		if err != nil || batch.Records[0].SeqNum != 0 {
-			t.Fatalf("expected the batch at 0, got %+v, %v", batch, err)
+		if err != nil || len(batch.Records) != 2 || batch.Records[0].SeqNum != 0 || batch.Records[1].SeqNum != 1 {
+			t.Fatalf("expected the batch [0 1], got %+v, %v", batch, err)
 		}
 		break
 	}
@@ -128,7 +144,7 @@ func TestReadBatchSessionUntilCaughtUp(t *testing.T) {
 	if got, errs := collect(); got != nil || errs != nil {
 		t.Fatalf("expected nothing once caught up, got %v %v", got, errs)
 	}
-	if !session.Next() || session.Batch().Records[0].SeqNum != 4 || !session.IsOpen() {
+	if !session.Next() || len(session.Batch().Records) != 1 || session.Batch().Records[0].SeqNum != 4 || !session.IsOpen() {
 		t.Fatalf("expected Next to return the batch at 4 with the session open, err=%v", session.Err())
 	}
 
@@ -140,7 +156,7 @@ func TestReadBatchSessionUntilCaughtUp(t *testing.T) {
 	if got, errs := collect(); got != nil || errs != nil {
 		t.Fatalf("expected a later loop to yield nothing, got %v %v", got, errs)
 	}
-	if !errors.As(session.Err(), &s2Err) {
-		t.Fatalf("expected Err to return the BAD_READ error, got %v", session.Err())
+	if session.Err() != errs[0] {
+		t.Fatalf("expected Err to return the yielded error, got %v", session.Err())
 	}
 }

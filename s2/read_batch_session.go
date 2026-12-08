@@ -7,10 +7,11 @@ import (
 
 // ReadBatchSession reads records from a stream like [ReadSession], but returns
 // them in batches as the server sent them instead of one at a time. Batch
-// boundaries don't mean anything about the data: the server groups records
-// as it reads them, and how it groups them can change from read to read.
-// Use a ReadBatchSession to handle records in groups or to measure each
-// batch. It never returns an empty batch.
+// boundaries don't mean anything about the data: they don't match the
+// batches that were appended, and the server can group the same records
+// differently on another read. Use a ReadBatchSession to handle records in
+// groups or to see how the server sends them. It never returns an empty
+// batch.
 //
 // A ReadBatchSession reads from the network only inside
 // [ReadBatchSession.Next] and [ReadBatchSession.UntilCaughtUp]. Call those
@@ -157,7 +158,8 @@ func (s *ReadBatchSession) IsCaughtUp() bool {
 
 // NextSeqNum returns the sequence number of the next record the session
 // will return, and whether that number is known. Resuming from it reads
-// every record Next has not yet returned. If the session started at a
+// every record that Next and UntilCaughtUp have not yet returned. If the
+// session started at a
 // sequence number without Clamp, the number is known before any batch
 // arrives; otherwise the number is known once the server reports a position.
 func (s *ReadBatchSession) NextSeqNum() (uint64, bool) {
