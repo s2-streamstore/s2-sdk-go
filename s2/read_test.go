@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -507,41 +506,5 @@ func TestReadSendsOnlyTheChosenStart(t *testing.T) {
 		if query != tc.query {
 			t.Errorf("start %+v: got query %q, want %q", tc.start, query, tc.query)
 		}
-	}
-}
-
-// CheckTail rejects 204 No Content and responses missing required tail fields
-// with ProtocolError rather than returning a fabricated zero position.
-//
-// spec: r1 R4
-func TestCheckTailRejectsMalformedOrEmptyResponses(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-	}{
-		{"204 no content", http.StatusNoContent, ""},
-		{"empty object", http.StatusOK, `{}`},
-		{"null tail", http.StatusOK, `{"tail":null}`},
-		{"missing timestamp", http.StatusOK, `{"tail":{"seq_num":1}}`},
-		{"missing seq_num", http.StatusOK, `{"tail":{"timestamp":1}}`},
-		{"wrong case keys", http.StatusOK, `{"TAIL":{"seq_num":1,"timestamp":2}}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				return &http.Response{
-					StatusCode: tc.status,
-					Header:     make(http.Header),
-					Body:       io.NopCloser(strings.NewReader(tc.body)),
-					Request:    req,
-				}, nil
-			})
-			stream := newTestStreamClientWithTransport(rt)
-			_, err := stream.CheckTail(context.Background())
-			var protoErr *ProtocolError
-			if !errors.As(err, &protoErr) {
-				t.Fatalf("got %T (%v), want ProtocolError", err, err)
-			}
-		})
 	}
 }

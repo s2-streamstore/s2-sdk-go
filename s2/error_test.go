@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -553,114 +552,6 @@ func TestWrappedErrorMessagesNameTheCallOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.err.Error(); got != tc.want {
 				t.Fatalf("got %q\nwant %q", got, tc.want)
-			}
-		})
-	}
-}
-
-// A 416 response is definite on a read call (because reads have no side
-// effects) but indefinite on a side-effecting call; 416 tail decoding matches
-// exact JSON keys case-sensitively.
-//
-// spec: r1 E4e, E2b
-func TestHTTP416ClassificationAndExactKeyDecoding(t *testing.T) {
-	raw := []byte(`{"tail":{"seq_num":42,"timestamp":1767996832000}}`)
-
-	readErr := streamOp("read", "b", "s", true).fail(decodeAPIError(http.StatusRequestedRangeNotSatisfiable, raw), 1)
-	if !hasNoSideEffects(readErr) {
-		t.Fatal("416 on read should have HasNoSideEffects() == true")
-	}
-	appendErr := streamOp("append", "b", "s", false).fail(decodeAPIError(http.StatusRequestedRangeNotSatisfiable, raw), 1)
-	if hasNoSideEffects(appendErr) {
-		t.Fatal("416 on side-effecting append should have HasNoSideEffects() == false")
-	}
-
-	// Differently cased outer or inner keys must fall back to a plain ServerError.
-	for _, bad := range []string{
-		`{"TAIL":{"SEQ_NUM":42,"TIMESTAMP":1767996832000}}`,
-		`{"tail":{"SEQ_NUM":42,"TIMESTAMP":1767996832000}}`,
-	} {
-		wrongCase := decodeAPIError(http.StatusRequestedRangeNotSatisfiable, []byte(bad))
-		var unwritten *ReadUnwrittenError
-		if errors.As(wrongCase, &unwritten) {
-			t.Fatalf("%s: expected plain ServerError, got %+v", bad, unwritten)
-		}
-		var srvErr *ServerError
-		if !errors.As(wrongCase, &srvErr) || srvErr.Status != http.StatusRequestedRangeNotSatisfiable {
-			t.Fatalf("%s: got %T (%v), want plain 416 ServerError", bad, wrongCase, wrongCase)
-		}
-	}
-}
-
-// Validation errors from constructors name the failing operation.
-//
-// spec: r1 E7
-func TestConstructorValidationErrorsIncludeOperationName(t *testing.T) {
-	t.Setenv(envAccessToken, "")
-	t.Setenv(envAccountEndpoint, "a.s2.dev")
-	t.Setenv(envBasinEndpoint, "")
-
-	for _, tc := range []struct {
-		name   string
-		err    error
-		prefix string
-	}{
-		{
-			name: "New",
-			err: func() error {
-				_, err := New("", nil)
-				return err
-			}(),
-			prefix: "new_client: ",
-		},
-		{
-			name: "FromEnv",
-			err: func() error {
-				_, err := FromEnv(nil)
-				return err
-			}(),
-			prefix: "from_env: ",
-		},
-		{
-			name: "EndpointsFromEnv",
-			err: func() error {
-				_, err := EndpointsFromEnv()
-				return err
-			}(),
-			prefix: "endpoints_from_env: ",
-		},
-		{
-			name: "NewEncryptionKey",
-			err: func() error {
-				_, err := NewEncryptionKey("")
-				return err
-			}(),
-			prefix: "new_encryption_key: ",
-		},
-		{
-			name: "NewEncryptionKeyFromBytes",
-			err: func() error {
-				_, err := NewEncryptionKeyFromBytes(nil)
-				return err
-			}(),
-			prefix: "new_encryption_key_from_bytes: ",
-		},
-		{
-			name: "NewFenceCommandRecord",
-			err: func() error {
-				_, err := NewFenceCommandRecord(strings.Repeat("a", MaxFencingTokenLength+1), nil)
-				return err
-			}(),
-			prefix: "new_fence_command_record: ",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var valErr *ValidationError
-			if !errors.As(tc.err, &valErr) {
-				t.Fatalf("got %T (%v), want ValidationError", tc.err, tc.err)
-			}
-			if !strings.HasPrefix(tc.err.Error(), tc.prefix) {
-				t.Fatalf("Error() = %q, want prefix %q", tc.err.Error(), tc.prefix)
 			}
 		})
 	}

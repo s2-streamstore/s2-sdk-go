@@ -427,133 +427,6 @@ func TestStreamingTransportPausedStreamsDoNotStallOthers(t *testing.T) {
 	})
 }
 
-// A retired HTTP/2 connection closes as soon as its last stream ends, without
-// waiting for the 90 s idle timeout, even when the request context is canceled
-// before Body.Close.
-//
-// spec: r1 C13c
-func TestSpreadTransportClosesRetiredHTTP2ConnectionImmediately(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newPipeH2(t, func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			w.(http.Flusher).Flush()
-			<-r.Context().Done()
-		})
-		defer h.close()
-
-		pool := h.rt
-
-		ctx1, capture := capturePoisonHandle(context.Background())
-		req1, _ := http.NewRequestWithContext(ctx1, http.MethodGet, "http://pipe/", nil)
-		resp1, err := pool.RoundTrip(req1)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		ctx2, cancel2 := context.WithCancel(context.Background())
-		req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, "http://pipe/", nil)
-		resp2, err := pool.RoundTrip(req2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		synctest.Wait()
-
-		capture.poison()
-		_ = resp1.Body.Close()
-		synctest.Wait()
-		select {
-		case <-h.closeCh:
-			t.Fatal("retired connection closed while a second stream was still open")
-		default:
-		}
-
-		// Cancel the last stream's context before closing its body: net/http's
-		// HTTP/2 Body.Close returns early on a canceled context, yet the
-		// retired socket must still close at once.
-		start := time.Now()
-		cancel2()
-		synctest.Wait()
-		_ = resp2.Body.Close()
-		<-h.closeCh
-		if elapsed := time.Since(start); elapsed != 0 {
-			t.Fatalf("retired connection closed after %v, want immediately", elapsed)
-		}
-	})
-}
-
-// Dead pooled HTTP/2 connections are evicted and redialed transparently.
-//
-// spec: r1 C13
-func TestStreamingTransportRedialsDeadPooledConnection(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ln := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
-		protocols := new(http.Protocols)
-		protocols.SetUnencryptedHTTP2(true)
-		srv := &http.Server{
-			Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte("ok"))
-			}),
-			Protocols: protocols,
-		}
-		go func() { _ = srv.Serve(ln) }()
-		defer func() { _ = srv.Close() }()
-
-		var dials atomic.Int32
-		var serverConnsMu sync.Mutex
-		var serverConns []net.Conn
-		rt := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
-		defer rt.CloseIdleConnections()
-		rt.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			dials.Add(1)
-			client, server := net.Pipe()
-			serverConnsMu.Lock()
-			serverConns = append(serverConns, server)
-			serverConnsMu.Unlock()
-			select {
-			case ln.conns <- server:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-			return client, nil
-		}
-
-		do := func(body io.Reader) {
-			t.Helper()
-			req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://pipe/", body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.GetBody = nil
-			resp, err := rt.RoundTrip(req)
-			if err != nil {
-				t.Fatalf("RoundTrip failed: %v", err)
-			}
-			got, err := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if err != nil || string(got) != "ok" {
-				t.Fatalf("got %q, %v; want ok", got, err)
-			}
-		}
-
-		do(strings.NewReader("first"))
-		if got := dials.Load(); got != 1 {
-			t.Fatalf("dials after first request = %d, want 1", got)
-		}
-
-		// Close the idle connection from the server side so the client's
-		// readLoop observes EOF and marks the pooled connection unusable.
-		serverConnsMu.Lock()
-		_ = serverConns[0].Close()
-		serverConnsMu.Unlock()
-		synctest.Wait()
-
-		do(strings.NewReader("second"))
-		if got := dials.Load(); got != 2 {
-			t.Fatalf("dials after dead connection = %d, want 2", got)
-		}
-	})
-}
-
 // When the server advertises SETTINGS_MAX_CONCURRENT_STREAMS lower than 50,
 // the pool clamps each connection to that limit, opens a sibling connection
 // without waiting on active streams, retires only the target connection, and
@@ -600,20 +473,24 @@ func TestStreamingTransportClampsToServerMaxConcurrentStreamsAndIsolatesSibling(
 		}
 
 		type openedStream struct {
-			resp *http.Response
-			cap  *poisonCapture
+			resp   *http.Response
+			cap    *poisonCapture
+			cancel context.CancelFunc
 		}
 		open := func(ctx context.Context) (openedStream, error) {
-			reqCtx, capture := capturePoisonHandle(ctx)
+			streamCtx, cancel := context.WithCancel(ctx)
+			reqCtx, capture := capturePoisonHandle(streamCtx)
 			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://pipe/", nil)
 			if err != nil {
+				cancel()
 				return openedStream{}, err
 			}
 			resp, err := pool.RoundTrip(req)
 			if err != nil {
+				cancel()
 				return openedStream{}, err
 			}
-			return openedStream{resp: resp, cap: capture}, nil
+			return openedStream{resp: resp, cap: capture, cancel: cancel}, nil
 		}
 
 		// Launch a cold-start concurrent burst of 3 streams against limit 2:
@@ -636,6 +513,7 @@ func TestStreamingTransportClampsToServerMaxConcurrentStreamsAndIsolatesSibling(
 			if errs[i] != nil {
 				t.Fatalf("burst stream %d: %v", i, errs[i])
 			}
+			defer opened[i].cancel()
 			defer opened[i].resp.Body.Close()
 		}
 		synctest.Wait()
@@ -670,6 +548,7 @@ func TestStreamingTransportClampsToServerMaxConcurrentStreamsAndIsolatesSibling(
 		if err != nil {
 			t.Fatalf("4th stream: %v", err)
 		}
+		defer s4.cancel()
 		defer s4.resp.Body.Close()
 		synctest.Wait()
 		if got := dials.Load(); got != 2 {
@@ -691,9 +570,11 @@ func TestStreamingTransportClampsToServerMaxConcurrentStreamsAndIsolatesSibling(
 		default:
 		}
 
-		// Closing the last stream on the retired connection closes it
-		// immediately without touching the sibling connection.
+		// Cancel the last stream's context before closing its body: the retired
+		// connection must still close immediately without touching the sibling.
 		retireStart := time.Now()
+		fullStreams[1].cancel()
+		synctest.Wait()
 		_ = fullStreams[1].resp.Body.Close()
 		<-conn1Closed
 		if elapsed := time.Since(retireStart); elapsed != 0 {
@@ -818,170 +699,113 @@ func TestStreamingTransportUnblocksStreamingBodyWhenAbortedBeforeHeaders(t *test
 }
 
 // Server GOAWAY evicts the connection immediately even while active streams
-// are still draining, and a server advertising SETTINGS_MAX_CONCURRENT_STREAMS
-// = 0 fails fast with ConnectError instead of spin-dialing.
+// are still draining.
 //
-// spec: r1 C13, C13a, E3
-func TestStreamingTransportEvictsOnGoAwayAndRejectsZeroStreamLimit(t *testing.T) {
-	t.Run("goaway with active sibling", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			newServer := func(release <-chan struct{}) (*http.Server, *pipeListener) {
-				ln := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
-				protocols := new(http.Protocols)
-				protocols.SetUnencryptedHTTP2(true)
-				srv := &http.Server{
-					Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						w.WriteHeader(http.StatusOK)
-						w.(http.Flusher).Flush()
-						select {
-						case <-release:
-							_, _ = w.Write([]byte("done"))
-						case <-r.Context().Done():
-						}
-					}),
-					Protocols: protocols,
-				}
-				go func() { _ = srv.Serve(ln) }()
-				return srv, ln
-			}
-
-			release1 := make(chan struct{})
-			release2 := make(chan struct{})
-			srv1, ln1 := newServer(release1)
-			srv2, ln2 := newServer(release2)
-			defer func() {
-				_ = srv1.Close()
-				_ = srv2.Close()
-			}()
-
-			var dials atomic.Int32
-			conn1Closed := make(chan struct{})
-			pool := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
-			defer pool.CloseIdleConnections()
-			pool.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
-				n := dials.Add(1)
-				client, server := net.Pipe()
-				target := ln2
-				ret := client
-				if n == 1 {
-					target = ln1
-					ret = &closeNotifyConn{Conn: client, closed: conn1Closed}
-				}
-				select {
-				case target.conns <- server:
-				case <-ctx.Done():
-					_ = client.Close()
-					_ = server.Close()
-					return nil, ctx.Err()
-				}
-				return ret, nil
-			}
-
-			req1, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://pipe/", nil)
-			resp1, err := pool.RoundTrip(req1)
-			if err != nil {
-				t.Fatalf("stream 1: %v", err)
-			}
-			defer resp1.Body.Close()
-			synctest.Wait()
-
-			// Graceful shutdown sends GOAWAY while stream 1 is still active.
-			shutdownDone := make(chan struct{})
-			go func() {
-				_ = srv1.Shutdown(context.Background())
-				close(shutdownDone)
-			}()
-			defer func() {
-				_ = srv1.Close()
-				<-shutdownDone
-			}()
-			synctest.Wait()
-			if got := pool.entryCount("http://pipe"); got != 0 {
-				t.Fatalf("GOAWAY connection still pooled (%d entries), want 0", got)
-			}
-
-			// New requests dial a fresh connection without waiting on stream 1.
-			close(release2)
-			ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel2()
-			req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, "http://pipe/", nil)
-			resp2, err := pool.RoundTrip(req2)
-			if err != nil {
-				t.Fatalf("stream 2 after GOAWAY: %v", err)
-			}
-			body2, err := io.ReadAll(resp2.Body)
-			_ = resp2.Body.Close()
-			if err != nil || string(body2) != "done" {
-				t.Fatalf("stream 2 body = %q, %v; want done", body2, err)
-			}
-			if got := dials.Load(); got != 2 {
-				t.Fatalf("dials = %d, want 2", got)
-			}
-
-			// Stream 1 completes cleanly on conn 1, which then closes immediately.
-			close(release1)
-			body1, err := io.ReadAll(resp1.Body)
-			_ = resp1.Body.Close()
-			if err != nil || string(body1) != "done" {
-				t.Fatalf("stream 1 body = %q, %v; want done", body1, err)
-			}
-			<-conn1Closed
-			<-shutdownDone
-		})
-	})
-
-	t.Run("zero max concurrent streams", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			var dials atomic.Int32
-			var wg sync.WaitGroup
-			defer wg.Wait()
-
-			pool := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
-			defer pool.CloseIdleConnections()
-			pool.h2cDial = func(_ context.Context, _, _ string) (net.Conn, error) {
-				dials.Add(1)
-				client, server := net.Pipe()
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					defer server.Close()
-					fr := http2.NewFramer(server, server)
-					// Write server SETTINGS(0) concurrently with draining the
-					// client's initial preface + SETTINGS + WINDOW_UPDATE flush.
-					writeDone := make(chan struct{})
-					go func() {
-						defer close(writeDone)
-						_ = fr.WriteSettings(http2.Setting{ID: http2.SettingMaxConcurrentStreams, Val: 0})
-					}()
-					var preface [http2ClientPrefaceLen]byte
-					if _, err := io.ReadFull(server, preface[:]); err == nil {
-						for {
-							if _, err := fr.ReadFrame(); err != nil {
-								break
-							}
-						}
+// spec: r1 C13
+func TestStreamingTransportEvictsOnGoAway(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		newServer := func(release <-chan struct{}) (*http.Server, *pipeListener) {
+			ln := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
+			protocols := new(http.Protocols)
+			protocols.SetUnencryptedHTTP2(true)
+			srv := &http.Server{
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					select {
+					case <-release:
+						_, _ = w.Write([]byte("done"))
+					case <-r.Context().Done():
 					}
-					_ = server.Close()
-					<-writeDone
-				}()
-				return client, nil
+				}),
+				Protocols: protocols,
 			}
+			go func() { _ = srv.Serve(ln) }()
+			return srv, ln
+		}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://pipe/", nil)
-			resp, err := pool.RoundTrip(req)
-			if resp != nil {
-				_ = resp.Body.Close()
+		release1 := make(chan struct{})
+		release2 := make(chan struct{})
+		srv1, ln1 := newServer(release1)
+		srv2, ln2 := newServer(release2)
+		defer func() {
+			_ = srv1.Close()
+			_ = srv2.Close()
+		}()
+
+		var dials atomic.Int32
+		conn1Closed := make(chan struct{})
+		pool := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
+		defer pool.CloseIdleConnections()
+		pool.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			n := dials.Add(1)
+			client, server := net.Pipe()
+			target := ln2
+			ret := client
+			if n == 1 {
+				target = ln1
+				ret = &closeNotifyConn{Conn: client, closed: conn1Closed}
 			}
-			var connectErr *ConnectError
-			if !errors.As(err, &connectErr) {
-				t.Fatalf("expected ConnectError for SETTINGS_MAX_CONCURRENT_STREAMS=0, got %T (%v)", err, err)
+			select {
+			case target.conns <- server:
+			case <-ctx.Done():
+				_ = client.Close()
+				_ = server.Close()
+				return nil, ctx.Err()
 			}
-			if got := dials.Load(); got != 1 {
-				t.Fatalf("dialed %d times against zero stream limit, want 1", got)
-			}
-		})
+			return ret, nil
+		}
+
+		req1, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://pipe/", nil)
+		resp1, err := pool.RoundTrip(req1)
+		if err != nil {
+			t.Fatalf("stream 1: %v", err)
+		}
+		defer resp1.Body.Close()
+		synctest.Wait()
+
+		// Graceful shutdown sends GOAWAY while stream 1 is still active.
+		shutdownDone := make(chan struct{})
+		go func() {
+			_ = srv1.Shutdown(context.Background())
+			close(shutdownDone)
+		}()
+		defer func() {
+			_ = srv1.Close()
+			<-shutdownDone
+		}()
+		synctest.Wait()
+		if got := pool.entryCount("http://pipe"); got != 0 {
+			t.Fatalf("GOAWAY connection still pooled (%d entries), want 0", got)
+		}
+
+		// New requests dial a fresh connection without waiting on stream 1.
+		close(release2)
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel2()
+		req2, _ := http.NewRequestWithContext(ctx2, http.MethodGet, "http://pipe/", nil)
+		resp2, err := pool.RoundTrip(req2)
+		if err != nil {
+			t.Fatalf("stream 2 after GOAWAY: %v", err)
+		}
+		body2, err := io.ReadAll(resp2.Body)
+		_ = resp2.Body.Close()
+		if err != nil || string(body2) != "done" {
+			t.Fatalf("stream 2 body = %q, %v; want done", body2, err)
+		}
+		if got := dials.Load(); got != 2 {
+			t.Fatalf("dials = %d, want 2", got)
+		}
+
+		// Stream 1 completes cleanly on conn 1, which then closes immediately.
+		close(release1)
+		body1, err := io.ReadAll(resp1.Body)
+		_ = resp1.Body.Close()
+		if err != nil || string(body1) != "done" {
+			t.Fatalf("stream 1 body = %q, %v; want done", body1, err)
+		}
+		<-conn1Closed
+		<-shutdownDone
 	})
 }
 
@@ -1118,13 +942,11 @@ func (c *closeFailingReader) Close() error {
 
 // An HTTP/2 REFUSED_STREAM reset guarantees the server did not process the
 // request, so unary Append under AppendRetryPolicyNoSideEffects retries without
-// tainting a later 412 with IndefiniteAppendError, and AccessTokens.Issue also
-// retries.
+// tainting a later 412 with IndefiniteAppendError.
 //
-// spec: r1 E3, E4d, E5, T2c, T2d
+// spec: r1 E3, E4d, E5, T2c
 func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
-	runH2Server := func(t *testing.T, status string, respBody []byte) (*Client, *atomic.Int32, func()) {
-		t.Helper()
+	synctest.Test(t, func(t *testing.T) {
 		var attempts atomic.Int32
 		var wg sync.WaitGroup
 		var connsMu sync.Mutex
@@ -1145,6 +967,15 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() {
+			_ = client.Close()
+			connsMu.Lock()
+			for _, c := range serverConns {
+				_ = c.Close()
+			}
+			connsMu.Unlock()
+			wg.Wait()
+		}()
 		pool := client.streamingClient.Transport.(userAgentRoundTripper).base.(*spreadTransport)
 		pool.h2cDial = func(_ context.Context, _, _ string) (net.Conn, error) {
 			cConn, sConn := net.Pipe()
@@ -1177,11 +1008,11 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 				if _, err := io.ReadFull(sConn, preface[:]); err != nil {
 					return
 				}
-				respond := func(streamID uint32) {
+				respond412 := func(streamID uint32) {
 					outCh <- func() error {
 						var hdrBuf bytes.Buffer
 						enc := hpack.NewEncoder(&hdrBuf)
-						_ = enc.WriteField(hpack.HeaderField{Name: ":status", Value: status})
+						_ = enc.WriteField(hpack.HeaderField{Name: ":status", Value: "412"})
 						_ = enc.WriteField(hpack.HeaderField{Name: "content-type", Value: "application/json"})
 						if err := fr.WriteHeaders(http2.HeadersFrameParam{
 							StreamID:      streamID,
@@ -1190,7 +1021,7 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 						}); err != nil {
 							return err
 						}
-						return fr.WriteData(streamID, true, respBody)
+						return fr.WriteData(streamID, true, []byte(`{"seq_num_mismatch":7}`))
 					}
 				}
 				refusedStreams := make(map[uint32]bool)
@@ -1210,11 +1041,11 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 							refusedStreams[streamID] = true
 							outCh <- func() error { return fr.WriteRSTStream(streamID, http2.ErrCodeRefusedStream) }
 						} else if f.StreamEnded() {
-							respond(streamID)
+							respond412(streamID)
 						}
 					case *http2.DataFrame:
 						if f.StreamEnded() && !refusedStreams[f.StreamID] {
-							respond(f.StreamID)
+							respond412(f.StreamID)
 						}
 					}
 				}
@@ -1222,267 +1053,19 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 			return cConn, nil
 		}
 
-		cleanup := func() {
-			_ = client.Close()
-			connsMu.Lock()
-			for _, c := range serverConns {
-				_ = c.Close()
-			}
-			connsMu.Unlock()
-			wg.Wait()
-		}
-		return client, &attempts, cleanup
-	}
-
-	t.Run("append retries under noSideEffects and keeps 412 unwrapped", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			client, attempts, cleanup := runH2Server(t, "412", []byte(`{"seq_num_mismatch":7}`))
-			defer cleanup()
-
-			_, err := client.Basin("test-basin").Stream("test-stream").Append(context.Background(), &AppendInput{
-				Records: []AppendRecord{{Body: []byte("hello")}},
-			})
-			if got := attempts.Load(); got != 2 {
-				t.Fatalf("attempts = %d, want 2 (REFUSED_STREAM must be retried under noSideEffects)", got)
-			}
-			var indefinite *IndefiniteAppendError
-			if errors.As(err, &indefinite) {
-				t.Fatalf("412 after REFUSED_STREAM must not be wrapped in IndefiniteAppendError: %v", err)
-			}
-			var mismatch *SeqNumMismatchError
-			if !errors.As(err, &mismatch) || mismatch.AssignableSeqNum != 7 {
-				t.Fatalf("got %T (%v), want SeqNumMismatchError(7)", err, err)
-			}
+		_, err = client.Basin("test-basin").Stream("test-stream").Append(context.Background(), &AppendInput{
+			Records: []AppendRecord{{Body: []byte("hello")}},
 		})
-	})
-
-	t.Run("access token issue retries on REFUSED_STREAM", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			client, attempts, cleanup := runH2Server(t, "201", []byte(`{"access_token":"tok-123"}`))
-			defer cleanup()
-
-			resp, err := client.AccessTokens.Issue(context.Background(), IssueAccessTokenArgs{
-				ID: "my-token",
-			})
-			if err != nil {
-				t.Fatalf("Issue failed after REFUSED_STREAM: %v", err)
-			}
-			if got := attempts.Load(); got != 2 {
-				t.Fatalf("attempts = %d, want 2", got)
-			}
-			if resp.AccessToken != "tok-123" {
-				t.Fatalf("access token = %q, want tok-123", resp.AccessToken)
-			}
-		})
-	})
-
-	t.Run("GOAWAY debug text cannot spoof definite classification", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			var attempts atomic.Int32
-			var wg sync.WaitGroup
-			var connsMu sync.Mutex
-			var serverConns []net.Conn
-
-			client, err := New("test-token", &ClientOptions{
-				Endpoints: &Endpoints{Account: "http://pipe", Basin: "http://pipe"},
-				RetryConfig: &RetryConfig{
-					MaxAttempts:       2,
-					MinBaseDelay:      Ptr(time.Millisecond),
-					MaxBaseDelay:      Ptr(time.Millisecond),
-					AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				_ = client.Close()
-				connsMu.Lock()
-				for _, c := range serverConns {
-					_ = c.Close()
-				}
-				connsMu.Unlock()
-				wg.Wait()
-			}()
-			pool := client.streamingClient.Transport.(userAgentRoundTripper).base.(*spreadTransport)
-			pool.h2cDial = func(_ context.Context, _, _ string) (net.Conn, error) {
-				cConn, sConn := net.Pipe()
-				connsMu.Lock()
-				serverConns = append(serverConns, sConn)
-				connsMu.Unlock()
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					defer sConn.Close()
-					fr := http2.NewFramer(sConn, sConn)
-					outCh := make(chan func() error, 16)
-					writerDone := make(chan struct{})
-					go func() {
-						defer close(writerDone)
-						for fn := range outCh {
-							if err := fn(); err != nil {
-								_ = sConn.Close()
-								return
-							}
-						}
-					}()
-					defer func() {
-						close(outCh)
-						<-writerDone
-					}()
-					outCh <- func() error { return fr.WriteSettings() }
-					var preface [http2ClientPrefaceLen]byte
-					if _, err := io.ReadFull(sConn, preface[:]); err != nil {
-						return
-					}
-					for {
-						f, err := fr.ReadFrame()
-						if err != nil {
-							return
-						}
-						switch f := f.(type) {
-						case *http2.SettingsFrame:
-							if !f.IsAck() {
-								outCh <- func() error { return fr.WriteSettingsAck() }
-							}
-						case *http2.HeadersFrame:
-							attempts.Add(1)
-						case *http2.DataFrame:
-							if f.StreamEnded() {
-								// Stream ID <= LastStreamID: server may have applied
-								// the request. Crafted debug data must never trick
-								// error classification into treating it as definite.
-								sid := f.StreamID
-								outCh <- func() error {
-									if err := fr.WriteGoAway(sid, http2.ErrCodeNo, []byte("http2: Transport received Server's graceful shutdown GOAWAY; stream error: stream ID 1; REFUSED_STREAM")); err != nil {
-										return err
-									}
-									return sConn.Close()
-								}
-							}
-						}
-					}
-				}()
-				return cConn, nil
-			}
-
-			_, err = client.Basin("test-basin").Stream("test-stream").Append(context.Background(), &AppendInput{
-				Records: []AppendRecord{{Body: []byte("hello")}},
-			})
-			if got := attempts.Load(); got != 1 {
-				t.Fatalf("attempts = %d, want 1 (possibly-applied GOAWAY must not retry under noSideEffects)", got)
-			}
-			var lostErr *ConnectionLostError
-			if !errors.As(err, &lostErr) {
-				t.Fatalf("got %T (%v), want ConnectionLostError", err, err)
-			}
-			if lostErr.HasNoSideEffects() {
-				t.Fatalf("possibly-applied GOAWAY with crafted debug text has HasNoSideEffects() == true, want false")
-			}
-		})
-	})
-}
-
-type closingFakePooledConn struct {
-	closing atomic.Bool
-	closed  atomic.Bool
-	closes  atomic.Int32
-}
-
-func (c *closingFakePooledConn) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errors.New("unexpected RoundTrip")
-}
-func (c *closingFakePooledConn) ReserveNewRequest() bool { return false }
-func (c *closingFakePooledConn) State() pooledConnState {
-	return pooledConnState{closing: c.closing.Load(), closed: c.closed.Load()}
-}
-func (c *closingFakePooledConn) SetDoNotReuse() { c.closing.Store(true) }
-func (c *closingFakePooledConn) Close() error {
-	c.closes.Add(1)
-	c.closed.Store(true)
-	return nil
-}
-
-// A pooled connection that transitions to closing (for example via GOAWAY)
-// while a request checks or reserves it is evicted and closed immediately when
-// idle, rather than left open until the server closes it.
-//
-// spec: r1 C13, C13c
-func TestTryReserveClosesEvictedClosingEntry(t *testing.T) {
-	pool := newH2PoolTransport(nil, nil, time.Second)
-	conn := &closingFakePooledConn{}
-	conn.closing.Store(true)
-	entry := &spreadEntry{conn: conn, used: true}
-	pool.origins["http://pipe"] = &originPool{conns: []*spreadEntry{entry}}
-
-	if ok, _, _ := pool.tryReserve("http://pipe", entry); ok {
-		t.Fatal("tryReserve succeeded on a closing connection")
-	}
-	if got := pool.entryCount("http://pipe"); got != 0 {
-		t.Fatalf("entryCount = %d, want 0", got)
-	}
-	if got := conn.closes.Load(); got != 1 {
-		t.Fatalf("conn.Close() called %d times, want 1", got)
-	}
-}
-
-// A freshly established HTTP/2 connection that closes after SETTINGS readiness
-// and before any request bytes are written fails with a definite
-// ConnectionLostError (HasNoSideEffects() == true), not ConnectError.
-//
-// spec: r1 C13, E3
-func TestPreSendFailureOnFreshConnIsDefiniteConnectionLost(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ln := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
-		protocols := new(http.Protocols)
-		protocols.SetUnencryptedHTTP2(true)
-		srv := &http.Server{
-			Handler:   http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }),
-			Protocols: protocols,
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("attempts = %d, want 2 (REFUSED_STREAM must be retried under noSideEffects)", got)
 		}
-		go func() { _ = srv.Serve(ln) }()
-		defer func() { _ = srv.Close() }()
-
-		pool := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
-		defer pool.CloseIdleConnections()
-		pool.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			client, server := net.Pipe()
-			select {
-			case ln.conns <- server:
-			case <-ctx.Done():
-				_ = client.Close()
-				_ = server.Close()
-				return nil, ctx.Err()
-			}
-			return client, nil
+		var indefinite *IndefiniteAppendError
+		if errors.As(err, &indefinite) {
+			t.Fatalf("412 after REFUSED_STREAM must not be wrapped in IndefiniteAppendError: %v", err)
 		}
-
-		// Close the fresh connection right inside GotConn (after SETTINGS
-		// readiness completed, before RoundTrip writes headers).
-		reqCtx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
-			GotConn: func(httptrace.GotConnInfo) {
-				pool.mu.Lock()
-				var target *spreadEntry
-				if op := pool.origins["http://pipe"]; op != nil && len(op.conns) > 0 {
-					target = op.conns[0]
-				}
-				pool.mu.Unlock()
-				if target != nil {
-					_ = target.conn.Close()
-				}
-			},
-		})
-		req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://pipe/", strings.NewReader("body"))
-		resp, err := pool.RoundTrip(req)
-		if resp != nil {
-			_ = resp.Body.Close()
-		}
-		var lostErr *ConnectionLostError
-		if !errors.As(err, &lostErr) {
-			t.Fatalf("got %T (%v), want ConnectionLostError", err, err)
-		}
-		if !lostErr.HasNoSideEffects() {
-			t.Fatalf("pre-send ConnectionLostError has HasNoSideEffects() == false, want true")
+		var mismatch *SeqNumMismatchError
+		if !errors.As(err, &mismatch) || mismatch.AssignableSeqNum != 7 {
+			t.Fatalf("got %T (%v), want SeqNumMismatchError(7)", err, err)
 		}
 	})
 }

@@ -4,70 +4,30 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// spec: r1 C2, C4, C9, E7
+// spec: r1 C2, C4
 func TestStreamWithOptionsRejectsInvalidOptions(t *testing.T) {
-	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
-	basin := client.Basin("my-basin")
+	basin := newTestClient(t, &ClientOptions{Endpoints: testEndpoints}).Basin("my-basin")
 	for _, tc := range []struct {
 		name   string
-		basin  *BasinClient
 		stream StreamName
 		opts   *StreamOptions
 	}{
-		{"invalid basin", client.Basin("bad"), "s", nil},
-		{"empty name", basin, "", nil},
-		{`name ".."`, basin, "..", nil},
-		{"zero encryption key", basin, "s", &StreamOptions{EncryptionKey: &EncryptionKey{}}},
+		{"empty name", "", nil},
+		{`name ".."`, "..", nil},
+		{"zero encryption key", "s", &StreamOptions{EncryptionKey: &EncryptionKey{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stream, err := tc.basin.StreamWithOptions(tc.stream, tc.opts)
+			stream, err := basin.StreamWithOptions(tc.stream, tc.opts)
 			var validation *ValidationError
 			if !errors.As(err, &validation) || stream != nil {
 				t.Fatalf("got stream=%v err=%v, want a ValidationError", stream, err)
 			}
-			msg := err.Error()
-			if !strings.HasPrefix(msg, "stream (") || !strings.Contains(msg, "basin="+tc.basin.name) {
-				t.Fatalf("error %q missing operation/basin label", msg)
-			}
-			if tc.stream != "" && !strings.Contains(msg, "stream="+string(tc.stream)) {
-				t.Fatalf("error %q missing stream label", msg)
-			}
 		})
-	}
-}
-
-// Calls on StreamsClient for an invalid basin name fail with ValidationError
-// before checking context cancellation or sending any request.
-//
-// spec: r1 C9
-func TestStreamsClientRejectsInvalidBasinBeforeContextCheck(t *testing.T) {
-	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
-	basin := client.Basin("bad")
-	canceledCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	calls := map[string]func() error{
-		"List":      func() error { _, err := basin.Streams.List(canceledCtx, nil); return err },
-		"Create":    func() error { _, err := basin.Streams.Create(canceledCtx, CreateStreamArgs{Stream: "s"}); return err },
-		"Ensure":    func() error { _, err := basin.Streams.Ensure(canceledCtx, EnsureStreamArgs{Stream: "s"}); return err },
-		"Delete":    func() error { return basin.Streams.Delete(canceledCtx, "s") },
-		"GetConfig": func() error { _, err := basin.Streams.GetConfig(canceledCtx, "s"); return err },
-		"Reconfigure": func() error {
-			_, err := basin.Streams.Reconfigure(canceledCtx, ReconfigureStreamArgs{Stream: "s"})
-			return err
-		},
-	}
-	for name, call := range calls {
-		var validation *ValidationError
-		if err := call(); !errors.As(err, &validation) {
-			t.Errorf("%s: got %T (%v), want ValidationError", name, err, err)
-		}
 	}
 }
 

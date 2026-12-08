@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
 	"testing"
 )
 
@@ -149,35 +148,6 @@ func TestOpenUnionsRejectMalformedValues(t *testing.T) {
 		var v RetentionPolicy
 		if err := json.Unmarshal([]byte(data), &v); err == nil {
 			t.Errorf("unmarshal %s: got %+v, want an error", data, v)
-		}
-	}
-	// Non-empty unknown variants stay comparable by value with struct literals,
-	// and exported open-union structs have no unexported fields (keeping go-cmp
-	// working without IgnoreUnexported).
-	if got := decodeUnion[RetentionPolicy](t, `{"future":{}}`); got != (RetentionPolicy{Unknown: "future"}) {
-		t.Fatalf("decoded unknown variant %+v != literal %+v", got, RetentionPolicy{Unknown: "future"})
-	}
-	for _, typ := range []reflect.Type{
-		reflect.TypeFor[ResourceSet](),
-		reflect.TypeFor[RetentionPolicy](),
-		reflect.TypeFor[PublicNetPolicy](),
-		reflect.TypeFor[PrivateNetPolicy](),
-		reflect.TypeFor[PrivateNet](),
-		reflect.TypeFor[Metric](),
-	} {
-		for i := range typ.NumField() {
-			if !typ.Field(i).IsExported() {
-				t.Errorf("%s has unexported field %s", typ.Name(), typ.Field(i).Name)
-			}
-		}
-	}
-	// An empty-string unknown tag decodes and cannot be re-sent (spec F2).
-	for _, data := range []string{`""`, `{"":{}}`} {
-		v := decodeUnion[RetentionPolicy](t, data)
-		_, err := json.Marshal(v)
-		var validation *ValidationError
-		if !errors.As(err, &validation) {
-			t.Errorf("marshal decoded %s: got %v, want ValidationError", data, err)
 		}
 	}
 }

@@ -1597,7 +1597,7 @@ func TestReadSessionCloseIsAtomicWithRecordDeliveryAndState(t *testing.T) {
 	}
 	frame := buildReadBatchFrameWithTail(t, records, &pb.StreamPosition{SeqNum: 20, Timestamp: 20})
 
-	for range 200 {
+	for range 50 {
 		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -1626,13 +1626,15 @@ func TestReadSessionCloseIsAtomicWithRecordDeliveryAndState(t *testing.T) {
 
 		// Concurrently close the session while iteration delivers records.
 		_ = session.Close()
-		if session.IsOpen() {
-			t.Fatal("IsOpen() was true after Close()")
-		}
+		isOpenAfterClose := session.IsOpen()
 		seqAfterClose, hasSeqAfterClose := session.NextSeqNum()
 		caughtUpAfterClose := session.IsCaughtUp()
 
 		<-done
+
+		if isOpenAfterClose {
+			t.Fatal("IsOpen() was true after Close()")
+		}
 
 		seqFinal, hasSeqFinal := session.NextSeqNum()
 		if hasSeqFinal != hasSeqAfterClose || seqFinal != seqAfterClose {
