@@ -144,8 +144,18 @@ func (o *ticketOutcome[T]) await(ctx context.Context, ch <-chan *T) (*T, error) 
 	return o.value, nil
 }
 
-// Create a new Fence command record.
-func NewFenceCommandRecord(token string, timestamp *uint64) AppendRecord {
+var newFenceCommandRecordOp = opScope{operation: "new_fence_command_record", readOnly: true}
+
+// NewFenceCommandRecord creates a fence command record for token, or clears
+// the fencing token when token is empty. It fails with a [ValidationError] if
+// token exceeds [MaxFencingTokenLength] bytes.
+func NewFenceCommandRecord(token string, timestamp *uint64) (AppendRecord, error) {
+	if len(token) > MaxFencingTokenLength {
+		return AppendRecord{}, newFenceCommandRecordOp.fail(
+			newValidationError(fmt.Sprintf("fencing token exceeds %d bytes in length", MaxFencingTokenLength)),
+			0,
+		)
+	}
 	record := AppendRecord{
 		Headers: []Header{{Name: nil, Value: []byte("fence")}},
 		Body:    []byte(token),
@@ -154,7 +164,7 @@ func NewFenceCommandRecord(token string, timestamp *uint64) AppendRecord {
 		ts := *timestamp
 		record.Timestamp = &ts
 	}
-	return record
+	return record, nil
 }
 
 // Create a new Trim command record.

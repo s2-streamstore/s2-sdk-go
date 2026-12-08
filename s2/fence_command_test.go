@@ -20,7 +20,15 @@ func TestFenceCommandWithLongTokenFailsOnEveryAppendPath(t *testing.T) {
 	client.streamingClient = &http.Client{Transport: rt}
 	stream := client.Basin("my-basin").Stream("s")
 	ctx := context.Background()
-	record := NewFenceCommandRecord(strings.Repeat("a", MaxFencingTokenLength+1), nil)
+	longToken := strings.Repeat("a", MaxFencingTokenLength+1)
+	var validation *ValidationError
+	if _, err := NewFenceCommandRecord(longToken, nil); !errors.As(err, &validation) {
+		t.Fatalf("NewFenceCommandRecord: got %v, want a ValidationError", err)
+	}
+	record := AppendRecord{
+		Headers: []Header{{Name: nil, Value: []byte("fence")}},
+		Body:    []byte(longToken),
+	}
 	input := &AppendInput{Records: []AppendRecord{record}}
 
 	calls := map[string]func() error{

@@ -645,6 +645,14 @@ func TestConstructorValidationErrorsIncludeOperationName(t *testing.T) {
 			}(),
 			prefix: "new_encryption_key_from_bytes: ",
 		},
+		{
+			name: "NewFenceCommandRecord",
+			err: func() error {
+				_, err := NewFenceCommandRecord(strings.Repeat("a", MaxFencingTokenLength+1), nil)
+				return err
+			}(),
+			prefix: "new_fence_command_record: ",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var valErr *ValidationError

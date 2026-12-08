@@ -77,14 +77,24 @@ func TestSpecVectorsRecords(t *testing.T) {
 			expectOutcome(t, "Append", appendOutcome(input), expectString(t, c.Expect))
 
 		case c.FencingToken != nil:
+			want := expectString(t, c.Expect)
 			input := &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}, FencingToken: c.FencingToken}
-			expectOutcome(t, "Append", appendOutcome(input), expectString(t, c.Expect))
-			fenceInput := &AppendInput{Records: []AppendRecord{NewFenceCommandRecord(*c.FencingToken, nil)}}
-			expectOutcome(t, "Fence", appendOutcome(fenceInput), expectString(t, c.Expect))
-			expectBatchingOpens(t, BatchingOptions{FencingToken: c.FencingToken}, expectString(t, c.Expect))
+			expectOutcome(t, "Append", appendOutcome(input), want)
+			fenceRec, err := NewFenceCommandRecord(*c.FencingToken, nil)
+			expectOutcome(t, "NewFenceCommandRecord", openOutcome(err), want)
+			if err == nil {
+				expectOutcome(t, "Fence", appendOutcome(&AppendInput{Records: []AppendRecord{fenceRec}}), want)
+			} else {
+				rawFence := AppendRecord{Headers: []Header{{Name: nil, Value: []byte("fence")}}, Body: []byte(*c.FencingToken)}
+				expectOutcome(t, "Fence", appendOutcome(&AppendInput{Records: []AppendRecord{rawFence}}), want)
+			}
+			expectBatchingOpens(t, BatchingOptions{FencingToken: c.FencingToken}, want)
 
 		case c.Fence != nil:
-			record := NewFenceCommandRecord(c.Fence.Token, c.Fence.Timestamp.optionalUint64(t))
+			record, err := NewFenceCommandRecord(c.Fence.Token, c.Fence.Timestamp.optionalUint64(t))
+			if err != nil {
+				t.Fatalf("NewFenceCommandRecord: %v", err)
+			}
 			expectCommandRecord(t, record, c.Expect)
 
 		case c.Trim != nil:
