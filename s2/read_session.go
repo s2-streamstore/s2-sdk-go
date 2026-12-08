@@ -290,6 +290,20 @@ func (r *streamReader) attemptLimit(unbounded bool) any {
 	return r.maxAttempts()
 }
 
+// settled reports whether the session has ended, settling a close or abort
+// that iteration has not yet observed, and returns the session's outcome.
+func (r *streamReader) settled() (bool, error) {
+	if ended, err := r.outcome(); ended {
+		r.closeAttempt()
+		return true, err
+	}
+	if r.ctx.Err() != nil {
+		r.endCanceled()
+		return r.outcome()
+	}
+	return false, nil
+}
+
 // fetch pulls from the stream until it has records to deliver, the session
 // ends, or, when stopWhenCaughtUp is set, a message leaves it caught up.
 func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome) {
@@ -705,6 +719,14 @@ type ReadSession struct {
 // so pass a context that lasts as long as the session. A Count or Bytes of 0
 // fails with a [ValidationError].
 func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*ReadSession, error) {
+	reader, err := s.openStreamReader(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &ReadSession{reader: reader}, nil
+}
+
+func (s *StreamClient) openStreamReader(ctx context.Context, opts *ReadOptions) (*streamReader, error) {
 	op := streamOp("read_session", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if err := s.invalidErr; err != nil {
 		return nil, op.fail(err, 0)
@@ -713,13 +735,15 @@ func (s *StreamClient) ReadSession(ctx context.Context, opts *ReadOptions) (*Rea
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
-	return &ReadSession{reader: reader}, nil
+	return reader, nil
 }
 
 type advanceResult int
 
 const (
-	advancedRecord advanceResult = iota
+	// advancedItem means iteration has a record, or a batch in the batch
+	// view, to return.
+	advancedItem advanceResult = iota
 	advancedCaughtUp
 	advancedEnd
 )
@@ -727,18 +751,11 @@ const (
 // advance moves iteration to the next record.
 func (s *ReadSession) advance(stopWhenCaughtUp bool) advanceResult {
 	r := s.reader
-	if ended, endErr := r.outcome(); ended {
-		s.batch = nil
-		r.closeAttempt()
-		s.err = endErr
-		return advancedEnd
-	}
-	if r.ctx.Err() != nil {
+	if ended, endErr := r.settled(); ended {
 		// Closing or aborting discards records fetched but not delivered
 		// (spec R9).
 		s.batch = nil
-		r.endCanceled()
-		_, s.err = r.outcome()
+		s.err = endErr
 		return advancedEnd
 	}
 	if s.batch == nil {
@@ -767,7 +784,7 @@ func (s *ReadSession) advance(stopWhenCaughtUp bool) advanceResult {
 	if s.index == len(s.batch.records) {
 		s.batch = nil
 	}
-	return advancedRecord
+	return advancedItem
 }
 
 // Blocks until a record is available or the session ends. When it returns
@@ -778,7 +795,7 @@ func (s *ReadSession) Next() bool {
 	}
 	for {
 		switch s.advance(false) {
-		case advancedRecord:
+		case advancedItem:
 			return true
 		case advancedEnd:
 			s.errObserved = true
@@ -806,11 +823,7 @@ func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 			case advancedCaughtUp:
 				return
 			case advancedEnd:
-				// A failure or abort is yielded only by the loop that ends
-				// the session, but a closed session fails every loop (spec
-				// R9b, R9c, R9d).
-				var closed *SessionClosedError
-				shouldYield := s.err != nil && (!s.errObserved || errors.As(s.err, &closed))
+				shouldYield := untilCaughtUpYieldsEnd(s.err, s.errObserved)
 				s.errObserved = true
 				if shouldYield {
 					yield(SequencedRecord{}, s.err)
@@ -822,6 +835,15 @@ func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 			}
 		}
 	}
+}
+
+// untilCaughtUpYieldsEnd reports whether an UntilCaughtUp loop that sees the
+// session end with err yields err. A failure or abort is yielded only by the
+// loop that ends the session, but a closed session fails every loop (spec
+// R9b, R9c, R9d).
+func untilCaughtUpYieldsEnd(err error, observed bool) bool {
+	var closed *SessionClosedError
+	return err != nil && (!observed || errors.As(err, &closed))
 }
 
 // Returns the record that Next last returned.
@@ -853,7 +875,10 @@ func (s *ReadSession) IsOpen() bool {
 	if s == nil || s.reader == nil {
 		return false
 	}
-	r := s.reader
+	return s.reader.isOpen()
+}
+
+func (r *streamReader) isOpen() bool {
 	if r.closed.Load() {
 		return false
 	}
@@ -889,12 +914,16 @@ func (s *ReadSession) NextSeqNum() (uint64, bool) {
 	if s == nil || s.reader == nil {
 		return 0, false
 	}
-	s.reader.stateMu.RLock()
-	defer s.reader.stateMu.RUnlock()
-	if s.reader.position == nil {
+	return s.reader.nextSeqNum()
+}
+
+func (r *streamReader) nextSeqNum() (uint64, bool) {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	if r.position == nil {
 		return 0, false
 	}
-	return s.reader.position.SeqNum, true
+	return r.position.SeqNum, true
 }
 
 // Returns the last observed tail position, if known.
@@ -902,11 +931,15 @@ func (s *ReadSession) LastObservedTail() *StreamPosition {
 	if s == nil || s.reader == nil {
 		return nil
 	}
-	s.reader.stateMu.RLock()
-	defer s.reader.stateMu.RUnlock()
-	if s.reader.lastTail == nil {
+	return s.reader.lastObservedTail()
+}
+
+func (r *streamReader) lastObservedTail() *StreamPosition {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	if r.lastTail == nil {
 		return nil
 	}
-	tail := *s.reader.lastTail
+	tail := *r.lastTail
 	return &tail
 }
