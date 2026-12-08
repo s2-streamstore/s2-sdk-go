@@ -3,6 +3,7 @@ package s2
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -294,7 +295,7 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		return tlsConn, nil
 	}
 
-	return newH2PoolTransport(dialContext, dialTLSContext, connectionTimeout)
+	return newH2PoolTransport(dialContext, dialTLSContext)
 }
 
 // FromEnv creates a client from the S2_ACCESS_TOKEN, S2_ACCOUNT_ENDPOINT and
@@ -368,7 +369,13 @@ func (rt userAgentRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 		// S2 never redirects. Fail here, below http.Client's redirect policy
 		// (which may be the caller's), so headers such as s2-encryption-key
 		// are never forwarded to the redirect target.
-		return nil, parseHTTPError(resp)
+		apiErr := parseHTTPError(resp)
+		if errors.Is(context.Cause(req.Context()), errRequestTimedOut) {
+			if capture, ok := req.Context().Value(poisonCaptureKey{}).(*poisonCapture); ok {
+				capture.poison()
+			}
+		}
+		return nil, apiErr
 	}
 	return resp, err
 }

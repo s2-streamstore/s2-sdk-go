@@ -1192,7 +1192,10 @@ func TestReadSessionHandoverRestoresRetryBudget(t *testing.T) {
 	}
 }
 
-// spec: r1 T7d
+// A heartbeat timeout fails the attempt and retires its connection for new
+// requests.
+//
+// spec: r1 T7, T7d
 func TestReadSessionHeartbeatTimeout(t *testing.T) {
 	previous := tailWatchdogTimeout
 	tailWatchdogTimeout = 50 * time.Millisecond
@@ -1202,7 +1205,8 @@ func TestReadSessionHeartbeatTimeout(t *testing.T) {
 		body := newFailingReadBody(nil, make(chan struct{}))
 		return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
 	})
-	stream := newFrameServedStreamClient(rt)
+	pool := newSpreadTransport(func() http.RoundTripper { return rt })
+	stream := newFrameServedStreamClient(pool)
 	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 1}
 	session, err := stream.ReadSession(context.Background(), nil)
 	if err != nil {
@@ -1215,6 +1219,9 @@ func TestReadSessionHeartbeatTimeout(t *testing.T) {
 	var timeoutErr *TimeoutError
 	if !errors.As(session.Err(), &timeoutErr) {
 		t.Fatalf("expected TimeoutError, got %v", session.Err())
+	}
+	if n := pool.entryCount("http://example.com"); n != 0 {
+		t.Fatalf("timed-out connection still in the pool (%d entries)", n)
 	}
 }
 

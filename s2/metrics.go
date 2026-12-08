@@ -3,6 +3,7 @@ package s2
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -185,8 +186,8 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 	return withRetries(ctx, op, m.client.retryConfig, m.client.logger, func(ctx context.Context) (*MetricSetResponse, error) {
 		reqCtx, done := withRequestTimeout(ctx, m.client.requestTimeout, m.client.connectionTimeout)
 		defer done()
-		// Lets a server_draining or hot_server response retire the
-		// connection (spec T6c).
+		// Lets a server_draining, hot_server, or timeout retire the
+		// connection (spec T6c, T7).
 		reqCtx, connection := capturePoisonHandle(reqCtx)
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 		if err != nil {
@@ -203,9 +204,13 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 		resp, err := m.client.httpClient.Do(req)
 		if err != nil {
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", m.client.requestTimeout, m.client.connectionTimeout); timeoutErr != nil {
+				if shouldRetireConnection(timeoutErr) {
+					connection.poison()
+				}
 				return nil, timeoutErr
 			}
 			if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
+				connection.poison()
 				return nil, timeoutErr
 			}
 			return nil, transportError(reqCtx, err, "request")
@@ -214,7 +219,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			apiErr := parseHTTPError(resp)
-			if shouldRetireConnection(apiErr) {
+			if shouldRetireConnection(apiErr) || errors.Is(context.Cause(reqCtx), errRequestTimedOut) {
 				connection.poison()
 			}
 			return nil, apiErr
@@ -223,9 +228,13 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", m.client.requestTimeout, m.client.connectionTimeout); timeoutErr != nil {
+				if shouldRetireConnection(timeoutErr) {
+					connection.poison()
+				}
 				return nil, timeoutErr
 			}
 			if timeoutErr, ok := asRequestTimeout(ctx, reqCtx, err); ok {
+				connection.poison()
 				return nil, timeoutErr
 			}
 			return nil, makeConnectionLostError(err, "response body read")

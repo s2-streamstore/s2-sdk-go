@@ -434,6 +434,9 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter er
 	}
 	if err != nil {
 		if timeoutErr := timedOut(err); timeoutErr != nil {
+			if shouldRetireConnection(timeoutErr) {
+				p.poisonCapture.poison()
+			}
 			p.recordTerminalError(timeoutErr)
 			pipeWriter.CloseWithError(timeoutErr)
 			p.reportError(timeoutErr)
@@ -461,7 +464,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter er
 		// A body the request timeout cuts off still fails with the
 		// response's status (spec T7).
 		apiErr := parseHTTPError(resp)
-		if shouldRetireConnection(apiErr) {
+		if shouldRetireConnection(apiErr) || errors.Is(context.Cause(req.Context()), errRequestTimedOut) {
 			p.poisonCapture.poison()
 		}
 		p.recordTerminalError(apiErr)
@@ -484,6 +487,9 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter er
 	// A request closed in the meantime ends as closed, below.
 	if fired := p.stopResponseTimer(); fired != nil && !p.isClosed() {
 		timeoutErr := timeoutError(req.Context(), fired, "append session request", requestTimeout, connectionTimeout)
+		if shouldRetireConnection(timeoutErr) {
+			p.poisonCapture.poison()
+		}
 		resp.Body.Close()
 		p.recordTerminalError(timeoutErr)
 		pipeWriter.CloseWithError(timeoutErr)

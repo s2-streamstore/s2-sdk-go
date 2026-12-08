@@ -571,6 +571,9 @@ func (r *streamReader) openAttempt() error {
 	resp, err := r.streamClient.getHTTPClient().Do(req)
 	if err != nil {
 		if timeoutErr := timedOut(err); timeoutErr != nil {
+			if shouldRetireConnection(timeoutErr) {
+				capture.poison()
+			}
 			return fail(timeoutErr)
 		}
 		if r.ctx.Err() != nil {
@@ -582,10 +585,7 @@ func (r *streamReader) openAttempt() error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		logDebug(r.logger, "s2 read session http status", "stream", string(r.streamClient.name), "status", resp.StatusCode)
 		err := parseHTTPError(resp)
-		if timeoutErr := timedOut(err); timeoutErr != nil {
-			return fail(timeoutErr)
-		}
-		if shouldRetireConnection(err) {
+		if shouldRetireConnection(err) || errors.Is(context.Cause(traceCtx), errRequestTimedOut) {
 			capture.poison()
 		}
 		return fail(err)
@@ -597,8 +597,12 @@ func (r *streamReader) openAttempt() error {
 	}
 	if fired := stopTimer(); fired != nil {
 		// A timeout expired as the response began.
+		timeoutErr := timeoutError(traceCtx, fired, "read session request", requestTimeout, connectionTimeout)
+		if shouldRetireConnection(timeoutErr) {
+			capture.poison()
+		}
 		_ = resp.Body.Close()
-		return fail(timeoutError(traceCtx, fired, "read session request", requestTimeout, connectionTimeout))
+		return fail(timeoutErr)
 	}
 	// Closing, aborting, or a heartbeat timeout cancels attemptCtx from
 	// another goroutine; closing the body unblocks a pending read even on a
@@ -652,6 +656,7 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 		case errors.Is(err, internalframing.ErrMalformedFrame):
 			return nil, makeProtocolError(err, "read session frame")
 		case !serverEnded && errors.Is(context.Cause(a.ctx), errHeartbeatTimeout):
+			a.capture.poison()
 			return nil, &TimeoutError{Message: fmt.Sprintf("no batch received for %.0f seconds", tailWatchdogTimeout.Seconds())}
 		}
 		logDebug(r.logger, "s2 read session response ended", "stream", string(r.streamClient.name), "error", err)

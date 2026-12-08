@@ -428,9 +428,12 @@ func TestStreamingTransportPausedStreamsDoNotStallOthers(t *testing.T) {
 }
 
 // When the server advertises SETTINGS_MAX_CONCURRENT_STREAMS lower than 50,
-// the pool clamps each connection to that limit, opens a sibling connection
-// without waiting on active streams, retires only the target connection, and
-// prunes the sibling after 90 s idle.
+// the pool clamps each connection to that limit once the server's settings
+// have arrived, opens a sibling connection without waiting on active streams,
+// retires only the target connection, and prunes the sibling after 90 s idle.
+// (A new connection is used before its settings arrive, as in the Rust SDK;
+// a stream the server then refuses fails with a retryable error, which
+// TestRefusedStreamIsDefiniteAndRetried covers.)
 //
 // spec: r1 C13, C13a, C13c
 func TestStreamingTransportClampsToServerMaxConcurrentStreamsAndIsolatesSibling(t *testing.T) {
@@ -493,15 +496,18 @@ func TestStreamingTransportClampsToServerMaxConcurrentStreamsAndIsolatesSibling(
 			return openedStream{resp: resp, cap: capture, cancel: cancel}, nil
 		}
 
-		// Launch a cold-start concurrent burst of 3 streams against limit 2:
-		// 2 must share connection 1 and the 3rd must open connection 2 without
-		// deadlocking or blocking on streams 1 and 2.
+		// Open one stream, so the server's settings have arrived, then a
+		// concurrent burst of 2 more against limit 2: one must share
+		// connection 1 and the other must open connection 2 without
+		// deadlocking or blocking on the active streams.
 		burstCtx, burstCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer burstCancel()
 		opened := make([]openedStream, 3)
 		errs := make([]error, 3)
+		opened[0], errs[0] = open(burstCtx)
+		synctest.Wait()
 		var wg sync.WaitGroup
-		for i := range 3 {
+		for i := 1; i < 3; i++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -1004,8 +1010,8 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 				}()
 				outCh <- func() error { return fr.WriteSettings() }
 
-				var preface [http2ClientPrefaceLen]byte
-				if _, err := io.ReadFull(sConn, preface[:]); err != nil {
+				preface := make([]byte, len(http2.ClientPreface))
+				if _, err := io.ReadFull(sConn, preface); err != nil {
 					return
 				}
 				respond412 := func(streamID uint32) {
@@ -1066,6 +1072,428 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 		var mismatch *SeqNumMismatchError
 		if !errors.As(err, &mismatch) || mismatch.AssignableSeqNum != 7 {
 			t.Fatalf("got %T (%v), want SeqNumMismatchError(7)", err, err)
+		}
+	})
+}
+
+// stallableConn is the server's end of a pipe. Once stalled, it stops
+// reading, so the client's writes block, as they do on a socket the server
+// has stopped reading. waiting closes once it has stopped.
+type stallableConn struct {
+	net.Conn
+	stalled     atomic.Bool
+	waiting     chan struct{}
+	waitingOnce sync.Once
+	resume      chan struct{}
+}
+
+func (c *stallableConn) Read(p []byte) (int, error) {
+	if c.stalled.Load() {
+		c.waitingOnce.Do(func() { close(c.waiting) })
+		<-c.resume
+	}
+	return c.Conn.Read(p)
+}
+
+// writeTrackingConn is the client's end of a pipe. It counts writes in
+// progress, so a test can tell when one is blocked.
+type writeTrackingConn struct {
+	net.Conn
+	writing atomic.Int32
+}
+
+func (c *writeTrackingConn) Write(p []byte) (int, error) {
+	c.writing.Add(1)
+	defer c.writing.Add(-1)
+	return c.Conn.Write(p)
+}
+
+// A request whose timeout expires returns on time even while another write on
+// its connection is blocked on a server that stopped reading, retires the
+// stalled connection without closing the active sibling stream, and succeeds on
+// a fresh connection on retry.
+//
+// spec: r1 C13c, T7, T7b
+func TestStreamingTransportDoesNotWaitOnStalledWrite(t *testing.T) {
+	ln := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	var getAttemptsMu sync.Mutex
+	var getAttempts []string
+	srv := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			getAttemptsMu.Lock()
+			getAttempts = append(getAttempts, r.Header.Get("s2-attempt"))
+			getAttemptsMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tail":{"seq_num":42,"timestamp":7}}`))
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+	})}
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = srv.Serve(ln)
+	}()
+	defer func() {
+		_ = srv.Close()
+		<-serveDone
+	}()
+
+	client, err := New("test-token", &ClientOptions{
+		Endpoints: &Endpoints{
+			Account: "http://pipe",
+			Basin:   "http://pipe",
+		},
+		RequestTimeout: 100 * time.Millisecond,
+		RetryConfig: &RetryConfig{
+			MaxAttempts:  2,
+			MinBaseDelay: Ptr(time.Millisecond),
+			MaxBaseDelay: Ptr(time.Millisecond),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := &stallableConn{waiting: make(chan struct{}), resume: make(chan struct{})}
+	var resumeOnce sync.Once
+	resumeServer := func() { resumeOnce.Do(func() { close(server.resume) }) }
+	conn1Closed := make(chan struct{})
+	var conn1Client *writeTrackingConn
+	var dials atomic.Int32
+
+	pool := client.streamingClient.Transport.(userAgentRoundTripper).base.(*spreadTransport)
+	pool.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		n := dials.Add(1)
+		if n > 2 {
+			return nil, errors.New("unexpected third dial")
+		}
+		clientEnd, serverEnd := net.Pipe()
+		srvConn := serverEnd
+		cliConn := clientEnd
+		if n == 1 {
+			server.Conn = serverEnd
+			srvConn = server
+			conn1Client = &writeTrackingConn{Conn: &closeNotifyConn{Conn: clientEnd, closed: conn1Closed}}
+			cliConn = conn1Client
+		}
+		select {
+		case ln.conns <- srvConn:
+		case <-ctx.Done():
+			_ = clientEnd.Close()
+			_ = serverEnd.Close()
+			return nil, ctx.Err()
+		}
+		return cliConn, nil
+	}
+
+	var requests sync.WaitGroup
+	stalledCtx, cancelStalled := context.WithCancel(context.Background())
+	defer func() {
+		cancelStalled()
+		resumeServer()
+		requests.Wait()
+		_ = client.Close()
+	}()
+
+	stream := client.Basin("test-basin").Stream("test-stream")
+	wantTail := StreamPosition{SeqNum: 42, Timestamp: 7}
+	gotTail, err := stream.CheckTail(context.Background())
+	if err != nil {
+		t.Fatalf("warm-up check tail: %v", err)
+	}
+	if gotTail != wantTail {
+		t.Fatalf("warm-up tail = %+v, want %+v", gotTail, wantTail)
+	}
+
+	// Block writes on the first connection so its write lock is held.
+	server.stalled.Store(true)
+	siblingErr := make(chan error, 1)
+	requests.Go(func() {
+		req, reqErr := http.NewRequestWithContext(stalledCtx, http.MethodPost, "http://pipe/", bytes.NewReader(make([]byte, 1<<20)))
+		if reqErr != nil {
+			siblingErr <- reqErr
+			return
+		}
+		resp, rtErr := pool.RoundTrip(req)
+		if rtErr == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+		siblingErr <- rtErr
+	})
+	select {
+	case <-server.waiting:
+	case err := <-siblingErr:
+		t.Fatalf("sibling stream ended before stalling: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not stall on sibling write")
+	}
+	for deadline := time.Now().Add(2 * time.Second); conn1Client.writing.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no write blocked on the stalled server")
+		}
+	}
+
+	// Attempt 1 hits the stalled connection, times out on schedule, and
+	// retires it; attempt 2 dials a fresh connection and succeeds.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	type tailResult struct {
+		pos StreamPosition
+		err error
+	}
+	done := make(chan tailResult, 1)
+	requests.Go(func() {
+		pos, err := stream.CheckTail(ctx)
+		done <- tailResult{pos: pos, err: err}
+	})
+	select {
+	case res := <-done:
+		if res.err != nil {
+			t.Fatalf("check tail while sibling write stalled: %v", res.err)
+		}
+		if res.pos != wantTail {
+			t.Fatalf("tail = %+v, want %+v", res.pos, wantTail)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("check tail did not return on time while sibling write stalled")
+	}
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("dials = %d, want 2 after retiring timed-out connection", got)
+	}
+	getAttemptsMu.Lock()
+	attempts := append([]string(nil), getAttempts...)
+	getAttemptsMu.Unlock()
+	if len(attempts) != 2 || attempts[0] != "1" || attempts[1] != "2" {
+		t.Fatalf("observed GET s2-attempt headers = %v, want [1 2]", attempts)
+	}
+	select {
+	case <-conn1Closed:
+		t.Fatal("retiring timed-out connection closed active sibling stream")
+	default:
+	}
+
+	// Unblocking the server lets the sibling stream finish, after which the
+	// retired connection closes immediately.
+	resumeServer()
+	requests.Wait()
+	if err := <-siblingErr; err != nil {
+		t.Fatalf("sibling stream failed after connection retired: %v", err)
+	}
+	select {
+	case <-conn1Closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retired connection did not close after its last stream ended")
+	}
+}
+
+// gatedListener holds back Accept until gate closes. The kernel still completes
+// the TCP handshake and buffers what the client writes, as it does for a
+// server process that is frozen, so the client connects but gets no HTTP/2
+// settings until the gate opens.
+type gatedListener struct {
+	net.Listener
+	gate <-chan struct{}
+}
+
+func (l *gatedListener) Accept() (net.Conn, error) {
+	<-l.gate
+	return l.Listener.Accept()
+}
+
+// A new connection is used as soon as its socket connects, without waiting
+// for the server's HTTP/2 settings, so the connection timeout bounds only
+// connecting. A server that stalls after accepting the socket gets the
+// request timeout to answer, and one that never answers fails the request
+// with a TimeoutError when it expires.
+//
+// spec: r1 C13a, T7a, T7b
+func TestStreamingTransportGivesAStalledNewConnectionTheRequestTimeout(t *testing.T) {
+	const connectionTimeout, requestTimeout = 200 * time.Millisecond, 1500 * time.Millisecond
+	for _, tc := range []struct {
+		name string
+		// serveAfter is when the server starts serving; 0 means never.
+		serveAfter time.Duration
+	}{
+		{"slow server", 3 * connectionTimeout},
+		{"silent server", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate := make(chan struct{})
+			var openGate sync.Once
+			protocols := new(http.Protocols)
+			protocols.SetUnencryptedHTTP2(true)
+			srv := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"tail":{"seq_num":42,"timestamp":7}}`))
+			})}
+			serveDone := make(chan struct{})
+			go func() {
+				defer close(serveDone)
+				_ = srv.Serve(&gatedListener{Listener: inner, gate: gate})
+			}()
+			defer func() {
+				openGate.Do(func() { close(gate) })
+				_ = srv.Close()
+				<-serveDone
+			}()
+			if tc.serveAfter > 0 {
+				timer := time.AfterFunc(tc.serveAfter, func() { openGate.Do(func() { close(gate) }) })
+				defer timer.Stop()
+			}
+
+			endpoint := "http://" + inner.Addr().String()
+			client, err := New("test-token", &ClientOptions{
+				Endpoints:         &Endpoints{Account: endpoint, Basin: endpoint},
+				ConnectionTimeout: connectionTimeout,
+				RequestTimeout:    requestTimeout,
+				RetryConfig:       &RetryConfig{MaxAttempts: 1},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+
+			start := time.Now()
+			pos, err := client.Basin("test-basin").Stream("test-stream").CheckTail(context.Background())
+			elapsed := time.Since(start)
+			if tc.serveAfter > 0 {
+				if err != nil {
+					t.Fatalf("check tail after %v: %v", elapsed, err)
+				}
+				if want := (StreamPosition{SeqNum: 42, Timestamp: 7}); pos != want {
+					t.Fatalf("tail = %+v, want %+v", pos, want)
+				}
+				return
+			}
+			var timeoutErr *TimeoutError
+			if !errors.As(err, &timeoutErr) {
+				t.Fatalf("check tail failed with %T (%v), want TimeoutError", err, err)
+			}
+			if elapsed < requestTimeout {
+				t.Fatalf("check tail failed after %v, before the %v request timeout", elapsed, requestTimeout)
+			}
+		})
+	}
+}
+
+// fullConn is a pooled connection that rejects its first stream with x/net's
+// "client conn not usable", as a healthy connection does while resets in
+// flight fill the server's stream limit, and then accepts streams again.
+type fullConn struct {
+	rejected atomic.Bool
+	closed   atomic.Bool
+}
+
+func (c *fullConn) RoundTrip(req *http.Request) (*http.Response, error) {
+	if c.rejected.CompareAndSwap(false, true) {
+		return nil, errors.New("http2: client conn not usable")
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
+}
+func (c *fullConn) ReserveNewRequest() bool { return true }
+func (c *fullConn) closedOrClosing() bool   { return c.closed.Load() }
+func (c *fullConn) SetDoNotReuse()          {}
+func (c *fullConn) Close() error {
+	c.closed.Store(true)
+	return nil
+}
+
+// A connection that refuses a stream before sending it while its other
+// streams are open is only full: it stays in the pool, and the request is
+// retried instead of failing. One with no other streams open cannot be full,
+// so it is evicted, since x/net stops a too-idle connection's idle timer when
+// it refuses a stream.
+//
+// spec: r1 C13, C13a, C13c
+func TestStreamingTransportKeepsAConnectionThatIsOnlyFull(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		siblings  int64
+		wantEvict bool
+	}{
+		{"busy", 1, false},
+		{"idle", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const origin = "http://pipe"
+			conn := &fullConn{}
+			entry := &spreadEntry{conn: conn, used: true, sessions: tc.siblings}
+			pool := &spreadTransport{origins: map[string]*originPool{origin: {conns: []*spreadEntry{entry}}}}
+			var dials atomic.Int32
+			pool.h2cDial = func(context.Context, string, string) (net.Conn, error) {
+				dials.Add(1)
+				return nil, errors.New("no server")
+			}
+
+			req, err := http.NewRequest(http.MethodGet, origin+"/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := pool.RoundTrip(req)
+			if tc.wantEvict {
+				if !entry.wasEvicted() || !conn.closed.Load() {
+					t.Fatalf("idle connection that refused a stream kept (evicted=%v, closed=%v)", entry.wasEvicted(), conn.closed.Load())
+				}
+				if err == nil || dials.Load() != 1 {
+					t.Fatalf("got err=%v after %d dials, want the retry to dial a new connection", err, dials.Load())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("request refused by a full connection: %v", err)
+			}
+			_ = resp.Body.Close()
+			if got := pool.entryCount(origin); got != 1 || entry.wasEvicted() || conn.closed.Load() || dials.Load() != 0 {
+				t.Fatalf("full connection evicted (entries=%d, evicted=%v, closed=%v, dials=%d)", got, entry.wasEvicted(), conn.closed.Load(), dials.Load())
+			}
+		})
+	}
+}
+
+// refusingConn is a pooled connection whose ReserveNewRequest answer the test
+// sets.
+type refusingConn struct {
+	fullConn
+	refuse atomic.Bool
+}
+
+func (c *refusingConn) ReserveNewRequest() bool { return !c.refuse.Load() }
+
+// An idle connection is evicted once it has been idle for 90 s, and a
+// reservation it refused in the meantime does not restart that clock.
+//
+// spec: r1 C13c
+func TestStreamingTransportRefusedReservationKeepsIdleClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const origin = "http://pipe"
+		conn := &refusingConn{}
+		entry := &spreadEntry{conn: conn, used: true, idleSince: time.Now()}
+		pool := &spreadTransport{origins: map[string]*originPool{origin: {conns: []*spreadEntry{entry}}}}
+
+		time.Sleep(80 * time.Second)
+		conn.refuse.Store(true)
+		if ok, _, _ := pool.tryReserve(origin, entry); ok {
+			t.Fatal("reserved a connection that refused the request")
+		}
+		if entry.wasEvicted() {
+			t.Fatal("evicted a connection that was idle for only 80s")
+		}
+
+		time.Sleep(11 * time.Second)
+		conn.refuse.Store(false)
+		if ok, _, _ := pool.tryReserve(origin, entry); ok {
+			t.Fatal("reused a connection idle for 91s")
+		}
+		if !entry.wasEvicted() || !conn.closed.Load() {
+			t.Fatalf("connection idle for 91s not evicted and closed (evicted=%v, closed=%v)", entry.wasEvicted(), conn.closed.Load())
 		}
 	})
 }

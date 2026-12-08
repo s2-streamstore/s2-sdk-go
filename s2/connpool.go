@@ -25,41 +25,33 @@ const maxSessionsPerConnection = 50
 
 // HTTP/2 connection preface and frame constants (RFC 9113).
 const (
-	http2ClientPrefaceLen = 24
-	http2FrameHeaderLen   = 9
-	http2FrameTypeSetting = 0x04
-	http2FrameTypeGoAway  = 0x07
-	http2FlagAck          = 0x01
+	http2FrameHeaderLen  = 9
+	http2FrameTypeGoAway = 0x07
 )
-
-// pooledConnState is a snapshot of one pooled connection's health.
-type pooledConnState struct {
-	closed   bool
-	closing  bool
-	lastIdle time.Time
-}
-
-func (s pooledConnState) unusable() bool {
-	return s.closed || s.closing || (!s.lastIdle.IsZero() && time.Since(s.lastIdle.Round(0)) > http2IdleConnTimeout)
-}
 
 // pooledConn is one pooled transport connection. h2ClientConn wraps a single
 // HTTP/2 connection; roundTripperConn adapts fake RoundTrippers in unit tests.
 type pooledConn interface {
 	RoundTrip(*http.Request) (*http.Response, error)
 	ReserveNewRequest() bool
-	State() pooledConnState
+	// closedOrClosing reports whether the connection has closed or received
+	// GOAWAY. It reads the pool's own view of the socket instead of x/net's
+	// ClientConn.State. State waits on the connection's write lock, which a
+	// blocked write holds until the peer reads again or WriteByteTimeout
+	// closes the socket.
+	closedOrClosing() bool
 	SetDoNotReuse()
 	Close() error
 }
 
 // h2ClientConn adapts a single x/net/http2.ClientConn to pooledConn.
-// Go 1.26's net/http.ClientConn does not expose Closing/GOAWAY state or
-// initial SETTINGS observation and forces StrictMaxConcurrentRequests=true,
+// Go 1.26's net/http.ClientConn does not expose Closing/GOAWAY state and
+// forces StrictMaxConcurrentRequests=true,
 // which deadlocks cold-start bursts against low server stream limits.
 type h2ClientConn struct {
-	//nolint:staticcheck // net/http.ClientConn lacks Closing/seenSettings and forces StrictMaxConcurrentRequests=true
-	cc *http2.ClientConn
+	//nolint:staticcheck // net/http.ClientConn lacks Closing and forces StrictMaxConcurrentRequests=true
+	cc  *http2.ClientConn
+	h2c *h2Conn
 }
 
 func (c h2ClientConn) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -70,13 +62,8 @@ func (c h2ClientConn) ReserveNewRequest() bool {
 	return c.cc.ReserveNewRequest()
 }
 
-func (c h2ClientConn) State() pooledConnState {
-	st := c.cc.State()
-	return pooledConnState{
-		closed:   st.Closed,
-		closing:  st.Closing,
-		lastIdle: st.LastIdle,
-	}
+func (c h2ClientConn) closedOrClosing() bool {
+	return c.h2c.closedSeen.Load() || c.h2c.goAwaySeen.Load()
 }
 
 func (c h2ClientConn) SetDoNotReuse() {
@@ -96,55 +83,30 @@ func (c roundTripperConn) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (c roundTripperConn) ReserveNewRequest() bool { return true }
-func (c roundTripperConn) State() pooledConnState {
-	return pooledConnState{}
-}
-func (c roundTripperConn) SetDoNotReuse() {}
+func (c roundTripperConn) closedOrClosing() bool   { return false }
+func (c roundTripperConn) SetDoNotReuse()          {}
 func (c roundTripperConn) Close() error {
 	closeIdleConnections(c.rt)
 	return nil
 }
 
-// settingsWaiter signals once a newly dialed HTTP/2 connection has processed
-// the server's initial SETTINGS frame (or closed).
-type settingsWaiter struct {
-	once sync.Once
-	done chan struct{}
-}
-
-func newSettingsWaiter() *settingsWaiter {
-	return &settingsWaiter{done: make(chan struct{})}
-}
-
-func (w *settingsWaiter) signal() {
-	if w != nil {
-		w.once.Do(func() { close(w.done) })
-	}
-}
-
 // h2Conn wraps a dialed TCP or *tls.Conn passed to http2.Transport.NewClientConn.
-// Because it sits above *tls.Conn, Write sees plaintext outbound HTTP/2 frames
-// (signaling waiter on the 9-byte SETTINGS ACK flushed once readLoop applies
-// the server's initial SETTINGS), Read sees plaintext inbound frames (notifying
-// the pool immediately on GOAWAY on both Go 1.26 and Go 1.27+), and Close
-// notifies the pool so idle-reaped or broken entries are removed immediately.
+// Because it sits above *tls.Conn, Read sees plaintext inbound frames
+// (notifying the pool immediately on GOAWAY on both Go 1.26 and Go 1.27+), and
+// Close notifies the pool so idle-reaped or broken entries are removed
+// immediately.
 type h2Conn struct {
 	net.Conn
-	waiter     *settingsWaiter
-	done       atomic.Bool
 	goAwaySeen atomic.Bool
+	closedSeen atomic.Bool
 
-	mu          sync.Mutex
-	skipBytes   int
-	hdr         [http2FrameHeaderLen]byte
-	hdrLen      int
-	skipPayload int
-	closed      bool
-	onClose     func()
-	closeOnce   sync.Once
-	goAway      bool
-	onGoAway    func()
-	goAwayOnce  sync.Once
+	mu         sync.Mutex
+	closed     bool
+	onClose    func()
+	closeOnce  sync.Once
+	goAway     bool
+	onGoAway   func()
+	goAwayOnce sync.Once
 
 	inMu     sync.Mutex
 	inHdr    [http2FrameHeaderLen]byte
@@ -176,12 +138,8 @@ func (c *h2TLSConn) Close() error {
 	return c.tc.Close()
 }
 
-func wrapH2Conn(conn net.Conn, waiter *settingsWaiter) (*h2Conn, net.Conn) {
-	base := &h2Conn{
-		Conn:      conn,
-		waiter:    waiter,
-		skipBytes: http2ClientPrefaceLen,
-	}
+func wrapH2Conn(conn net.Conn) (*h2Conn, net.Conn) {
+	base := &h2Conn{Conn: conn}
 	if tc, ok := conn.(*tls.Conn); ok {
 		return base, &h2TLSConn{h2Conn: base, tc: tc}
 	}
@@ -202,8 +160,7 @@ func (c *h2Conn) setOnClose(fn func()) {
 
 func (c *h2Conn) notifyClose() {
 	c.closeOnce.Do(func() {
-		c.done.Store(true)
-		c.waiter.signal()
+		c.closedSeen.Store(true)
 		c.mu.Lock()
 		c.closed = true
 		fn := c.onClose
@@ -246,6 +203,12 @@ func (c *h2Conn) Read(p []byte) (int, error) {
 	if n > 0 && !c.goAwaySeen.Load() {
 		c.scanInboundFrames(p[:n])
 	}
+	if err != nil {
+		// HTTP/2 never sets a read deadline on the socket, so any read error
+		// or EOF ends readLoop. Record it immediately so RoundTrip sees the
+		// dead connection before cleanup closes the socket.
+		c.closedSeen.Store(true)
+	}
 	return n, err
 }
 
@@ -287,54 +250,6 @@ func (c *h2Conn) scanInboundFrames(data []byte) {
 	}
 }
 
-func (c *h2Conn) Write(p []byte) (int, error) {
-	n, err := c.Conn.Write(p)
-	if n > 0 && !c.done.Load() {
-		c.scanFrames(p[:n])
-	}
-	return n, err
-}
-
-func (c *h2Conn) scanFrames(data []byte) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.done.Load() {
-		return
-	}
-	for len(data) > 0 {
-		if c.skipBytes > 0 {
-			drop := min(c.skipBytes, len(data))
-			c.skipBytes -= drop
-			data = data[drop:]
-			continue
-		}
-		if c.skipPayload > 0 {
-			drop := min(c.skipPayload, len(data))
-			c.skipPayload -= drop
-			data = data[drop:]
-			continue
-		}
-		need := http2FrameHeaderLen - c.hdrLen
-		take := min(need, len(data))
-		copy(c.hdr[c.hdrLen:], data[:take])
-		c.hdrLen += take
-		data = data[take:]
-		if c.hdrLen < http2FrameHeaderLen {
-			return
-		}
-		length := int(c.hdr[0])<<16 | int(c.hdr[1])<<8 | int(c.hdr[2])
-		frameType := c.hdr[3]
-		flags := c.hdr[4]
-		c.hdrLen = 0
-		if frameType == http2FrameTypeSetting && flags&http2FlagAck != 0 && length == 0 {
-			c.done.Store(true)
-			c.waiter.signal()
-			return
-		}
-		c.skipPayload = length
-	}
-}
-
 func (c *h2Conn) Close() error {
 	c.notifyClose()
 	return c.Conn.Close()
@@ -369,11 +284,10 @@ type connLoc struct {
 type spreadTransport struct {
 	// Exactly one of h2t or newTransport is set.
 	//nolint:staticcheck // single-connection HTTP/2 framing with Closing/State and StrictMaxConcurrentStreams=false
-	h2t               *http2.Transport
-	h2cDial           dialFunc
-	tlsDial           dialFunc
-	connectionTimeout time.Duration
-	newTransport      func() http.RoundTripper
+	h2t          *http2.Transport
+	h2cDial      dialFunc
+	tlsDial      dialFunc
+	newTransport func() http.RoundTripper
 
 	mu      sync.Mutex
 	origins map[string]*originPool
@@ -405,6 +319,9 @@ type spreadEntry struct {
 	retired  bool
 	evicted  bool
 	closed   bool
+	// idleSince is when the last completed session ended, or zero before first
+	// use. Only consulted when sessions is 0.
+	idleSince time.Time
 }
 
 func (e *spreadEntry) wasUsed() bool {
@@ -432,8 +349,31 @@ func (e *spreadEntry) wasEvicted() bool {
 // pool, its last session closes the connection immediately without waiting for
 // the 90 s idle timeout (spec C13c).
 func (e *spreadEntry) release() {
+	e.releaseSession(true)
+}
+
+// releaseReservation rolls back a tentative tryReserve slot without refreshing
+// an existing idleSince timestamp, so a failed checkout cannot reset the 90 s
+// idle deadline.
+func (e *spreadEntry) releaseReservation() {
+	e.releaseSession(false)
+}
+
+func (e *spreadEntry) releaseSession(markIdle bool) {
 	e.mu.Lock()
 	e.sessions--
+	if markIdle {
+		if e.sessions == 0 {
+			e.idleSince = time.Now()
+		} else {
+			// Clear any earlier idle timestamp so a later pre-send rollback on
+			// a remaining session cannot restore a timestamp from before this
+			// completed request.
+			e.idleSince = time.Time{}
+		}
+	} else if e.sessions == 0 && e.used && e.idleSince.IsZero() {
+		e.idleSince = time.Now()
+	}
 	closeNow := e.sessions == 0 && (e.retired || e.evicted) && !e.closed
 	if closeNow {
 		e.closed = true
@@ -451,19 +391,10 @@ func (e *spreadEntry) markEvicted() {
 	e.mu.Unlock()
 }
 
-// retire marks the entry out of service and closes it immediately if idle.
-func (e *spreadEntry) retire() {
+func (e *spreadEntry) markRetired() {
 	e.mu.Lock()
 	e.retired = true
-	closeNow := e.sessions == 0 && !e.closed
-	if closeNow {
-		e.closed = true
-	}
 	e.mu.Unlock()
-
-	if closeNow {
-		_ = e.conn.Close()
-	}
 }
 
 // closeIfIdle closes an already-evicted unusable entry if no session is using
@@ -494,18 +425,17 @@ func (e *spreadEntry) closeIfIdleAsync() {
 	}
 }
 
-func newH2PoolTransport(h2cDial, tlsDial dialFunc, connectionTimeout time.Duration) *spreadTransport {
+func newH2PoolTransport(h2cDial, tlsDial dialFunc) *spreadTransport {
 	t := &spreadTransport{
-		h2cDial:           h2cDial,
-		tlsDial:           tlsDial,
-		connectionTimeout: connectionTimeout,
-		origins:           make(map[string]*originPool),
+		h2cDial: h2cDial,
+		tlsDial: tlsDial,
+		origins: make(map[string]*originPool),
 		//nolint:staticcheck // maps ClientConn back to its pool entry for O(1) MarkDead eviction
 		byConn: make(map[*http2.ClientConn]connLoc),
 	}
 	// Receive windows keep x/net/http2's defaults (4 MiB per stream, 1 GiB
 	// per connection) so paused read sessions cannot stall others (spec C13d).
-	//nolint:staticcheck // net/http.ClientConn lacks Closing/seenSettings and forces StrictMaxConcurrentRequests=true
+	//nolint:staticcheck // net/http.ClientConn lacks Closing and forces StrictMaxConcurrentRequests=true
 	t.h2t = &http2.Transport{
 		AllowHTTP:                  true,
 		MaxReadFrameSize:           http2MaxReadFrameSize,
@@ -540,28 +470,30 @@ func (t *spreadTransport) tryReserve(origin string, entry *spreadEntry) (bool, b
 		entry.mu.Unlock()
 		return false, false, false
 	}
+	// Measured by the wall clock, like x/net's own idle check, so time asleep
+	// counts. Also check the socket's closed/GOAWAY state before reserving:
+	// x/net/http2 lets a never-used closed connection take a request so the
+	// first caller sees an error, which we want to evict instead.
+	idleTooLong := entry.sessions == 0 && !entry.idleSince.IsZero() &&
+		time.Since(entry.idleSince.Round(0)) > http2IdleConnTimeout
+	if idleTooLong || entry.conn.closedOrClosing() {
+		entry.evicted = true
+		entry.mu.Unlock()
+		t.evict(origin, entry)
+		entry.closeIfIdle()
+		return false, false, false
+	}
 	wasIdle := entry.sessions == 0 && entry.used
 	entry.sessions++
 	entry.mu.Unlock()
 
-	// Check State first: x/net/http2 allows ReserveNewRequest on a never-used
-	// closed connection so the first caller sees an error, which we want to
-	// evict instead of reserving.
-	if st := entry.conn.State(); st.unusable() {
-		entry.release()
-		t.evict(origin, entry)
-		if !st.closed {
-			entry.closeIfIdle()
-		}
-		return false, false, false
-	}
 	if !entry.conn.ReserveNewRequest() {
-		entry.release()
-		if st := entry.conn.State(); st.unusable() {
+		// The connection is at the server's stream limit, too idle, or closing
+		// (in which case its close or GOAWAY callback is about to evict it).
+		entry.releaseReservation()
+		if entry.conn.closedOrClosing() {
 			t.evict(origin, entry)
-			if !st.closed {
-				entry.closeIfIdle()
-			}
+			entry.closeIfIdle()
 		}
 		return false, false, false
 	}
@@ -677,8 +609,7 @@ func (t *spreadTransport) acquire(ctx context.Context, scheme, origin, addr stri
 				// Surface early death of a freshly dialed connection instead of
 				// dialing in a tight loop, unless it was retired locally (for
 				// example by CloseIdleConnections racing this waiter).
-				st := dial.entry.conn.State()
-				if (st.closed || st.closing || dial.entry.wasEvicted()) && !dial.entry.wasUsed() && !dial.entry.wasRetired() {
+				if (dial.entry.conn.closedOrClosing() || dial.entry.wasEvicted()) && !dial.entry.wasUsed() && !dial.entry.wasRetired() {
 					return nil, false, false, &ConnectionLostError{
 						Message: "connection closed before request could be sent",
 						unsent:  true,
@@ -706,16 +637,14 @@ func wrapDialConnectErr(dialCtx context.Context, err error) error {
 func (t *spreadTransport) runDial(dialCtx context.Context, origin, scheme, addr string, d *pendingDial) {
 	defer d.cancel()
 
-	start := time.Now()
 	rawConn, err := t.dialRaw(dialCtx, scheme, addr)
 	if err != nil {
 		t.finishDialError(origin, d, err)
 		return
 	}
 
-	waiter := newSettingsWaiter()
-	h2c, wrapped := wrapH2Conn(rawConn, waiter)
-	//nolint:staticcheck // net/http.ClientConn lacks Closing/seenSettings and forces StrictMaxConcurrentRequests=true
+	h2c, wrapped := wrapH2Conn(rawConn)
+	//nolint:staticcheck // net/http.ClientConn lacks Closing and forces StrictMaxConcurrentRequests=true
 	cc, err := t.h2t.NewClientConn(wrapped)
 	if err != nil {
 		_ = wrapped.Close()
@@ -723,28 +652,19 @@ func (t *spreadTransport) runDial(dialCtx context.Context, origin, scheme, addr 
 		return
 	}
 
-	// Wait for the server's initial SETTINGS frame before exposing the
-	// connection so ReserveNewRequest observes the server's real
-	// SETTINGS_MAX_CONCURRENT_STREAMS on cold-start bursts (spec C13a).
-	if err := t.waitForInitialSettings(dialCtx, waiter, start); err != nil {
+	// Share the connection right away, as the Rust SDK does, rather than
+	// wait a round trip for the server's initial SETTINGS: until they arrive,
+	// x/net assumes 100 concurrent streams, above the pool's 50 (spec C13a).
+	// If a server allows fewer, x/net refuses the excess before sending
+	// ("client conn not usable", retried below in RoundTrip) or the server
+	// refuses it with REFUSED_STREAM, which is retryable.
+	if h2c.closedSeen.Load() || h2c.goAwaySeen.Load() {
 		_ = cc.Close()
-		t.finishDialError(origin, d, err)
+		t.finishDialError(origin, d, wrapDialConnectErr(dialCtx, errors.New("connection closed while connecting")))
 		return
 	}
 
-	st := cc.State()
-	if st.Closed || st.Closing || h2c.goAwaySeen.Load() {
-		_ = cc.Close()
-		t.finishDialError(origin, d, wrapDialConnectErr(dialCtx, errors.New("connection closed before HTTP/2 settings completed")))
-		return
-	}
-	if st.MaxConcurrentStreams == 0 {
-		_ = cc.Close()
-		t.finishDialError(origin, d, wrapDialConnectErr(dialCtx, errors.New("server advertised SETTINGS_MAX_CONCURRENT_STREAMS = 0")))
-		return
-	}
-
-	entry := &spreadEntry{conn: h2ClientConn{cc}}
+	entry := &spreadEntry{conn: h2ClientConn{cc: cc, h2c: h2c}}
 	t.mu.Lock()
 	d.finished = true
 	t.removeDialLocked(origin, d)
@@ -779,39 +699,16 @@ func (t *spreadTransport) runDial(dialCtx context.Context, origin, scheme, addr 
 	h2c.setOnClose(func() {
 		t.evict(origin, entry)
 	})
-	if st := cc.State(); st.Closed || st.Closing || h2c.goAwaySeen.Load() {
+	// The entry is in the pool now, so a request may already be writing on
+	// it: check the socket's state rather than x/net's.
+	if entry.conn.closedOrClosing() {
 		entry.conn.SetDoNotReuse()
 		t.evict(origin, entry)
-		if !st.Closed {
+		if !h2c.closedSeen.Load() {
 			entry.closeIfIdleAsync()
 		}
 	}
 	close(d.done)
-}
-
-func (t *spreadTransport) waitForInitialSettings(
-	dialCtx context.Context,
-	waiter *settingsWaiter,
-	start time.Time,
-) error {
-	var timer <-chan time.Time
-	if t.connectionTimeout > 0 {
-		remaining := t.connectionTimeout - time.Since(start)
-		if remaining <= 0 {
-			return &ConnectError{Message: "timed out waiting for HTTP/2 server settings", cause: context.DeadlineExceeded}
-		}
-		tm := time.NewTimer(remaining)
-		defer tm.Stop()
-		timer = tm.C
-	}
-	select {
-	case <-waiter.done:
-		return nil
-	case <-timer:
-		return &ConnectError{Message: "timed out waiting for HTTP/2 server settings", cause: context.DeadlineExceeded}
-	case <-dialCtx.Done():
-		return dialCtx.Err()
-	}
 }
 
 func (t *spreadTransport) finishDialError(origin string, d *pendingDial, err error) {
@@ -902,19 +799,21 @@ func (t *spreadTransport) evictByClientConn(cc *http2.ClientConn) {
 	// If the server sent GOAWAY on an idle connection without closing TCP,
 	// close it asynchronously so readLoop does not block and the socket does
 	// not linger until the 90 s idle timer fires.
+	// x/net calls this from its read loop, so don't wait on State, which
+	// takes the connection's write lock. Closing a closed connection again
+	// does nothing.
 	if ok {
 		loc.entry.markEvicted()
-		if !cc.State().Closed {
-			loc.entry.closeIfIdleAsync()
-		}
+		loc.entry.closeIfIdleAsync()
 	}
 }
 
 // poison removes the target from the pool while existing sessions keep it alive.
 func (t *spreadTransport) poison(origin string, target *spreadEntry) {
+	target.markRetired()
 	t.evict(origin, target)
 	target.conn.SetDoNotReuse()
-	target.retire()
+	target.closeIfIdle()
 }
 
 func (t *spreadTransport) entryCount(origin string) int {
@@ -1047,24 +946,35 @@ func (t *spreadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return resp, nil
 		}
 
-		entry.release()
-		st := entry.conn.State()
-		connUnusable := st.unusable()
+		sent := wroteHeaders.Load() || (rb != nil && rb.wasRead())
+		if sent {
+			entry.release()
+		} else {
+			entry.releaseReservation()
+		}
+		// x/net returns "http2: client conn not usable" before sending when the
+		// connection can take no new stream right now: it is closing, out of
+		// stream IDs, too idle (x/net then stops its idle timer, so nothing
+		// else would close it), or full, since resets still in flight count
+		// toward the server's stream limit. Only a connection with other
+		// streams open can be full, so evict one without them; for a busy
+		// one, retry and let ReserveNewRequest skip it while it stays full.
+		notUsable := err.Error() == "http2: client conn not usable"
+		connUnusable := entry.conn.closedOrClosing() || entry.wasRetired() || entry.wasEvicted() ||
+			(notUsable && wasIdle)
 		if connUnusable {
 			t.evict(origin, entry)
-			if !st.closed {
-				entry.closeIfIdle()
-			}
+			entry.closeIfIdle()
 		}
 
 		// If a connection rejected the request before any header or body bytes
 		// left the SDK, recover transparently within the same attempt when
 		// safe, or fail with a definite error so HasNoSideEffects holds
 		// (spec C13, E3).
-		preSend := !wroteHeaders.Load() && (rb == nil || !rb.wasRead()) && req.Context().Err() == nil
+		preSend := !sent && req.Context().Err() == nil
 		if preSend {
 			canRetry := retries < maxStaleRetries &&
-				((connUnusable && (reused || entry.wasRetired())) ||
+				((connUnusable && (reused || entry.wasRetired())) || notUsable ||
 					(!connUnusable && reused && retries == 0))
 			if canRetry {
 				if rb != nil {
