@@ -31,6 +31,22 @@ func (b *BasinClient) Name() string {
 	return b.name
 }
 
+// WithRetryConfig returns a basin handle that retries with config. Settings
+// left unset in config keep this handle's values, and stream handles created
+// from the returned handle inherit them. Handles and sessions already opened
+// keep their retry settings. It fails with a [ValidationError] if the
+// resulting settings are invalid.
+func (b *BasinClient) WithRetryConfig(config *RetryConfig) (*BasinClient, error) {
+	resolved, err := resolveRetryConfig(b.retryConfig, config)
+	if err != nil {
+		return nil, basinOp("with_retry_config", BasinName(b.name), true).fail(err, 0)
+	}
+	derived := *b
+	derived.retryConfig = resolved
+	derived.Streams = &StreamsClient{basin: &derived}
+	return &derived, nil
+}
+
 type rejectTransport struct{ err error }
 
 func (t rejectTransport) RoundTrip(*http.Request) (*http.Response, error) {
