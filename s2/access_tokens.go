@@ -21,8 +21,9 @@ func (a *AccessTokensClient) List(ctx context.Context, args *ListAccessTokensArg
 	return a.list(ctx, op, *args, false)
 }
 
-// list makes one list call. With checkOrder, a page that does not advance past
-// args.StartAfter fails with a [ProtocolError].
+// list makes one list call. An empty page with has_more set fails with a
+// [ProtocolError]. With checkOrder, so does a page that does not advance past
+// args.StartAfter.
 func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAccessTokensArgs, checkOrder bool) (*ListAccessTokensResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -48,10 +49,8 @@ func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAcce
 		if err != nil {
 			return nil, err
 		}
-		if checkOrder {
-			if err := checkPageAdvances(result.AccessTokens, args.StartAfter, accessTokenKey); err != nil {
-				return nil, err
-			}
+		if err := checkPage(result.AccessTokens, result.HasMore, args.StartAfter, accessTokenKey, checkOrder); err != nil {
+			return nil, err
 		}
 
 		return &result, nil

@@ -21,8 +21,9 @@ func (s *StreamsClient) List(ctx context.Context, args *ListStreamsArgs) (*ListS
 	return s.list(ctx, op, *args, false)
 }
 
-// list makes one list call. With checkOrder, a page that does not advance past
-// args.StartAfter fails with a [ProtocolError].
+// list makes one list call. An empty page with has_more set fails with a
+// [ProtocolError]. With checkOrder, so does a page that does not advance past
+// args.StartAfter.
 func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsArgs, checkOrder bool) (*ListStreamsResponse, error) {
 	if err := s.basin.invalidNameErr; err != nil {
 		return nil, op.fail(err, 0)
@@ -52,10 +53,8 @@ func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsAr
 		if err != nil {
 			return nil, err
 		}
-		if checkOrder {
-			if err := checkPageAdvances(result.Streams, args.StartAfter, streamKey); err != nil {
-				return nil, err
-			}
+		if err := checkPage(result.Streams, result.HasMore, args.StartAfter, streamKey, checkOrder); err != nil {
+			return nil, err
 		}
 
 		return &result, nil

@@ -45,8 +45,7 @@ func TestListAllPagesLazilyPastFilteredItems(t *testing.T) {
 		"": `{"has_more":true,"basins":[
 			{"name":"basin-aaa","created_at":"2026-01-01T00:00:00Z"},
 			{"name":"basin-bbb","created_at":"2026-01-01T00:00:00Z","deleted_at":"2026-01-02T00:00:00Z"}]}`,
-		// An empty page ends iteration even though the server says there are more.
-		"basin-bbb": `{"has_more":true,"basins":[]}`,
+		"basin-bbb": `{"has_more":false,"basins":[]}`,
 	})
 
 	basins := client.Basins.ListAll(context.Background(), nil)
@@ -91,5 +90,30 @@ func TestListAllFailsOnPageThatDoesNotAdvance(t *testing.T) {
 	}
 	if !strings.HasPrefix(gotErr.Error(), "list_all_basins") {
 		t.Fatalf("got %q, want it to name list_all_basins", gotErr)
+	}
+}
+
+// spec: r1 M6, M7
+func TestListFailsOnEmptyPageWithHasMore(t *testing.T) {
+	client, _ := basinPages(t, map[string]string{
+		"":          `{"has_more":true,"basins":[{"name":"basin-aaa","created_at":"2026-01-01T00:00:00Z"}]}`,
+		"basin-aaa": `{"has_more":true,"basins":[]}`,
+	})
+	var protocolErr *ProtocolError
+	_, err := client.Basins.List(context.Background(), &ListBasinsArgs{StartAfter: "basin-aaa"})
+	if !errors.As(err, &protocolErr) {
+		t.Fatalf("List got %v, want a ProtocolError", err)
+	}
+	names := make([]BasinName, 0, 1)
+	var gotErr error
+	for basin, err := range client.Basins.ListAll(context.Background(), nil) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+		names = append(names, basin.Name)
+	}
+	if len(names) != 1 || !errors.As(gotErr, &protocolErr) {
+		t.Fatalf("ListAll got %v then %v, want basin-aaa then a ProtocolError", names, gotErr)
 	}
 }

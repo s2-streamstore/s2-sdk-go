@@ -1,6 +1,7 @@
 package s2
 
 import (
+	"errors"
 	"fmt"
 	"iter"
 )
@@ -35,8 +36,6 @@ func listAll[T any](
 					return
 				}
 			}
-			// An empty page ends iteration even if the server says there
-			// are more.
 			if !page.hasMore || len(page.items) == 0 {
 				return
 			}
@@ -45,10 +44,15 @@ func listAll[T any](
 	}
 }
 
-// checkPageAdvances fails a page whose last key is not past the start_after
-// sent for it, so a server that repeats a page cannot loop list-all forever.
-func checkPageAdvances[T any](items []T, startAfter string, key func(T) string) error {
-	if len(items) == 0 || startAfter == "" {
+// checkPage fails an empty page with has_more set, so a listing cannot end
+// early without an error. With checkOrder, it also fails a page whose last key
+// is not past the start_after sent for it, so a server that repeats a page
+// cannot loop list-all forever.
+func checkPage[T any](items []T, hasMore bool, startAfter string, key func(T) string, checkOrder bool) error {
+	if len(items) == 0 && hasMore {
+		return makeProtocolError(errors.New("empty page with has_more set"), "list page")
+	}
+	if !checkOrder || len(items) == 0 || startAfter == "" {
 		return nil
 	}
 	if last := key(items[len(items)-1]); last <= startAfter {
