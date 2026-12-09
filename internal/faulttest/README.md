@@ -47,7 +47,7 @@ Build the checker at the revision CI uses (`verificationRevision` in
 
 ```sh
 git clone https://github.com/s2-streamstore/s2-verification /tmp/s2-verification
-git -C /tmp/s2-verification checkout 91289f0ab519c8f0ebc6dcf65db7cd9fd8ac6a3f
+git -C /tmp/s2-verification checkout 91289f065554013827e8375e2e61df65f2898e59
 (cd /tmp/s2-verification/golang/s2-porcupine && go build -o /tmp/s2-porcupine .)
 export S2_PORCUPINE=/tmp/s2-porcupine
 go test . -run '^$' -fuzz '^FuzzConcurrent$' -fuzztime=30s -parallel=1
