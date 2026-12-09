@@ -365,9 +365,9 @@ func (h *harness) replay() error {
 	if session.Err() != nil || !sameRecords(records, expected) || ctx.Err() != nil {
 		return fmt.Errorf("streaming read: got %d records, want %d; err=%v; context=%v", len(records), len(expected), session.Err(), ctx.Err())
 	}
-	// Each read fault costs one more attempt. A fault planned past the last
-	// record never fires.
-	if attempts, fired := h.proxy.attemptsFor(id), h.proxy.firedFor(id); attempts != fired+1 {
+	// Each read fault costs at most one more attempt: none if it lands after
+	// the last record. A fault planned past the last record never fires.
+	if attempts, fired := h.proxy.attemptsFor(id), h.proxy.firedFor(id); attempts < fired || attempts > fired+1 {
 		return fmt.Errorf("streaming read: %d attempts after %d faults", attempts, fired)
 	}
 	return nil
