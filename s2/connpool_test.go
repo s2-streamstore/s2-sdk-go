@@ -1497,3 +1497,22 @@ func TestStreamingTransportRefusedReservationKeepsIdleClock(t *testing.T) {
 		}
 	})
 }
+
+// spec: r1 C6
+func TestStreamingTransportDoesNotAdvertiseGzip(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got atomic.Value
+		h := newPipeH2(t, func(w http.ResponseWriter, r *http.Request) {
+			got.Store(r.Header.Values("Accept-Encoding"))
+			_, _ = w.Write([]byte("ok"))
+		})
+		defer h.close()
+
+		resp := h.get(context.Background())
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if enc, _ := got.Load().([]string); len(enc) != 0 {
+			t.Fatalf("request carried Accept-Encoding %q, want none", enc)
+		}
+	})
+}

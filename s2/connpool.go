@@ -445,6 +445,7 @@ func newH2PoolTransport(h2cDial, tlsDial dialFunc) *spreadTransport {
 		WriteByteTimeout:           http2WriteByteTimeout,
 		IdleConnTimeout:            http2IdleConnTimeout,
 		StrictMaxConcurrentStreams: false,
+		DisableCompression:         true,
 		ConnPool:                   &deadNotifierPool{pool: t},
 	}
 	return t
