@@ -659,8 +659,9 @@ type ConnectionLostError struct {
 	cause   error
 	call    errorContext
 	// unsent is set when the request could not have been processed by the
-	// server, such as a pre-send connection failure, REFUSED_STREAM, or an
-	// append session with no batch in flight.
+	// server, such as a pre-send connection failure, REFUSED_STREAM, a stream
+	// above a GOAWAY's last_stream_id, or an append session with no batch in
+	// flight.
 	unsent bool
 }
 
@@ -709,6 +710,21 @@ func isRefusedStreamError(err error) bool {
 	return errors.As(err, &streamErrPtr) && streamErrPtr != nil && streamErrPtr.Code == http2.ErrCodeRefusedStream
 }
 
+// isAboveGoAwayError reports whether x/net aborted an HTTP/2 stream above the
+// last_stream_id of the server's GOAWAY, which the server never processed
+// (RFC 9113 §6.8; spec Terms, E3). x/net exports neither error, so match their
+// text; if it changes, the error is only treated as indefinite again.
+func isAboveGoAwayError(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		msg := err.Error()
+		if msg == "http2: Transport received Server's graceful shutdown GOAWAY" ||
+			strings.HasPrefix(msg, "http2: Transport received GOAWAY from server ErrCode:") {
+			return true
+		}
+	}
+	return false
+}
+
 // transportError classifies an error from sending a request with reqCtx or
 // waiting for its response. An error the SDK already classified, such as a
 // ConnectError from its dialer or a ValidationError from its round tripper, is
@@ -723,7 +739,7 @@ func transportError(reqCtx context.Context, err error, context string) error {
 	if isConnectError(err) || failedConnecting(reqCtx) {
 		return &ConnectError{Message: fmt.Sprintf("failed to connect during %s: %v", context, err), cause: err}
 	}
-	if isRefusedStreamError(err) {
+	if isRefusedStreamError(err) || isAboveGoAwayError(err) {
 		return &ConnectionLostError{Message: fmt.Sprintf("connection lost during %s: %v", context, err), cause: err, unsent: true}
 	}
 	return makeConnectionLostError(err, context)

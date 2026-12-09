@@ -952,6 +952,27 @@ func (c *closeFailingReader) Close() error {
 //
 // spec: r1 E3, E4d, E5, T2c
 func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
+	testUnprocessedStreamIsRetried(t, func(fr *http2.Framer, streamID uint32) error {
+		return fr.WriteRSTStream(streamID, http2.ErrCodeRefusedStream)
+	})
+}
+
+// So does a GOAWAY whose last_stream_id is below the request's stream.
+//
+// spec: r1 E3, E5, T2c
+func TestStreamAboveGoAwayIsDefiniteAndRetried(t *testing.T) {
+	for _, code := range []http2.ErrCode{http2.ErrCodeNo, http2.ErrCodeInternal} {
+		t.Run(code.String(), func(t *testing.T) {
+			testUnprocessedStreamIsRetried(t, func(fr *http2.Framer, streamID uint32) error {
+				return fr.WriteGoAway(streamID-1, code, nil)
+			})
+		})
+	}
+}
+
+// testUnprocessedStreamIsRetried rejects the first attempt with reject, and
+// answers the retry with a 412.
+func testUnprocessedStreamIsRetried(t *testing.T, reject func(fr *http2.Framer, streamID uint32) error) {
 	synctest.Test(t, func(t *testing.T) {
 		var attempts atomic.Int32
 		var wg sync.WaitGroup
@@ -1045,7 +1066,7 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 						streamID := f.StreamID
 						if attempts.Add(1) == 1 {
 							refusedStreams[streamID] = true
-							outCh <- func() error { return fr.WriteRSTStream(streamID, http2.ErrCodeRefusedStream) }
+							outCh <- func() error { return reject(fr, streamID) }
 						} else if f.StreamEnded() {
 							respond412(streamID)
 						}
@@ -1063,11 +1084,11 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 			Records: []AppendRecord{{Body: []byte("hello")}},
 		})
 		if got := attempts.Load(); got != 2 {
-			t.Fatalf("attempts = %d, want 2 (REFUSED_STREAM must be retried under noSideEffects)", got)
+			t.Fatalf("attempts = %d, want 2 (an unprocessed stream must be retried under noSideEffects)", got)
 		}
 		var indefinite *IndefiniteAppendError
 		if errors.As(err, &indefinite) {
-			t.Fatalf("412 after REFUSED_STREAM must not be wrapped in IndefiniteAppendError: %v", err)
+			t.Fatalf("412 after an unprocessed stream must not be wrapped in IndefiniteAppendError: %v", err)
 		}
 		var mismatch *SeqNumMismatchError
 		if !errors.As(err, &mismatch) || mismatch.AssignableSeqNum != 7 {
