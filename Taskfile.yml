@@ -46,7 +46,7 @@ tasks:
     cmds:
       - |
         if command -v golangci-lint >/dev/null 2>&1; then \
-          golangci-lint run; \
+          golangci-lint run && (cd internal/faulttest && golangci-lint run); \
         else \
           echo "golangci-lint not installed; skip lint" >&2; \
         fi
