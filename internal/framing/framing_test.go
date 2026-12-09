@@ -603,3 +603,21 @@ func TestCreateFrameFallsBackToUncompressedWhenCompressionExpandsPastLimit(t *te
 		}
 	}
 }
+
+func TestFrameReaderBufferStaysSmallForSmallFrames(t *testing.T) {
+	body := bytes.Repeat([]byte{'x'}, 10<<10)
+	frame := CreateFrame(body, false, CompressionNone)
+	fr := NewFrameReader(&chunkedReader{data: bytes.Repeat(frame, 200), chunkSize: len(frame)})
+	for i := range 200 {
+		got, err := fr.ReadFrame()
+		if err != nil {
+			t.Fatalf("frame %d: %v", i, err)
+		}
+		if !bytes.Equal(got.Body, body) {
+			t.Fatalf("frame %d: body mismatch", i)
+		}
+	}
+	if c := cap(fr.parser.buffer); c > 32<<10 {
+		t.Fatalf("parser buffer grew to %d bytes reading 10 KiB frames", c)
+	}
+}

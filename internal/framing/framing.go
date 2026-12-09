@@ -46,7 +46,7 @@ const (
 	MaxDecompressedSize = MaxFrameSize - 1
 
 	// Minimum spare buffer capacity offered to each network read.
-	readChunkSize = 64 * 1024
+	readChunkSize = 16 * 1024
 
 	// Flag byte layout:
 	//   ┌───┬───┬───┬───┬───┬───┬───┬───┐
