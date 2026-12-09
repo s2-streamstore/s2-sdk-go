@@ -12,8 +12,8 @@ import (
 func TestLiteProxy(t *testing.T) {
 	lite := newLite(t)
 	basin, name := provision(t, lite.endpoint)
-	proxy := newFaultProxy(t, lite.endpoint)
-	stream := testClient(t, proxy.endpoint, s2.CompressionNone).Basin(basin).Stream(s2.StreamName(name))
+	proxy := newFaultProxy(t, lite.endpoint, make([]faultPlan, 1))
+	stream := testClient(t, proxy.endpoint(0), s2.CompressionNone).Basin(basin).Stream(s2.StreamName(name))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	body := []byte("through-proxy")
