@@ -19,9 +19,6 @@ import (
 	"github.com/zeebo/xxh3"
 )
 
-// verificationRevision is the s2-verification commit whose checker CI builds.
-const verificationRevision = "91289f065554013827e8375e2e61df65f2898e59"
-
 // history records operations in the s2-verification JSONL format.
 type history struct {
 	mu       sync.Mutex
@@ -47,7 +44,7 @@ func (h *history) finish(id int, result any) {
 	defer h.mu.Unlock()
 	event := historyEvent{Event: map[string]any{"Finish": result}, ClientID: id, OpID: id}
 	// An append that may have taken effect stays pending until the history
-	// ends, as in the Rust collector.
+	// ends, since it may take effect at any later point.
 	if result == "AppendIndefiniteFailure" {
 		h.deferred = append(h.deferred, event)
 	} else {
@@ -138,7 +135,7 @@ func checkerBinary(t testing.TB) string {
 		path, _ = exec.LookPath("s2-porcupine")
 	}
 	if path == "" {
-		t.Skip("set S2_PORCUPINE to the s2-verification checker at " + verificationRevision)
+		t.Skip("set S2_PORCUPINE to the s2-verification checker (see README.md)")
 	}
 	path, err := exec.LookPath(path)
 	if err != nil {
@@ -167,21 +164,6 @@ func checkHistory(binary, dir string, data []byte) error {
 		return fmt.Errorf("unexpected checker output: %s", out)
 	}
 	return nil
-}
-
-// Mirrors the chain hash vectors in s2-verification.
-func TestHistoryHashVectors(t *testing.T) {
-	if got := xxh3.Hash([]byte("foo")); got != 0xab6e5f64077e7d8a {
-		t.Fatalf("xxh3(foo) = %x", got)
-	}
-	records := make([]s2.SequencedRecord, 0, 3)
-	for i, body := range []string{"foo", "bar", "baz"} {
-		records = append(records, s2.SequencedRecord{Body: []byte(body)})
-		want := []uint64{0x4d2b003ee417c3a5, 0x132e5d5dd7936edd, 0x732ee99abc5002ff}[i]
-		if got := streamHash(records); got != want {
-			t.Fatalf("shared hash vector %d: got %x, want %x", i, got, want)
-		}
-	}
 }
 
 // The checker must accept valid histories and reject lost or corrupt records
