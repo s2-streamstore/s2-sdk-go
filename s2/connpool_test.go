@@ -957,7 +957,8 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 	})
 }
 
-// So does a GOAWAY whose last_stream_id is below the request's stream.
+// A GOAWAY whose last_stream_id is below the request's stream also guarantees
+// the server did not process it, with or without an error code.
 //
 // spec: r1 E3, E5, T2c
 func TestStreamAboveGoAwayIsDefiniteAndRetried(t *testing.T) {
