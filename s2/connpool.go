@@ -445,7 +445,12 @@ func newH2PoolTransport(h2cDial, tlsDial dialFunc) *spreadTransport {
 		WriteByteTimeout:           http2WriteByteTimeout,
 		IdleConnTimeout:            http2IdleConnTimeout,
 		StrictMaxConcurrentStreams: false,
-		ConnPool:                   &deadNotifierPool{pool: t},
+		// The SDK sets Accept-Encoding itself when compression is enabled.
+		// Without this, x/net asks for gzip on any request that doesn't set
+		// Accept-Encoding, so with compression off the server would still
+		// compress responses and session frames.
+		DisableCompression: true,
+		ConnPool:           &deadNotifierPool{pool: t},
 	}
 	return t
 }
