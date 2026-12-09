@@ -59,7 +59,7 @@ type StreamOptions struct {
 	// Ignored if the stream already exists.
 	StreamConfig *StreamConfig
 	// Retry configuration for calls and sessions on this stream handle.
-	// Fields left unset keep the client's values.
+	// Fields left unset keep the basin handle's values.
 	RetryConfig *RetryConfig
 }
 
@@ -91,6 +91,18 @@ func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*
 	derived, err := s.withRetryConfig(opts.RetryConfig)
 	if err != nil {
 		return nil, op.fail(err, 0)
+	}
+	return derived, nil
+}
+
+// WithRetryConfig returns a stream handle that retries with config. Settings
+// left unset in config keep this handle's values. Sessions already opened keep
+// their retry settings. It fails with a [ValidationError] if the resulting
+// settings are invalid.
+func (s *StreamClient) WithRetryConfig(config *RetryConfig) (*StreamClient, error) {
+	derived, err := s.withRetryConfig(config)
+	if err != nil {
+		return nil, streamOp("with_retry_config", BasinName(s.basinClient.name), s.name, true).fail(err, 0)
 	}
 	return derived, nil
 }

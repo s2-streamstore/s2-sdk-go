@@ -389,3 +389,72 @@ func TestRequestTimeoutAppliesToUnaryCalls(t *testing.T) {
 		})
 	}
 }
+
+// spec: r1 C13
+func TestRetryOverridesKeepUnsetSettingsFromTheParentHandle(t *testing.T) {
+	var attempts int
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"retry"}`), nil
+	})
+	zero := new(time.Duration(0))
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  &http.Client{Transport: rt},
+		RetryConfig: &RetryConfig{MaxAttempts: 4, MinBaseDelay: zero, MaxBaseDelay: zero},
+	})
+	derived, err := client.WithRetryConfig(&RetryConfig{MaxAttempts: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	basin, err := derived.Basin("my-basin").WithRetryConfig(&RetryConfig{MaxAttempts: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := basin.Stream("s").WithRetryConfig(&RetryConfig{MaxAttempts: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	start := time.Now()
+	for _, tc := range []struct {
+		name string
+		call func()
+		want int
+	}{
+		{"client", func() { _, _ = client.Basins.List(ctx, nil) }, 4},
+		{"derived client", func() { _, _ = derived.Basins.List(ctx, nil) }, 2},
+		{"derived basin", func() { _, _ = basin.Streams.List(ctx, nil) }, 3},
+		{"stream from derived basin", func() { _, _ = basin.Stream("s").CheckTail(ctx) }, 3},
+		{"derived stream", func() { _, _ = stream.CheckTail(ctx) }, 1},
+		{"sibling basin", func() { _, _ = derived.Basin("my-basin").Streams.List(ctx, nil) }, 2},
+	} {
+		attempts = 0
+		tc.call()
+		if attempts != tc.want {
+			t.Fatalf("%s: got %d attempts, want %d", tc.name, attempts, tc.want)
+		}
+	}
+	// The zero delays are inherited, not reset to the 100ms-1s defaults.
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("expected no backoff, took %v", elapsed)
+	}
+	if _, err := derived.WithRetryConfig(&RetryConfig{MinBaseDelay: new(time.Second)}); !errors.As(err, new(*ValidationError)) {
+		t.Fatalf("min delay above the inherited max: expected ValidationError, got %v", err)
+	}
+}
+
+// spec: r1 C13
+func TestDerivedClientSharesClose(t *testing.T) {
+	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
+	derived, err := client.WithRetryConfig(&RetryConfig{MaxAttempts: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := derived.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Basins.List(context.Background(), nil); !errors.As(err, new(*ClientClosedError)) {
+		t.Fatalf("parent after closing the derived client: expected ClientClosedError, got %v", err)
+	}
+}

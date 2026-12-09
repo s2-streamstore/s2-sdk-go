@@ -205,13 +205,32 @@ func newClient(accessToken string, opts *ClientOptions, op opScope) (*Client, er
 		life:               life,
 	}
 
+	c.attachSubclients()
+	return c, nil
+}
+
+func (c *Client) attachSubclients() {
 	c.AccessTokens = &AccessTokensClient{client: c}
 	c.Basins = &BasinsClient{client: c}
 	c.Metrics = &MetricsClient{client: c}
 	c.Locations = &LocationsClient{client: c}
 	c.NetworkPolicies = &NetworkPoliciesClient{client: c}
+}
 
-	return c, nil
+// WithRetryConfig returns a client that retries with config. Settings left
+// unset in config keep this client's values. The returned client shares this
+// client's connections, and closing either one closes both. Handles and
+// sessions already opened keep their retry settings. It fails with a
+// [ValidationError] if the resulting settings are invalid.
+func (c *Client) WithRetryConfig(config *RetryConfig) (*Client, error) {
+	resolved, err := resolveRetryConfig(c.retryConfig, config)
+	if err != nil {
+		return nil, accountOp("with_retry_config", true).fail(err, 0)
+	}
+	derived := *c
+	derived.retryConfig = resolved
+	derived.attachSubclients()
+	return &derived, nil
 }
 
 func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig, life *clientLifecycle) *http.Client {
