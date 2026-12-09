@@ -178,6 +178,7 @@ func newClient(t testing.TB, endpoint string, compression s2.CompressionType, po
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
+	t.Cleanup(func() { _ = client.Close() })
 	return client
 }
 

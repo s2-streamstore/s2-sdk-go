@@ -61,7 +61,7 @@ type faultProxy struct {
 
 	mu        sync.Mutex
 	attempts  map[int]int
-	fired     map[int]bool
+	fired     map[int]int
 	committed []observedAppend
 	wire      []string
 	corrupt   func(proto.Message)
@@ -73,7 +73,7 @@ func newFaultProxy(t *testing.T, endpoint string, plans []faultPlan) *faultProxy
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &faultProxy{upstream: u, ops: plans, attempts: make(map[int]int), fired: make(map[int]bool)}
+	p := &faultProxy{upstream: u, ops: plans, attempts: make(map[int]int), fired: make(map[int]int)}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP2(true)
 	protocols.SetUnencryptedHTTP2(true)
@@ -310,7 +310,7 @@ func (p *faultProxy) writeFrame(w http.ResponseWriter, data []byte, terminal boo
 func (p *faultProxy) injected(id int, fault string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.fired[id] = true
+	p.fired[id]++
 	p.wire = append(p.wire, fmt.Sprintf("op=%d injected=%s", id, fault))
 }
 
@@ -318,6 +318,12 @@ func (p *faultProxy) attemptsFor(id int) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.attempts[id]
+}
+
+func (p *faultProxy) firedFor(id int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.fired[id]
 }
 
 // flushWriter flushes every write, split into fragments of at most fragment

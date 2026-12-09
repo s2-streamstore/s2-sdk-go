@@ -77,6 +77,7 @@ func (h *harness) stream(id int) *s2.StreamClient {
 	return client.Basin(h.basin).Stream(s2.StreamName(h.name))
 }
 
+// spec: r1 T2c, E5
 func TestReplay(t *testing.T) {
 	lite := newLite(t)
 	if path := os.Getenv("S2_FAULT_TRACE"); path != "" {
@@ -90,7 +91,7 @@ func TestReplay(t *testing.T) {
 	for mode := byte(0); mode < 12; mode++ {
 		for fault := byte(0); fault < 6; fault++ {
 			t.Run(fmt.Sprintf("%d/%d", mode, fault), func(t *testing.T) {
-				checkReplay(t, lite.endpoint, makeTrace([]byte{mode | fault/2<<4, fault, 3, 1, 255, 192}))
+				checkReplay(t, lite.endpoint, makeTrace([]byte{mode | fault/2<<4 | fault%2<<6, fault, 3, 1, 255, 192}))
 			})
 		}
 	}
@@ -163,7 +164,7 @@ func makeTrace(data []byte) trace {
 		Session: data[0]&1 != 0, Policy: s2.AppendRetryPolicyAll,
 		Compression: s2.CompressionType(data[0] / 4 % 3),
 		Fragment:    []int{0, 1, 7, 1024}[data[0]/4%4],
-		ReadFaults:  []readFault{{After: int(data[1] % 3), Kind: readReset}, {After: 1, Kind: readUnavailable}},
+		ReadFaults:  []readFault{{After: int(data[1] % 3), Kind: readReset}, {After: 1, Kind: []string{readUnavailable, readTruncate}[data[0]>>6&1]}},
 	}
 	if data[0]&2 != 0 {
 		script.Policy = s2.AppendRetryPolicyNoSideEffects
@@ -363,6 +364,11 @@ func (h *harness) replay() error {
 	}
 	if session.Err() != nil || !sameRecords(records, expected) || ctx.Err() != nil {
 		return fmt.Errorf("streaming read: got %d records, want %d; err=%v; context=%v", len(records), len(expected), session.Err(), ctx.Err())
+	}
+	// Each read fault costs one more attempt. A fault planned past the last
+	// record never fires.
+	if attempts, fired := h.proxy.attemptsFor(id), h.proxy.firedFor(id); attempts != fired+1 {
+		return fmt.Errorf("streaming read: %d attempts after %d faults", attempts, fired)
 	}
 	return nil
 }
