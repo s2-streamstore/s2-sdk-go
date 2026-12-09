@@ -75,8 +75,8 @@ func TestAppendIsNotResentAfterItsBodyWasSent(t *testing.T) {
 		Endpoints: &Endpoints{Account: endpoint, Basin: endpoint},
 		RetryConfig: &RetryConfig{
 			MaxAttempts:       3,
-			MinBaseDelay:      Ptr(time.Millisecond),
-			MaxBaseDelay:      Ptr(time.Millisecond),
+			MinBaseDelay:      new(time.Millisecond),
+			MaxBaseDelay:      new(time.Millisecond),
 			AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
 		},
 	})

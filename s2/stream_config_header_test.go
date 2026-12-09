@@ -16,8 +16,8 @@ const testStreamConfigHeader = `{"delete_on_empty":{"min_age_secs":300},"retenti
 
 func testStreamConfig() *StreamConfig {
 	return &StreamConfig{
-		RetentionPolicy: &RetentionPolicy{Age: Uint64(3600)},
-		DeleteOnEmpty:   &DeleteOnEmptyConfig{MinAgeSecs: Uint64(300)},
+		RetentionPolicy: &RetentionPolicy{Age: new(uint64(3600))},
+		DeleteOnEmpty:   &DeleteOnEmptyConfig{MinAgeSecs: new(uint64(300))},
 	}
 }
 
@@ -96,12 +96,12 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 	for _, operation := range []string{opAppend, opRead, "read session", "append session"} {
 		t.Run(operation, func(t *testing.T) {
 			config := &StreamConfig{
-				DeleteOnEmpty:   &DeleteOnEmptyConfig{MinAgeSecs: Uint64(300)},
-				RetentionPolicy: &RetentionPolicy{Age: Uint64(3600)},
-				StorageClass:    Ptr("express"),
+				DeleteOnEmpty:   &DeleteOnEmptyConfig{MinAgeSecs: new(uint64(300))},
+				RetentionPolicy: &RetentionPolicy{Age: new(uint64(3600))},
+				StorageClass:    new("express"),
 				Timestamping: &TimestampingConfig{
-					Mode:     Ptr(TimestampingModeClientPrefer),
-					Uncapped: Bool(false),
+					Mode:     new(TimestampingModeClientPrefer),
+					Uncapped: new(false),
 				},
 			}
 			const expectedHeader = `{"delete_on_empty":{"min_age_secs":300},"retention_policy":{"age":3600},"storage_class":"express","timestamping":{"mode":"client-prefer","uncapped":false}}`
@@ -153,8 +153,8 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 			}
 			stream.basinClient.retryConfig = &RetryConfig{
 				MaxAttempts:       2,
-				MinBaseDelay:      Ptr(time.Millisecond),
-				MaxBaseDelay:      Ptr(time.Millisecond),
+				MinBaseDelay:      new(time.Millisecond),
+				MaxBaseDelay:      new(time.Millisecond),
 				AppendRetryPolicy: AppendRetryPolicyAll,
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)

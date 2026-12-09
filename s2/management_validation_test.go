@@ -19,7 +19,7 @@ func TestInvalidManagementInputsFailBeforeSending(t *testing.T) {
 	})}
 	streams := client.Basin("my-basin").Streams
 	ctx := context.Background()
-	negative := Ptr(-1)
+	negative := new(-1)
 	calls := map[string]func() error{
 		"Basins.List negative limit": func() error {
 			_, err := client.Basins.List(ctx, &ListBasinsArgs{Limit: negative})
@@ -40,7 +40,7 @@ func TestInvalidManagementInputsFailBeforeSending(t *testing.T) {
 		"AccessTokens.Issue invalid scope basin": func() error {
 			_, err := client.AccessTokens.Issue(ctx, IssueAccessTokenArgs{
 				ID:    "tok",
-				Scope: AccessTokenScope{Basins: &ResourceSet{Exact: Ptr("Not_A_Basin!")}},
+				Scope: AccessTokenScope{Basins: &ResourceSet{Exact: new("Not_A_Basin!")}},
 			})
 			return err
 		},

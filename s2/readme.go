@@ -95,7 +95,7 @@ Read session
 
 	session, err := stream.ReadSession(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0), // start from the beginning
-		Wait:  s2.Uint32(30),        // wait up to 30s for new records
+		Wait:  new(uint32(30)),      // wait up to 30s for new records
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -133,7 +133,7 @@ Unary Read
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Count: s2.Uint64(100),
+		Count: new(uint64(100)),
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -185,8 +185,8 @@ Unary Append
 Group records into batches by count, size, or a linger time:
 
 	producer, _ := stream.Producer(ctx, &s2.ProducerOptions{
-		Linger:          s2.Ptr(100 * time.Millisecond), // send after 100ms
-		MaxBatchRecords: 500,                            // or after 500 records
+		Linger:          new(100 * time.Millisecond), // send after 100ms
+		MaxBatchRecords: 500,                         // or after 500 records
 	})
 
 	tickets := make([]*s2.RecordTicket, 0, 1000)
@@ -238,9 +238,9 @@ Streams
 	info, err := basin.Streams.Create(ctx, s2.CreateStreamArgs{
 		Stream: "my-stream",
 		Config: &s2.StreamConfig{
-			StorageClass: s2.Ptr("express"),
+			StorageClass: new("express"),
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr(uint64(86400 * 7)),  // keep for 7 days
+				Age: new(uint64(86400 * 7)), // keep for 7 days
 			},
 		},
 	})
@@ -263,7 +263,7 @@ You can create scoped tokens for your applications:
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: "my-service",
 		Scope: s2.AccessTokenScope{
-			Basins: &s2.ResourceSet{Prefix: s2.Ptr("prod-")},
+			Basins: &s2.ResourceSet{Prefix: new("prod-")},
 			OpGroups: &s2.PermittedOperationGroups{
 				Stream: &s2.ReadWritePermissions{Read: true, Write: true},
 			},

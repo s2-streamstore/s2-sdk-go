@@ -566,30 +566,30 @@ func cloneStreamConfigPtr(src *StreamConfig) *StreamConfig {
 
 	clone := *src
 	if src.DeleteOnEmpty != nil {
-		clone.DeleteOnEmpty = Ptr(*src.DeleteOnEmpty)
+		clone.DeleteOnEmpty = new(*src.DeleteOnEmpty)
 		if src.DeleteOnEmpty.MinAgeSecs != nil {
-			clone.DeleteOnEmpty.MinAgeSecs = Ptr(*src.DeleteOnEmpty.MinAgeSecs)
+			clone.DeleteOnEmpty.MinAgeSecs = new(*src.DeleteOnEmpty.MinAgeSecs)
 		}
 	}
 	if src.RetentionPolicy != nil {
-		clone.RetentionPolicy = Ptr(*src.RetentionPolicy)
+		clone.RetentionPolicy = new(*src.RetentionPolicy)
 		if src.RetentionPolicy.Age != nil {
-			clone.RetentionPolicy.Age = Ptr(*src.RetentionPolicy.Age)
+			clone.RetentionPolicy.Age = new(*src.RetentionPolicy.Age)
 		}
 		if src.RetentionPolicy.Infinite != nil {
-			clone.RetentionPolicy.Infinite = Ptr(*src.RetentionPolicy.Infinite)
+			clone.RetentionPolicy.Infinite = new(*src.RetentionPolicy.Infinite)
 		}
 	}
 	if src.StorageClass != nil {
-		clone.StorageClass = Ptr(*src.StorageClass)
+		clone.StorageClass = new(*src.StorageClass)
 	}
 	if src.Timestamping != nil {
-		clone.Timestamping = Ptr(*src.Timestamping)
+		clone.Timestamping = new(*src.Timestamping)
 		if src.Timestamping.Mode != nil {
-			clone.Timestamping.Mode = Ptr(*src.Timestamping.Mode)
+			clone.Timestamping.Mode = new(*src.Timestamping.Mode)
 		}
 		if src.Timestamping.Uncapped != nil {
-			clone.Timestamping.Uncapped = Ptr(*src.Timestamping.Uncapped)
+			clone.Timestamping.Uncapped = new(*src.Timestamping.Uncapped)
 		}
 	}
 

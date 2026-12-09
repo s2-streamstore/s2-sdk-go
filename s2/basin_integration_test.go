@@ -497,19 +497,19 @@ func TestCreateBasin_WithFullConfig(t *testing.T) {
 	info, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(true),
-			CreateStreamOnRead:   s2.Ptr(false),
+			CreateStreamOnAppend: new(true),
+			CreateStreamOnRead:   new(false),
 			DefaultStreamConfig: &s2.StreamConfig{
 				StorageClass: &storageClass,
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(uint64(86400)),
+					Age: new(uint64(86400)),
 				},
 				Timestamping: &s2.TimestampingConfig{
 					Mode:     &timestampMode,
-					Uncapped: s2.Ptr(false),
+					Uncapped: new(false),
 				},
 				DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-					MinAgeSecs: s2.Ptr(uint64(3600)),
+					MinAgeSecs: new(uint64(3600)),
 				},
 			},
 		},
@@ -546,7 +546,7 @@ func TestCreateBasin_CreateStreamOnAppendTrue(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
 		},
 	})
 	if err != nil {
@@ -578,7 +578,7 @@ func TestCreateBasin_CreateStreamOnReadTrue(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnRead: s2.Ptr(true),
+			CreateStreamOnRead: new(true),
 		},
 	})
 	if err != nil {
@@ -690,7 +690,7 @@ func TestCreateBasin_RetentionPolicyAge(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(uint64(86400)),
+					Age: new(uint64(86400)),
 				},
 			},
 		},
@@ -832,7 +832,7 @@ func TestCreateBasin_TimestampingUncapped(t *testing.T) {
 				Config: &s2.BasinConfig{
 					DefaultStreamConfig: &s2.StreamConfig{
 						Timestamping: &s2.TimestampingConfig{
-							Uncapped: s2.Ptr(uncapped),
+							Uncapped: new(uncapped),
 						},
 					},
 				},
@@ -876,7 +876,7 @@ func TestCreateBasin_DeleteOnEmpty(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-					MinAgeSecs: s2.Ptr(uint64(3600)),
+					MinAgeSecs: new(uint64(3600)),
 				},
 			},
 		},
@@ -1014,7 +1014,7 @@ func TestCreateBasin_InvalidRetentionAgeZero(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(uint64(0)),
+					Age: new(uint64(0)),
 				},
 			},
 		},
@@ -1041,7 +1041,7 @@ func TestGetBasinConfig_Existing(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
 		},
 	})
 	if err != nil {
@@ -1092,19 +1092,19 @@ func TestGetBasinConfig_VerifyAllFieldsReturned(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(true),
-			CreateStreamOnRead:   s2.Ptr(false),
+			CreateStreamOnAppend: new(true),
+			CreateStreamOnRead:   new(false),
 			DefaultStreamConfig: &s2.StreamConfig{
 				StorageClass: &storageClass,
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(uint64(86400)),
+					Age: new(uint64(86400)),
 				},
 				Timestamping: &s2.TimestampingConfig{
 					Mode:     &timestampMode,
-					Uncapped: s2.Ptr(true),
+					Uncapped: new(true),
 				},
 				DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-					MinAgeSecs: s2.Ptr(uint64(7200)),
+					MinAgeSecs: new(uint64(7200)),
 				},
 			},
 		},
@@ -1262,7 +1262,7 @@ func TestReconfigureBasin_EnableCreateStreamOnAppend(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(false),
+			CreateStreamOnAppend: new(false),
 		},
 	})
 	if err != nil {
@@ -1273,7 +1273,7 @@ func TestReconfigureBasin_EnableCreateStreamOnAppend(t *testing.T) {
 	config, err := client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
 		Basin: basinName,
 		Config: s2.BasinReconfiguration{
-			CreateStreamOnAppend: s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
 		},
 	})
 	if err != nil {
@@ -1298,7 +1298,7 @@ func TestReconfigureBasin_DisableCreateStreamOnAppend(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
 		},
 	})
 	if err != nil {
@@ -1309,7 +1309,7 @@ func TestReconfigureBasin_DisableCreateStreamOnAppend(t *testing.T) {
 	config, err := client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
 		Basin: basinName,
 		Config: s2.BasinReconfiguration{
-			CreateStreamOnAppend: s2.Ptr(false),
+			CreateStreamOnAppend: new(false),
 		},
 	})
 	if err != nil {
@@ -1334,7 +1334,7 @@ func TestReconfigureBasin_EnableCreateStreamOnRead(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnRead: s2.Ptr(false),
+			CreateStreamOnRead: new(false),
 		},
 	})
 	if err != nil {
@@ -1345,7 +1345,7 @@ func TestReconfigureBasin_EnableCreateStreamOnRead(t *testing.T) {
 	config, err := client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
 		Basin: basinName,
 		Config: s2.BasinReconfiguration{
-			CreateStreamOnRead: s2.Ptr(true),
+			CreateStreamOnRead: new(true),
 		},
 	})
 	if err != nil {
@@ -1370,7 +1370,7 @@ func TestCreateStreamOnAppend_AutoCreate(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
 		},
 	})
 	if err != nil {
@@ -1408,7 +1408,7 @@ func TestCreateStreamOnRead_AutoCreate(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnRead: s2.Ptr(true),
+			CreateStreamOnRead: new(true),
 		},
 	})
 	if err != nil {
@@ -1422,7 +1422,7 @@ func TestCreateStreamOnRead_AutoCreate(t *testing.T) {
 
 	stream := basin.Stream(streamName)
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
-		Start: s2.ReadFromSeqNum(*s2.Ptr[uint64](0)),
+		Start: s2.ReadFromSeqNum(0),
 	})
 	assertEmptyAtTail(t, batch, err, 0)
 
@@ -1445,7 +1445,7 @@ func TestCreateStreamOnRead_DefaultStreamConfigApplied(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnRead: s2.Ptr(true),
+			CreateStreamOnRead: new(true),
 			DefaultStreamConfig: &s2.StreamConfig{
 				RetentionPolicy: &s2.RetentionPolicy{Age: &retentionAge},
 			},
@@ -1461,7 +1461,7 @@ func TestCreateStreamOnRead_DefaultStreamConfigApplied(t *testing.T) {
 	defer basin.Streams.Delete(ctx, streamName)
 
 	batch, err := basin.Stream(streamName).Read(ctx, &s2.ReadOptions{
-		Start: s2.ReadFromSeqNum(*s2.Ptr[uint64](0)),
+		Start: s2.ReadFromSeqNum(0),
 	})
 	assertEmptyAtTail(t, batch, err, 0)
 
@@ -1536,7 +1536,7 @@ func TestCreateStreamOnAppend_DefaultStreamConfigApplied(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
 			DefaultStreamConfig: &s2.StreamConfig{
 				RetentionPolicy: &s2.RetentionPolicy{Age: &retentionAge},
 			},
@@ -1665,7 +1665,7 @@ func TestReconfigureBasin_ChangeRetentionToAge(t *testing.T) {
 		Config: s2.BasinReconfiguration{
 			DefaultStreamConfig: &s2.StreamReconfiguration{
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(uint64(3600)),
+					Age: new(uint64(3600)),
 				},
 			},
 		},
@@ -1700,7 +1700,7 @@ func TestReconfigureBasin_ChangeRetentionToInfinite(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(uint64(86400)),
+					Age: new(uint64(86400)),
 				},
 			},
 		},
@@ -1804,7 +1804,7 @@ func TestReconfigureBasin_ChangeTimestampingUncapped(t *testing.T) {
 				Config: &s2.BasinConfig{
 					DefaultStreamConfig: &s2.StreamConfig{
 						Timestamping: &s2.TimestampingConfig{
-							Uncapped: s2.Ptr(!uncapped),
+							Uncapped: new(!uncapped),
 						},
 					},
 				},
@@ -1819,7 +1819,7 @@ func TestReconfigureBasin_ChangeTimestampingUncapped(t *testing.T) {
 				Config: s2.BasinReconfiguration{
 					DefaultStreamConfig: &s2.StreamReconfiguration{
 						Timestamping: &s2.TimestampingReconfiguration{
-							Uncapped: s2.Ptr(uncapped),
+							Uncapped: new(uncapped),
 						},
 					},
 				},
@@ -1856,7 +1856,7 @@ func TestReconfigureBasin_ChangeDeleteOnEmpty(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-					MinAgeSecs: s2.Ptr(uint64(0)),
+					MinAgeSecs: new(uint64(0)),
 				},
 			},
 		},
@@ -1871,7 +1871,7 @@ func TestReconfigureBasin_ChangeDeleteOnEmpty(t *testing.T) {
 		Config: s2.BasinReconfiguration{
 			DefaultStreamConfig: &s2.StreamReconfiguration{
 				DeleteOnEmpty: &s2.DeleteOnEmptyReconfiguration{
-					MinAgeSecs: s2.Ptr(uint64(7200)),
+					MinAgeSecs: new(uint64(7200)),
 				},
 			},
 		},
@@ -1906,7 +1906,7 @@ func TestReconfigureBasin_DisableDeleteOnEmpty(t *testing.T) {
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
 				DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-					MinAgeSecs: s2.Ptr(uint64(3600)),
+					MinAgeSecs: new(uint64(3600)),
 				},
 			},
 		},
@@ -1921,7 +1921,7 @@ func TestReconfigureBasin_DisableDeleteOnEmpty(t *testing.T) {
 		Config: s2.BasinReconfiguration{
 			DefaultStreamConfig: &s2.StreamReconfiguration{
 				DeleteOnEmpty: &s2.DeleteOnEmptyReconfiguration{
-					MinAgeSecs: s2.Ptr(uint64(0)),
+					MinAgeSecs: new(uint64(0)),
 				},
 			},
 		},
@@ -1947,7 +1947,7 @@ func TestReconfigureBasin_NonExistent(t *testing.T) {
 	_, err := client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
 		Basin: "nonexistent-basin-name-12345",
 		Config: s2.BasinReconfiguration{
-			CreateStreamOnAppend: s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
 		},
 	})
 
@@ -1980,7 +1980,7 @@ func TestReconfigureBasin_DeletingBasin(t *testing.T) {
 	_, err = client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
 		Basin: basinName,
 		Config: s2.BasinReconfiguration{
-			CreateStreamOnAppend: s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
 		},
 	})
 
@@ -2014,7 +2014,7 @@ func TestReconfigureBasin_EmptyConfig(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
 		},
 	})
 	if err != nil {
@@ -2049,8 +2049,8 @@ func TestReconfigureBasin_PartialConfig(t *testing.T) {
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(true),
-			CreateStreamOnRead:   s2.Ptr(false),
+			CreateStreamOnAppend: new(true),
+			CreateStreamOnRead:   new(false),
 			DefaultStreamConfig: &s2.StreamConfig{
 				StorageClass: &storageClass,
 			},
@@ -2064,7 +2064,7 @@ func TestReconfigureBasin_PartialConfig(t *testing.T) {
 	config, err := client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
 		Basin: basinName,
 		Config: s2.BasinReconfiguration{
-			CreateStreamOnRead: s2.Ptr(true),
+			CreateStreamOnRead: new(true),
 		},
 	})
 	if err != nil {
@@ -2105,7 +2105,7 @@ func TestReconfigureBasin_InvalidRetentionAgeZero(t *testing.T) {
 		Config: s2.BasinReconfiguration{
 			DefaultStreamConfig: &s2.StreamReconfiguration{
 				RetentionPolicy: &s2.RetentionPolicy{
-					Age: s2.Ptr(uint64(0)),
+					Age: new(uint64(0)),
 				},
 			},
 		},

@@ -86,7 +86,7 @@ func (s *scriptedAppendServer) requests() []time.Time {
 }
 
 func newScriptedStreamClient(rt http.RoundTripper) *StreamClient {
-	retryConfig := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	retryConfig := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 	basin := &BasinClient{baseURL: "http://example.com/v1", accessToken: "token", retryConfig: retryConfig}
 	basin.client = &Client{streamingClient: &http.Client{Transport: rt}}
 	return &StreamClient{name: StreamName("test"), basinClient: basin}
@@ -149,7 +149,7 @@ func TestSessionsWaitForRetryAfterMs(t *testing.T) {
 				}
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(record)), Header: make(http.Header), Request: req}, nil
 			})
-			session, err := newScriptedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Count: Uint64(1)})
+			session, err := newScriptedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Count: new(uint64(1))})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -242,7 +242,7 @@ func TestSessionsActOnReconnectAdviceRepeatedAfterCooldown(t *testing.T) {
 				}
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header), Request: req}, nil
 			})
-			session, err := newScriptedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0), Count: Uint64(4)})
+			session, err := newScriptedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0), Count: new(uint64(4))})
 			if err != nil {
 				t.Fatal(err)
 			}

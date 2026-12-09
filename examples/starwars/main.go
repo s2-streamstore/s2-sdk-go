@@ -43,7 +43,7 @@ func run(ctx context.Context, basinName, streamName string) error {
 	defer readSession.Close()
 
 	producer, err := stream.Producer(ctx, &s2.ProducerOptions{
-		Linger:          s2.Ptr(5 * time.Millisecond),
+		Linger:          new(5 * time.Millisecond),
 		MaxBatchRecords: 100,
 	})
 	if err != nil {

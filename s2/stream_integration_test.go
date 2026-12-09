@@ -375,14 +375,14 @@ func TestCreateStream_WithFullConfig(t *testing.T) {
 		Config: &s2.StreamConfig{
 			StorageClass: &storageClass,
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[uint64](86400),
+				Age: new(uint64(86400)),
 			},
 			Timestamping: &s2.TimestampingConfig{
 				Mode:     &timestampMode,
-				Uncapped: s2.Ptr(true),
+				Uncapped: new(true),
 			},
 			DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-				MinAgeSecs: s2.Ptr[uint64](3600),
+				MinAgeSecs: new(uint64(3600)),
 			},
 		},
 	})
@@ -480,7 +480,7 @@ func TestCreateStream_RetentionPolicyAge(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[uint64](86400),
+				Age: new(uint64(86400)),
 			},
 		},
 	})
@@ -599,7 +599,7 @@ func TestCreateStream_DeleteOnEmpty(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-				MinAgeSecs: s2.Ptr[uint64](3600),
+				MinAgeSecs: new(uint64(3600)),
 			},
 		},
 	})
@@ -659,7 +659,7 @@ func TestCreateStream_InvalidRetentionAgeZero(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[uint64](0),
+				Age: new(uint64(0)),
 			},
 		},
 	})
@@ -854,7 +854,7 @@ func TestReconfigureStream_ChangeRetentionToAge(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[uint64](3600),
+				Age: new(uint64(3600)),
 			},
 		},
 	})
@@ -884,7 +884,7 @@ func TestReconfigureStream_ChangeRetentionToInfinite(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[uint64](86400),
+				Age: new(uint64(86400)),
 			},
 		},
 	})
@@ -1197,7 +1197,7 @@ func TestAppend_WithMatchSeqNum_Success(t *testing.T) {
 
 	ack, err := stream.Append(ctx, &s2.AppendInput{
 		Records:     []s2.AppendRecord{{Body: []byte("first")}},
-		MatchSeqNum: s2.Ptr[uint64](0),
+		MatchSeqNum: new(uint64(0)),
 	})
 	if err != nil {
 		t.Fatalf("Append failed: %v", err)
@@ -1231,7 +1231,7 @@ func TestAppend_WithMatchSeqNum_Failure(t *testing.T) {
 
 	_, err = stream.Append(ctx, &s2.AppendInput{
 		Records:     []s2.AppendRecord{{Body: []byte("second")}},
-		MatchSeqNum: s2.Ptr[uint64](0),
+		MatchSeqNum: new(uint64(0)),
 	})
 
 	var seqErr *s2.SeqNumMismatchError
@@ -1327,7 +1327,7 @@ func TestRead_WithCountLimit(t *testing.T) {
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Count: s2.Ptr[uint64](3),
+		Count: new(uint64(3)),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -1375,7 +1375,7 @@ func TestRead_WithCountOverMax(t *testing.T) {
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Count: s2.Ptr[uint64](5000),
+		Count: new(uint64(5000)),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -1434,7 +1434,7 @@ func TestRead_WithBytesOverMax(t *testing.T) {
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Bytes: s2.Ptr[uint64](10_000_000),
+		Bytes: new(uint64(10_000_000)),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -1480,7 +1480,7 @@ func TestRead_WithCountZero(t *testing.T) {
 
 	_, err = stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Count: s2.Ptr[uint64](0),
+		Count: new(uint64(0)),
 	})
 	var validationErr *s2.ValidationError
 	if !errors.As(err, &validationErr) {
@@ -1513,7 +1513,7 @@ func TestRead_WithBytesZero(t *testing.T) {
 
 	_, err = stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Bytes: s2.Ptr[uint64](0),
+		Bytes: new(uint64(0)),
 	})
 	var validationErr *s2.ValidationError
 	if !errors.As(err, &validationErr) {
@@ -1600,7 +1600,7 @@ func TestRead_WithClampTrue(t *testing.T) {
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(999999),
-		Clamp: s2.Ptr(true),
+		Clamp: new(true),
 	})
 	assertEmptyAtTail(t, batch, err, 1)
 }
@@ -1630,8 +1630,8 @@ func TestRead_WithClampTrueAndWait(t *testing.T) {
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(999999),
-		Clamp: s2.Ptr(true),
-		Wait:  s2.Ptr[uint32](1),
+		Clamp: new(true),
+		Wait:  new(uint32(1)),
 	})
 	if err != nil {
 		t.Fatalf("Read with clamp+wait failed: %v", err)
@@ -1660,7 +1660,7 @@ func TestRead_EmptyStreamWithWait(t *testing.T) {
 	stream := basin.Stream(streamName)
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Wait:  s2.Ptr[uint32](1),
+		Wait:  new(uint32(1)),
 	})
 	if err != nil {
 		t.Fatalf("Read with wait failed: %v", err)
@@ -1814,7 +1814,7 @@ func TestCreateStream_TimestampingUncapped(t *testing.T) {
 				Stream: streamName,
 				Config: &s2.StreamConfig{
 					Timestamping: &s2.TimestampingConfig{
-						Uncapped: s2.Ptr(tc.uncapped),
+						Uncapped: new(tc.uncapped),
 					},
 				},
 			})
@@ -1915,7 +1915,7 @@ func TestAppend_FutureTimestamp_Uncapped(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			Timestamping: &s2.TimestampingConfig{
-				Uncapped: s2.Ptr(true),
+				Uncapped: new(true),
 			},
 		},
 	})
@@ -1957,7 +1957,7 @@ func TestAppend_FutureTimestamp_Capped(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			Timestamping: &s2.TimestampingConfig{
-				Uncapped: s2.Ptr(false),
+				Uncapped: new(false),
 			},
 		},
 	})
@@ -2093,7 +2093,7 @@ func TestAppend_WithFencingToken_Success(t *testing.T) {
 
 	ack, err := stream.Append(ctx, &s2.AppendInput{
 		Records:      []s2.AppendRecord{{Body: []byte("test")}},
-		FencingToken: s2.Ptr("my-token"),
+		FencingToken: new("my-token"),
 	})
 	if err != nil {
 		t.Fatalf("Append with fencing token failed: %v", err)
@@ -2132,7 +2132,7 @@ func TestAppend_WithFencingToken_Failure(t *testing.T) {
 
 	_, err = stream.Append(ctx, &s2.AppendInput{
 		Records:      []s2.AppendRecord{{Body: []byte("test")}},
-		FencingToken: s2.Ptr("wrong-token"),
+		FencingToken: new("wrong-token"),
 	})
 
 	var fenceErr *s2.FencingTokenMismatchError
@@ -2503,7 +2503,7 @@ func TestRead_TimestampGreaterOrEqualUntil(t *testing.T) {
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Count: s2.Ptr[uint64](1),
+		Count: new(uint64(1)),
 	})
 	if err != nil {
 		t.Fatalf("Baseline read failed: %v", err)
@@ -2553,7 +2553,7 @@ func TestRead_WithBytesLimit(t *testing.T) {
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Bytes: s2.Ptr[uint64](250),
+		Bytes: new(uint64(250)),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -2585,9 +2585,10 @@ func TestRead_UntilTimestamp(t *testing.T) {
 		t.Fatalf("Append failed: %v", err)
 	}
 
+	until := ack.End.Timestamp + 1
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Until: s2.Ptr(ack.End.Timestamp + 1),
+		Until: &until,
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -2621,7 +2622,7 @@ func TestRead_ClampFalse_BeyondTail(t *testing.T) {
 
 	_, err = stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(999999),
-		Clamp: s2.Ptr(false),
+		Clamp: new(false),
 	})
 
 	var s2Err *s2.ServerError
@@ -2911,7 +2912,7 @@ func TestReconfigureStream_ChangeTimestampingUncapped(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			Timestamping: &s2.TimestampingReconfiguration{
-				Uncapped: s2.Ptr(true),
+				Uncapped: new(true),
 			},
 		},
 	})
@@ -2945,7 +2946,7 @@ func TestReconfigureStream_ChangeDeleteOnEmpty(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			DeleteOnEmpty: &s2.DeleteOnEmptyReconfiguration{
-				MinAgeSecs: s2.Ptr[uint64](3600),
+				MinAgeSecs: new(uint64(3600)),
 			},
 		},
 	})
@@ -2975,7 +2976,7 @@ func TestReconfigureStream_DisableDeleteOnEmpty(t *testing.T) {
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			DeleteOnEmpty: &s2.DeleteOnEmptyConfig{
-				MinAgeSecs: s2.Ptr[uint64](3600),
+				MinAgeSecs: new(uint64(3600)),
 			},
 		},
 	})
@@ -2987,7 +2988,7 @@ func TestReconfigureStream_DisableDeleteOnEmpty(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			DeleteOnEmpty: &s2.DeleteOnEmptyReconfiguration{
-				MinAgeSecs: s2.Ptr[uint64](0),
+				MinAgeSecs: new(uint64(0)),
 			},
 		},
 	})
@@ -3013,7 +3014,7 @@ func TestReconfigureStream_PartialConfig(t *testing.T) {
 		Config: &s2.StreamConfig{
 			StorageClass: &storageClass,
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[uint64](86400),
+				Age: new(uint64(86400)),
 			},
 		},
 	})
@@ -3025,7 +3026,7 @@ func TestReconfigureStream_PartialConfig(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[uint64](3600),
+				Age: new(uint64(3600)),
 			},
 		},
 	})
@@ -3060,7 +3061,7 @@ func TestReconfigureStream_InvalidRetentionAgeZero(t *testing.T) {
 		Stream: streamName,
 		Config: s2.StreamReconfiguration{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr[uint64](0),
+				Age: new(uint64(0)),
 			},
 		},
 	})
@@ -3467,7 +3468,7 @@ func TestProducer_BytesRoundTrip(t *testing.T) {
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(ack.SeqNum),
-		Count: s2.Uint64(1),
+		Count: new(uint64(1)),
 	})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -3503,8 +3504,8 @@ func TestProducer_GaplessReadSession(t *testing.T) {
 	const total = 20
 	readSession, err := stream.ReadSession(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Count: s2.Uint64(total),
-		Wait:  s2.Uint32(5),
+		Count: new(uint64(total)),
+		Wait:  new(uint32(5)),
 	})
 	if err != nil {
 		t.Fatalf("ReadSession failed: %v", err)

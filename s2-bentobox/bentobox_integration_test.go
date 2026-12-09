@@ -38,8 +38,8 @@ func createTestBasin(ctx context.Context, t *testing.T, client *s2.Client, name 
 	_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: s2.BasinName(name),
 		Config: &s2.BasinConfig{
-			CreateStreamOnAppend: s2.Ptr(true),
-			CreateStreamOnRead:   s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
+			CreateStreamOnRead:   new(true),
 		},
 	})
 	if err != nil {

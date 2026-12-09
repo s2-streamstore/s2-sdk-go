@@ -79,7 +79,7 @@ client := s2.New(token, &s2.ClientOptions{
 ```go
 client, err := s2.New(token, &s2.ClientOptions{
     Endpoints:   &s2.Endpoints{Account: "http://localhost:8080", Basin: "http://localhost:8080"},
-    RetryConfig: &s2.RetryConfig{MinBaseDelay: s2.Ptr(10 * time.Millisecond)},
+    RetryConfig: &s2.RetryConfig{MinBaseDelay: new(10 * time.Millisecond)},
 })
 if err != nil {
     return err
@@ -159,7 +159,7 @@ ack, err := ticket.Ack(ctx)
 ### Producer
 
 - `stream.Producer(ctx, opts)` opens a Producer and the append session it owns. It replaces `NewProducer(ctx, batcher, session)`. `ProducerOptions` holds the batching options and `MaxUnackedBytes`, and invalid options fail with `*ValidationError`. Retries and stream config are set on the stream handle (see [Stream handles](#stream-handles)). `MaxUnackedBytes` must be at least twice `MaxBatchBytes`.
-- Batching options are renamed, in `ProducerOptions` and `BatchingOptions` alike: `MaxRecords` is now `MaxBatchRecords`, `MaxMeteredBytes` is now `MaxBatchBytes`, and `Linger` is a `*time.Duration`, so `Ptr(time.Duration(0))` sends each batch without waiting, though records submitted together can still share a batch. Before, a `Linger` of 0 meant the default. `ChannelBuffer` is gone.
+- Batching options are renamed, in `ProducerOptions` and `BatchingOptions` alike: `MaxRecords` is now `MaxBatchRecords`, `MaxMeteredBytes` is now `MaxBatchBytes`, and `Linger` is a `*time.Duration`, so `new(time.Duration(0))` sends each batch without waiting, though records submitted together can still share a batch. Before, a `Linger` of 0 meant the default. `ChannelBuffer` is gone.
 - `Close` closes the session too. Canceling `ctx` aborts both.
 - `Submit` takes a context and returns the ticket directly: `Submit(ctx, record) (*RecordTicket, error)`. `RecordSubmitFuture` is gone, and `RecordSubmitTicket` is now `RecordTicket`.
 - `IndexedAppendAck` is now `RecordAck`, with `SeqNum` and `Batch` fields in place of the `SeqNum()` and `BatchAppendAck()` methods.
@@ -290,7 +290,8 @@ for basin, err := range client.Basins.ListAll(ctx, &s2.ListAllBasinsArgs{Prefix:
 
 ### Numbers and dates
 
-- `s2.ReadFromTailOffset` takes a `uint64`, and `ReadOptions.Wait` is a `*uint32`. `RetentionPolicy.Age` and `MinAgeSecs` are `*uint64`. Use `s2.Uint64(n)`, `s2.Uint32(n)` or `s2.Ptr`. Check variables for negative values before converting them, since `uint64(x)` turns a negative `x` into a huge number.
+- `s2.ReadFromTailOffset` takes a `uint64`, and `ReadOptions.Wait` is a `*uint32`. `RetentionPolicy.Age` and `MinAgeSecs` are `*uint64`. Use `new(uint64(n))` or `new(uint32(n))`. Check variables for negative values before converting them, since `uint64(x)` turns a negative `x` into a huge number.
+- `s2.Ptr`, `s2.Uint64`, `s2.Uint32`, `s2.String` and `s2.Bool` are removed. Go 1.26's `new` takes a value, so write `new(uint64(5))`, `new(5 * time.Millisecond)` or `new("prefix-")` instead.
 - Appending a batch whose `MatchSeqNum` plus its number of records is past the largest `uint64` fails with `*ValidationError`.
 - Metrics `Start` and `End` are `*time.Time`. Any fraction of a second is dropped, and a time before 1970 or at or after `2106-02-07T06:28:16Z` fails with `*ValidationError`.
 - `MetricSample` has `Timestamp time.Time` and `Value float64` fields, in place of a `[2]float64`. If the server returns a timestamp outside that range, or a sample that is not a timestamp and a value, the metrics call fails with `*ProtocolError`.
@@ -343,7 +344,7 @@ session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
 stream, err := basin.StreamWithOptions("events", &s2.StreamOptions{
     EncryptionKey: &key,
     RetryConfig:   &s2.RetryConfig{MaxAttempts: 5},
-    StreamConfig:  &s2.StreamConfig{RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)}},
+    StreamConfig:  &s2.StreamConfig{RetentionPolicy: &s2.RetentionPolicy{Age: new(uint64(3600))}},
 })
 if err != nil {
     return err
@@ -383,7 +384,7 @@ fmt.Println(tail.SeqNum)
 
 - `AppendRetryPolicyNoSideEffects` is now `"no_side_effects"`. The old value `"noSideEffects"` fails with `*ValidationError`.
 - `MeteredBytes` methods on `AppendRecord`, `AppendInput` and `SequencedRecord` replace `MeteredPayloadBytes`, `MeteredBatchBytes` and `MeteredSequencedRecordBytes`. All return `uint64`; `MeteredBatchBytes` returned `int64`. For a slice of records, write `s2.AppendInput{Records: records}.MeteredBytes()`.
-- Removed: `DefaultRetryConfig` (`New` applies the defaults), `ErrorInfo`, and the `Int32` and `Int64` helpers (use `s2.Ptr`).
+- Removed: `DefaultRetryConfig` (`New` applies the defaults), `ErrorInfo`, and the `Int32` and `Int64` helpers (use `new(int64(n))`).
 - `RequestTimeout` now starts once a call has a connection, so connecting no longer uses it up. A call that gets no connection within `ConnectionTimeout` fails with `*ConnectError`.
 - `RequestTimeout` and `ConnectionTimeout` now also apply to calls made through `ClientOptions.HTTPClient`. Before, only that client's own `Timeout` applied.
 - A `ServerError` has a `Code` only when the body is the API's error object, with string `code` and `message` fields. Any other body is the `Message` as sent, no longer trimmed.
@@ -530,7 +531,7 @@ for {
 ### After
 ```go
 session, err := streamClient.ReadSession(ctx, &s2.ReadOptions{
-    SeqNum: s2.Ptr(uint64(0)),
+    Start: s2.ReadFromSeqNum(0),
 })
 if err != nil {
     return err
@@ -639,8 +640,8 @@ go func() {
 }()
 
 batches, err := s2.Batch(ctx, records, &s2.BatchingOptions{
-    Linger:      s2.Ptr(5 * time.Millisecond),
-    MatchSeqNum: s2.Ptr(uint64(0)),
+    Linger:      new(5 * time.Millisecond),
+    MatchSeqNum: new(uint64(0)),
 })
 if err != nil {
     return err
@@ -659,7 +660,7 @@ for batch, err := range batches {
 ```go
 // The Producer opens and owns its session
 producer, err := streamClient.Producer(ctx, &s2.ProducerOptions{
-    Linger: s2.Ptr(5 * time.Millisecond),
+    Linger: new(5 * time.Millisecond),
 })
 if err != nil {
     return err

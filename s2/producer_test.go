@@ -50,7 +50,7 @@ func newTestProducer(t *testing.T, ctx context.Context, opts *ProducerOptions) (
 		opts = &ProducerOptions{}
 	}
 	if opts.Linger == nil {
-		opts.Linger = Ptr(time.Hour)
+		opts.Linger = new(time.Hour)
 	}
 	producer, err := stream.Producer(ctx, opts)
 	if err != nil {
@@ -269,10 +269,10 @@ func TestAppendsAreSentInAcceptanceOrder(t *testing.T) {
 		w := newWireRecorder(t)
 		stream, acks := newRecordedStream(w)
 		producer, err := withRetry(t, stream, &RetryConfig{MaxAttempts: 1}).Producer(ctx, &ProducerOptions{
-			Linger:          Ptr(time.Hour),
+			Linger:          new(time.Hour),
 			MaxBatchRecords: 2,
-			FencingToken:    Ptr("f"),
-			MatchSeqNum:     Uint64(5),
+			FencingToken:    new("f"),
+			MatchSeqNum:     new(uint64(5)),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -346,7 +346,7 @@ func TestProducerLinger(t *testing.T) {
 		t.Run(linger.String(), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{Linger: Ptr(linger)})
+			producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{Linger: new(linger)})
 			start := time.Now()
 			submitRecords(t, ctx, producer, 1)
 			nextWrite()
@@ -584,7 +584,7 @@ func TestProducerErrorsNameTheProducer(t *testing.T) {
 func TestProducerZeroLingerGroupsRecordsSubmittedBeforeItsTimer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{Linger: Ptr(time.Duration(0))})
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{Linger: new(time.Duration(0))})
 	timers := make(chan func(), 1)
 	producer.mu.Lock()
 	producer.afterFunc = func(_ time.Duration, f func()) *time.Timer {
@@ -615,7 +615,7 @@ func TestProducerZeroLingerGroupsRecordsSubmittedBeforeItsTimer(t *testing.T) {
 func TestProducerSendsAFullBatchWithoutATimer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: 1, Linger: Ptr(time.Duration(0))})
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: 1, Linger: new(time.Duration(0))})
 	producer.mu.Lock()
 	producer.afterFunc = func(time.Duration, func()) *time.Timer {
 		t.Error("started a linger timer for a full batch")

@@ -77,8 +77,8 @@ func main() {
 	result, _ := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: "user-1234-rw-token",
 		Scope: s2.AccessTokenScope{
-			Basins:  &s2.ResourceSet{Prefix: s2.String("")}, // all basins
-			Streams: &s2.ResourceSet{Prefix: s2.String("users/1234/")},
+			Basins:  &s2.ResourceSet{Prefix: new("")}, // all basins
+			Streams: &s2.ResourceSet{Prefix: new("users/1234/")},
 			OpGroups: &s2.PermittedOperationGroups{
 				Stream: &s2.ReadWritePermissions{Read: true, Write: true},
 			},
@@ -95,8 +95,8 @@ func main() {
 	client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: "restricted-token",
 		Scope: s2.AccessTokenScope{
-			Basins:  &s2.ResourceSet{Exact: s2.String("production")},
-			Streams: &s2.ResourceSet{Prefix: s2.String("logs/")},
+			Basins:  &s2.ResourceSet{Exact: new("production")},
+			Streams: &s2.ResourceSet{Prefix: new("logs/")},
 			OpGroups: &s2.PermittedOperationGroups{
 				Stream: &s2.ReadWritePermissions{Read: true},
 			},

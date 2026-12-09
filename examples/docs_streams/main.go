@@ -54,7 +54,7 @@ func main() {
 		// ANCHOR: simple-read
 		batch, _ := stream.Read(ctx, &s2.ReadOptions{
 			Start: s2.ReadFromSeqNum(0),
-			Count: s2.Uint64(100),
+			Count: new(uint64(100)),
 		})
 
 		for _, record := range batch.Records {
@@ -86,7 +86,7 @@ func main() {
 	{
 		// ANCHOR: producer
 		producer, _ := stream.Producer(ctx, &s2.ProducerOptions{
-			Linger: s2.Ptr(5 * time.Millisecond),
+			Linger: new(5 * time.Millisecond),
 		})
 
 		// Submit individual records
@@ -178,7 +178,7 @@ func main() {
 	// Read all available records, and once reaching the current tail, wait an additional 30 seconds for new ones
 	waitSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Wait:  s2.Uint32(30),
+		Wait:  new(uint32(30)),
 	})
 	defer waitSession.Close()
 

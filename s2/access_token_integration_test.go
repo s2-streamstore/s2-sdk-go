@@ -280,8 +280,8 @@ func TestIssueAccessToken_WithOpGroups_ReadWrite(t *testing.T) {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins:  &s2.ResourceSet{Prefix: s2.Ptr("")},
-			Streams: &s2.ResourceSet{Prefix: s2.Ptr("")},
+			Basins:  &s2.ResourceSet{Prefix: new("")},
+			Streams: &s2.ResourceSet{Prefix: new("")},
 			OpGroups: &s2.PermittedOperationGroups{
 				Stream: &s2.ReadWritePermissions{Read: true, Write: true},
 			},
@@ -308,7 +308,7 @@ func TestIssueAccessToken_WithBasinExactScope(t *testing.T) {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins: &s2.ResourceSet{Exact: s2.Ptr("my-test-basin")},
+			Basins: &s2.ResourceSet{Exact: new("my-test-basin")},
 			Ops:    []string{s2.OperationListStreams},
 		},
 	})
@@ -333,7 +333,7 @@ func TestIssueAccessToken_WithBasinPrefixScope(t *testing.T) {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins: &s2.ResourceSet{Prefix: s2.Ptr("test-")},
+			Basins: &s2.ResourceSet{Prefix: new("test-")},
 			Ops:    []string{s2.OperationCreateBasin},
 		},
 	})
@@ -358,8 +358,8 @@ func TestIssueAccessToken_WithStreamExactScope(t *testing.T) {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins:  &s2.ResourceSet{Prefix: s2.Ptr("")},
-			Streams: &s2.ResourceSet{Exact: s2.Ptr("my-stream")},
+			Basins:  &s2.ResourceSet{Prefix: new("")},
+			Streams: &s2.ResourceSet{Exact: new("my-stream")},
 			Ops:     []string{s2.OperationAppend},
 		},
 	})
@@ -384,8 +384,8 @@ func TestIssueAccessToken_WithStreamPrefixScope(t *testing.T) {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins:  &s2.ResourceSet{Prefix: s2.Ptr("")},
-			Streams: &s2.ResourceSet{Prefix: s2.Ptr("logs-")},
+			Basins:  &s2.ResourceSet{Prefix: new("")},
+			Streams: &s2.ResourceSet{Prefix: new("logs-")},
 			Ops:     []string{s2.OperationCreateStream},
 		},
 	})
@@ -410,8 +410,8 @@ func TestIssueAccessToken_WithAutoPrefixStreams(t *testing.T) {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins:  &s2.ResourceSet{Prefix: s2.Ptr("")},
-			Streams: &s2.ResourceSet{Prefix: s2.Ptr("tenant/")},
+			Basins:  &s2.ResourceSet{Prefix: new("")},
+			Streams: &s2.ResourceSet{Prefix: new("tenant/")},
 			Ops:     []string{s2.OperationCreateStream, s2.OperationListStreams},
 		},
 		AutoPrefixStreams: true,
@@ -436,8 +436,8 @@ func TestIssueAccessToken_AutoPrefixStreamsExactScopeInvalid(t *testing.T) {
 	_, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins:  &s2.ResourceSet{Prefix: s2.Ptr("")},
-			Streams: &s2.ResourceSet{Exact: s2.Ptr("tenant/stream")},
+			Basins:  &s2.ResourceSet{Prefix: new("")},
+			Streams: &s2.ResourceSet{Exact: new("tenant/stream")},
 			Ops:     []string{s2.OperationCreateStream},
 		},
 		AutoPrefixStreams: true,
@@ -497,8 +497,8 @@ func TestAccessToken_AutoPrefix_CreateAndList(t *testing.T) {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins:  &s2.ResourceSet{Exact: s2.Ptr(string(basinName))},
-			Streams: &s2.ResourceSet{Prefix: s2.Ptr("tenant/")},
+			Basins:  &s2.ResourceSet{Exact: new(string(basinName))},
+			Streams: &s2.ResourceSet{Prefix: new("tenant/")},
 			Ops:     []string{s2.OperationCreateStream, s2.OperationListStreams},
 		},
 		AutoPrefixStreams: true,
@@ -727,7 +727,7 @@ func TestAccessToken_BasinPrefixScope_Allowed(t *testing.T) {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins: &s2.ResourceSet{Prefix: s2.Ptr("testscope-")},
+			Basins: &s2.ResourceSet{Prefix: new("testscope-")},
 			Ops:    []string{s2.OperationCreateBasin, s2.OperationCreateStream},
 		},
 	})
@@ -763,7 +763,7 @@ func TestAccessToken_BasinPrefixScope_Denied(t *testing.T) {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins: &s2.ResourceSet{Prefix: s2.Ptr("allowed-")},
+			Basins: &s2.ResourceSet{Prefix: new("allowed-")},
 			Ops:    []string{s2.OperationCreateBasin},
 		},
 	})
@@ -830,7 +830,7 @@ func TestAccessToken_EscalationDenied(t *testing.T) {
 		ID: tokenID1,
 		Scope: s2.AccessTokenScope{
 			Ops:          []string{s2.OperationListBasins, s2.OperationIssueAccessToken},
-			AccessTokens: &s2.ResourceSet{Prefix: s2.Ptr("")},
+			AccessTokens: &s2.ResourceSet{Prefix: new("")},
 		},
 	})
 	if err != nil {
@@ -917,8 +917,8 @@ func TestAccessToken_CrossBasinDenied(t *testing.T) {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: tokenID,
 		Scope: s2.AccessTokenScope{
-			Basins:  &s2.ResourceSet{Exact: s2.Ptr(string(basinA))},
-			Streams: &s2.ResourceSet{Prefix: s2.Ptr("")},
+			Basins:  &s2.ResourceSet{Exact: new(string(basinA))},
+			Streams: &s2.ResourceSet{Prefix: new("")},
 			Ops:     []string{s2.OperationCreateStream},
 		},
 	})

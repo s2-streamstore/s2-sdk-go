@@ -21,8 +21,8 @@ func main() {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: "demo-token",
 		Scope: s2.AccessTokenScope{
-			Basins:  &s2.ResourceSet{Exact: s2.String("hello-world")},
-			Streams: &s2.ResourceSet{Prefix: s2.String("example-")},
+			Basins:  &s2.ResourceSet{Exact: new("hello-world")},
+			Streams: &s2.ResourceSet{Prefix: new("example-")},
 			Ops: []string{
 				s2.OperationAppend,
 				s2.OperationRead,

@@ -262,7 +262,7 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 			} else {
 				remaining = baseCount - recordsRead
 			}
-			opts.Count = Uint64(remaining)
+			opts.Count = &remaining
 		}
 		if r.baseOpts.Bytes != nil {
 			baseBytes := *r.baseOpts.Bytes
@@ -272,7 +272,7 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 			} else {
 				remaining = baseBytes - bytesRead
 			}
-			opts.Bytes = Uint64(remaining)
+			opts.Bytes = &remaining
 		}
 		// A resumed request sends the wait left on the wait clock. The
 		// clock starts at the first record or heartbeat, and restarts on
@@ -287,7 +287,7 @@ func (r *streamReader) buildAttemptOptions(plannedDelay time.Duration) *ReadOpti
 					waitSecs -= uint32(elapsedSecs)
 				}
 			}
-			opts.Wait = Uint32(waitSecs)
+			opts.Wait = &waitSecs
 		}
 	}
 

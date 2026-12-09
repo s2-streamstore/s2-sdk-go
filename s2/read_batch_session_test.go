@@ -69,7 +69,7 @@ func TestReadBatchSessionReturnsServerBatches(t *testing.T) {
 	body.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 3}))
 	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 3}, {SeqNum: 4}}, &pb.StreamPosition{SeqNum: 5, Timestamp: 7}))
 	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
-	session, err := newFrameServedStreamClient(rt).ReadBatchSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0), Count: Uint64(5)})
+	session, err := newFrameServedStreamClient(rt).ReadBatchSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0), Count: new(uint64(5))})
 	if err != nil {
 		t.Fatal(err)
 	}

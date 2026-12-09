@@ -148,8 +148,8 @@ func TestAppendSession_RetryAfterSendError(t *testing.T) {
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       2,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}
 
@@ -222,8 +222,8 @@ func TestAppendSession_MaxAttemptsExhausted(t *testing.T) {
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       1,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}
 
@@ -279,8 +279,8 @@ func TestAppendSession_CloseDrainsInflight(t *testing.T) {
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       2,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}
 
@@ -368,8 +368,8 @@ func TestAppendSession_CloseRejectsNewSubmits(t *testing.T) {
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       2,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}
 
@@ -401,8 +401,8 @@ func TestAppendSession_CloseRejectsLateReservedEnqueue(t *testing.T) {
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       2,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}
 
@@ -488,8 +488,8 @@ func TestAppendSession_CloseDuringRetry(t *testing.T) {
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       3,
-		MinBaseDelay:      Ptr(10 * time.Millisecond),
-		MaxBaseDelay:      Ptr(10 * time.Millisecond),
+		MinBaseDelay:      new(10 * time.Millisecond),
+		MaxBaseDelay:      new(10 * time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}
 
@@ -561,8 +561,8 @@ func TestAppendSession_NoSideEffectsWithMatchSeqNumDoesNotRetryWhenEffectSignall
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       3,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
 	}
 
@@ -587,7 +587,7 @@ func TestAppendSession_NoSideEffectsWithMatchSeqNumDoesNotRetryWhenEffectSignall
 
 	future, err := session.submitAsync(&AppendInput{
 		Records:     []AppendRecord{{Body: []byte("x")}},
-		MatchSeqNum: Uint64(0),
+		MatchSeqNum: new(uint64(0)),
 	})
 	if err != nil {
 		t.Fatalf("submit failed: %v", err)
@@ -622,8 +622,8 @@ func TestAppendSession_NoSideEffectsRetriesWhenEffectNotSignalled(t *testing.T) 
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       3,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
 	}
 
@@ -651,7 +651,7 @@ func TestAppendSession_NoSideEffectsRetriesWhenEffectNotSignalled(t *testing.T) 
 
 	future, err := session.submitAsync(&AppendInput{
 		Records:     []AppendRecord{{Body: []byte("x")}},
-		MatchSeqNum: Uint64(0),
+		MatchSeqNum: new(uint64(0)),
 	})
 	if err != nil {
 		t.Fatalf("submit failed: %v", err)
@@ -694,7 +694,7 @@ func TestAppendSession_AbortFailsSentBatchWithAbortedError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	retryCfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	retryCfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 	stream := newTestStreamClientForAppend(retryCfg)
 	writeSignal := make(chan struct{}, 1)
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
@@ -751,8 +751,8 @@ func TestAppendSessionNoSideEffectsRetriesDefiniteErrorWithPipelinedBatches(t *t
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       3,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
 	}
 
@@ -774,7 +774,7 @@ func TestAppendSessionNoSideEffectsRetriesDefiniteErrorWithPipelinedBatches(t *t
 
 	tickets := make([]*Ticket, 0, 2)
 	for _, input := range []*AppendInput{
-		{Records: []AppendRecord{{Body: []byte("head")}}, MatchSeqNum: Uint64(0)},
+		{Records: []AppendRecord{{Body: []byte("head")}}, MatchSeqNum: new(uint64(0))},
 		{Records: []AppendRecord{{Body: []byte("tail")}}},
 	} {
 		future, err := session.submitAsync(input)
@@ -823,8 +823,8 @@ func TestAppendSession_HandleSessionErrorIsIdempotentAcrossConcurrentCalls(t *te
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       5,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}
 
@@ -890,8 +890,8 @@ func TestAppendSession_IgnoresTimeoutAfterTransportFailure(t *testing.T) {
 		t.Run(string(policy), func(t *testing.T) {
 			session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
 				MaxAttempts:       3,
-				MinBaseDelay:      Ptr(time.Millisecond),
-				MaxBaseDelay:      Ptr(time.Millisecond),
+				MinBaseDelay:      new(time.Millisecond),
+				MaxBaseDelay:      new(time.Millisecond),
 				AppendRetryPolicy: policy,
 			}, 1)
 
@@ -922,8 +922,8 @@ func TestAppendSession_WriteUnblockedByTerminalErrorUsesServerError(t *testing.T
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       5,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}
 
@@ -1010,8 +1010,8 @@ func TestAppendSession_PersistentDrainExhaustsRetries(t *testing.T) {
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       3,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}
 	stream := newTestStreamClientForAppend(retryCfg)
@@ -1053,8 +1053,8 @@ func TestAppendSession_NoSideEffectsRetriesRefusedConnection(t *testing.T) {
 
 	retryCfg := &RetryConfig{
 		MaxAttempts:       2,
-		MinBaseDelay:      Ptr(time.Millisecond),
-		MaxBaseDelay:      Ptr(time.Millisecond),
+		MinBaseDelay:      new(time.Millisecond),
+		MaxBaseDelay:      new(time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
 	}
 	stream := newTestStreamClientForAppend(retryCfg)
@@ -1160,8 +1160,8 @@ func TestAppendSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 
 			retryCfg := &RetryConfig{
 				MaxAttempts:       3,
-				MinBaseDelay:      Ptr(time.Millisecond),
-				MaxBaseDelay:      Ptr(time.Millisecond),
+				MinBaseDelay:      new(time.Millisecond),
+				MaxBaseDelay:      new(time.Millisecond),
 				AppendRetryPolicy: AppendRetryPolicyAll,
 			}
 			basin := &BasinClient{
@@ -1202,7 +1202,7 @@ func TestAppendSession_OverlappingAckIsProtocolError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 	stream := newTestStreamClientForAppend(retryCfg)
 	writes := make(chan struct{}, 4)
 	transports := make(chan *transportAppendSession, 1)
@@ -1258,7 +1258,7 @@ func TestAppendSessionUploadStallTimesOut(t *testing.T) {
 	})
 	stream := newFrameServedStreamClient(rt)
 	stream.basinClient.requestTimeout = 50 * time.Millisecond
-	cfg := &RetryConfig{MaxAttempts: 1, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	cfg := &RetryConfig{MaxAttempts: 1, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 
 	session, err := withRetry(t, stream, cfg).AppendSession(context.Background(), nil)
 	if err != nil {
@@ -1329,8 +1329,8 @@ func TestAppendSessionPreSendTimeoutRetriesUnderNoSideEffects(t *testing.T) {
 		stream.basinClient.requestTimeout = requestTimeout
 		cfg := &RetryConfig{
 			MaxAttempts:       2,
-			MinBaseDelay:      Ptr(time.Millisecond),
-			MaxBaseDelay:      Ptr(time.Millisecond),
+			MinBaseDelay:      new(time.Millisecond),
+			MaxBaseDelay:      new(time.Millisecond),
 			AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1380,7 +1380,7 @@ func (w *stallAfterFirstWrite) Close() error {
 
 func TestAppendSessionUploadStallTimesOutAfterEarlierAck(t *testing.T) {
 	const requestTimeout = 100 * time.Millisecond
-	cfg := &RetryConfig{MaxAttempts: 1, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	cfg := &RetryConfig{MaxAttempts: 1, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 	stream := newTestStreamClientForAppend(cfg)
 	stream.basinClient.requestTimeout = requestTimeout
 	writer := &stallAfterFirstWrite{firstDone: make(chan struct{}), closed: make(chan struct{})}
@@ -1439,7 +1439,7 @@ func TestAppendSessionAckTimerTimesOldestBatch(t *testing.T) {
 
 func testAppendSessionAckTimerTimesOldestBatch(t *testing.T) {
 	const requestTimeout = 400 * time.Millisecond
-	cfg := &RetryConfig{MaxAttempts: 1, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	cfg := &RetryConfig{MaxAttempts: 1, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 	stream := newTestStreamClientForAppend(cfg)
 	stream.basinClient.requestTimeout = requestTimeout
 	writes := make(chan struct{}, 3)
@@ -1506,7 +1506,7 @@ func testAppendSessionAckTimerTimesOldestBatch(t *testing.T) {
 func TestAppendSession_WriteToEndedRequestRetries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)})
 	requests := 0
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		requests++
@@ -1542,7 +1542,7 @@ func TestAppendSession_WriteToEndedRequestRetries(t *testing.T) {
 
 // spec: r1 A8c
 func TestAppendSession_AbortClosesOnUnsentBatch(t *testing.T) {
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(10 * time.Second), MaxBaseDelay: Ptr(10 * time.Second)})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: new(10 * time.Second), MaxBaseDelay: new(10 * time.Second)})
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return nil, &ServerError{Status: 503, Code: "unavailable", Message: "try later"}
 	}
@@ -1590,7 +1590,7 @@ func TestAppendSession_AbortClosesOnUnsentBatch(t *testing.T) {
 func TestAppendSession_IndefiniteOutcomeNamesTheSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)})
 	requests := 0
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		requests++
@@ -1639,7 +1639,7 @@ func TestAppendRejectsInvalidAcks(t *testing.T) {
 		input *AppendInput
 	}{
 		"missing tail":             {&pb.AppendAck{Start: pos(0, 0), End: pos(1, 0)}, &AppendInput{Records: []AppendRecord{{}}}},
-		"wrong match_seq_num":      {&pb.AppendAck{Start: pos(4, 0), End: pos(5, 0), Tail: pos(5, 0)}, &AppendInput{Records: []AppendRecord{{}}, MatchSeqNum: Uint64(3)}},
+		"wrong match_seq_num":      {&pb.AppendAck{Start: pos(4, 0), End: pos(5, 0), Tail: pos(5, 0)}, &AppendInput{Records: []AppendRecord{{}}, MatchSeqNum: new(uint64(3))}},
 		"tail before end":          {&pb.AppendAck{Start: pos(0, 0), End: pos(2, 0), Tail: pos(1, 0)}, &AppendInput{Records: []AppendRecord{{}, {}}}},
 		"one record, two times":    {&pb.AppendAck{Start: pos(0, 1), End: pos(1, 2), Tail: pos(1, 2)}, &AppendInput{Records: []AppendRecord{{}}}},
 		"end before start time":    {&pb.AppendAck{Start: pos(0, 5), End: pos(2, 4), Tail: pos(2, 4)}, &AppendInput{Records: []AppendRecord{{}, {}}}},

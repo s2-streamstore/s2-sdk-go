@@ -41,7 +41,7 @@ func TestSDKLogsAtDebugOnly(t *testing.T) {
 	unavailable := roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"try later"}`), nil
 	})
-	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 
 	// A unary call that retries, then fails.
 	client := newTestClient(t, &ClientOptions{
@@ -125,7 +125,7 @@ func TestSDKLogsNothingWithoutLogger(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: unavailable},
-		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	client.streamingClient = &http.Client{Transport: unavailable}
 	stream := client.Basin("my-basin").Stream("s")
@@ -169,7 +169,7 @@ func TestSecretsStayOutOfLogsAndErrors(t *testing.T) {
 	client, err := New(token, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: unavailable},
-		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 		Logger:      logger,
 	})
 	if err != nil {

@@ -156,7 +156,7 @@ func TestAppendSessionStalledErrorBodyKeepsItsStatus(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:      &Endpoints{Account: server.URL, Basin: server.URL},
 		RequestTimeout: 300 * time.Millisecond,
-		RetryConfig:    &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		RetryConfig:    &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	defer client.Close()
 

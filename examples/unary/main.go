@@ -38,7 +38,7 @@ func main() {
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(ack.Start.SeqNum),
-		Count: s2.Uint64(5),
+		Count: new(uint64(5)),
 	})
 	if err != nil {
 		log.Fatalf("read failed: %v", err)

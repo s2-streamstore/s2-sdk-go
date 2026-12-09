@@ -74,7 +74,7 @@ func TestClientCloseAbortsWhatIsRunning(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: rt},
-		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Hour), MaxBaseDelay: Ptr(time.Hour)},
+		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Hour), MaxBaseDelay: new(time.Hour)},
 	})
 	client.streamingClient = &http.Client{Transport: rt}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

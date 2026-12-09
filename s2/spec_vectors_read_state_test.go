@@ -80,7 +80,7 @@ func TestSpecVectorsReadState(t *testing.T) {
 		server := newReadStateServer(c.expectedRequests())
 		client := newTestClient(t, &ClientOptions{
 			HTTPClient:  &http.Client{Transport: server},
-			RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+			RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 		})
 		client.streamingClient = &http.Client{Transport: server}
 
@@ -137,16 +137,16 @@ func (c readStateVector) readOptions(t *testing.T) *ReadOptions {
 	}
 	if stop := c.Stop; stop != nil {
 		if v := stop.Count; v != nil {
-			opts.Count = Uint64(v.uint64Value(t))
+			opts.Count = new(v.uint64Value(t))
 		}
 		if v := stop.Bytes; v != nil {
-			opts.Bytes = Uint64(v.uint64Value(t))
+			opts.Bytes = new(v.uint64Value(t))
 		}
 		if v := stop.Until; v != nil {
-			opts.Until = Uint64(v.uint64Value(t))
+			opts.Until = new(v.uint64Value(t))
 		}
 		if v := stop.Wait; v != nil {
-			opts.Wait = Uint32(uint32(v.uintValue(t, "wait", 32, true)))
+			opts.Wait = new(uint32(v.uintValue(t, "wait", 32, true)))
 		}
 	}
 	return opts

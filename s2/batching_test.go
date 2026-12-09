@@ -171,7 +171,7 @@ func TestBatchingErrorsNameTheOperation(t *testing.T) {
 // spec: r1 A5c
 func TestBatchAccumulator(t *testing.T) {
 	// Two 9-byte records leave 7 bytes, too few for any record.
-	acc, err := NewBatchAccumulator(&BatchingOptions{MaxBatchBytes: 25, MatchSeqNum: Ptr(uint64(5))})
+	acc, err := NewBatchAccumulator(&BatchingOptions{MaxBatchBytes: 25, MatchSeqNum: new(uint64(5))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestBatchAccumulator(t *testing.T) {
 
 // spec: r1 C10
 func TestBatchIterKeepsMatchSeqNumFromWhenCalled(t *testing.T) {
-	opts := &BatchingOptions{MatchSeqNum: Ptr(uint64(5))}
+	opts := &BatchingOptions{MatchSeqNum: new(uint64(5))}
 	batches, err := BatchIter(slices.Values([]AppendRecord{{Body: []byte("x")}}), opts)
 	if err != nil {
 		t.Fatal(err)
@@ -246,7 +246,7 @@ func TestMinRecordMeteredBytesIsTheSmallestRecord(t *testing.T) {
 
 // spec: r1 A5c
 func TestSyncBatchingIgnoresLinger(t *testing.T) {
-	opts := &BatchingOptions{Linger: Ptr(-time.Millisecond)}
+	opts := &BatchingOptions{Linger: new(-time.Millisecond)}
 	if _, err := NewBatchAccumulator(opts); err != nil {
 		t.Errorf("NewBatchAccumulator: %v", err)
 	}

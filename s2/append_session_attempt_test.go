@@ -132,7 +132,7 @@ func TestAppendSessionFlush(t *testing.T) {
 	t.Run("fails with the session's failure", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(10 * time.Second), MaxBaseDelay: Ptr(10 * time.Second)})
+		stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: new(10 * time.Second), MaxBaseDelay: new(10 * time.Second)})
 		// The request fails to open, so the batch is never sent.
 		stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 			return nil, &ServerError{Status: 503, Code: "unavailable", Message: "try later"}
@@ -279,7 +279,7 @@ func TestAppendSession_ErrorAfterCloseWithNothingPendingClosesCleanly(t *testing
 func TestAppendSession_SessionClosedOutcomeCountsAttemptsOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(50 * time.Millisecond), MaxBaseDelay: Ptr(50 * time.Millisecond)}
+	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(50 * time.Millisecond), MaxBaseDelay: new(50 * time.Millisecond)}
 	stream := newTestStreamClientForAppend(retryCfg)
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return nil, &ServerError{Status: 503, Code: "unavailable", Message: "try later"}
