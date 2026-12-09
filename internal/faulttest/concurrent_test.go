@@ -110,6 +110,7 @@ func (s concurrentTrace) validate() error {
 	return nil
 }
 
+// spec: r1 E3, E4, E5
 func TestConcurrent(t *testing.T) {
 	checker := checkerBinary(t)
 	lite := newLite(t)
@@ -298,8 +299,14 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 	}
 	p.mu.Lock()
 	for id, op := range p.ops {
-		if (op.Fault != "" || len(op.Reads) > 0) && !p.fired[id] {
+		if (op.Fault != "" || len(op.Reads) > 0) && p.fired[id] == 0 {
 			t.Errorf("op %d: planned fault was not injected", id)
+		}
+		// A lost ACK must not be retried under AppendRetryPolicyNoSideEffects,
+		// and a rejected request must be retried once.
+		want := map[string]int{afterCommit: 1, beforeCommit: 2}[op.Fault]
+		if want > 0 && p.attempts[id] != want {
+			t.Errorf("op %d (%s): %d attempts, want %d", id, op.Fault, p.attempts[id], want)
 		}
 	}
 	p.mu.Unlock()

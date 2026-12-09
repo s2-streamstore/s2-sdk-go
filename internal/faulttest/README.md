@@ -42,21 +42,27 @@ SDK's error has no side effects, so a wrongly classified failure shows up as
 records the history can't explain. Each acknowledged range must also hold its
 records, and every planned fault must fire.
 
-Build the checker at the revision CI uses (`verificationRevision` in
-`history_test.go`):
+Build the checker at the s2-verification revision that the `fault-tests` job
+in `.github/workflows/ci.yml` checks out:
 
 ```sh
 git clone https://github.com/s2-streamstore/s2-verification /tmp/s2-verification
-git -C /tmp/s2-verification checkout 91289f065554013827e8375e2e61df65f2898e59
+git -C /tmp/s2-verification checkout <revision>
 (cd /tmp/s2-verification/golang/s2-porcupine && go build -o /tmp/s2-porcupine .)
 export S2_PORCUPINE=/tmp/s2-porcupine
 go test . -run '^$' -fuzz '^FuzzConcurrent$' -fuzztime=30s -parallel=1
 ```
 
 A concurrent failure keeps `trace.json`, `history.jsonl` and the checker's
-visualization. Replay the trace with `S2_CONCURRENT_TRACE`, or recheck the
-history with `$S2_PORCUPINE -file=history.jsonl`. A trace repeats the inputs
-and faults; Lite's timing and goroutine scheduling can vary.
+visualization. Replay the trace, or recheck the history:
+
+```sh
+S2_CONCURRENT_TRACE=/path/to/trace.json go test . -run '^TestConcurrent$' -count=1
+$S2_PORCUPINE -file=/path/to/history.jsonl
+```
+
+A trace repeats the inputs and faults; Lite's timing and goroutine scheduling
+can vary.
 
 Tests requiring a binary skip when it is unset. CI supplies the required
 binaries and runs the race detector. `S2_FAULT_OUTPUT` chooses the
