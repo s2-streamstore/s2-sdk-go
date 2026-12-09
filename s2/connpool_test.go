@@ -1498,10 +1498,6 @@ func TestStreamingTransportRefusedReservationKeepsIdleClock(t *testing.T) {
 	})
 }
 
-// The SDK's transport adds no Accept-Encoding of its own, so with compression
-// off the server sends responses and session frames uncompressed instead of
-// gzipped, which costs CPU on both ends.
-//
 // spec: r1 C6
 func TestStreamingTransportDoesNotAdvertiseGzip(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
