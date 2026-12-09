@@ -60,6 +60,18 @@ func newLite(t testing.TB) *liteProcess {
 	return lite
 }
 
+// fuzzLite starts Lite in the fuzz coordinator and shares it with workers,
+// which may exit without cleanup.
+func fuzzLite(f *testing.F) string {
+	const key = "S2_FAULT_FUZZ_ENDPOINT"
+	if endpoint := os.Getenv(key); endpoint != "" {
+		return endpoint
+	}
+	lite := newLite(f)
+	f.Setenv(key, lite.endpoint)
+	return lite.endpoint
+}
+
 func (p *liteProcess) start() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -149,6 +161,11 @@ func provision(t *testing.T, endpoint string) (string, string) {
 
 func testClient(t testing.TB, endpoint string, compression s2.CompressionType) *s2.Client {
 	t.Helper()
+	return newClient(t, endpoint, compression, s2.AppendRetryPolicyNoSideEffects)
+}
+
+func newClient(t testing.TB, endpoint string, compression s2.CompressionType, policy s2.AppendRetryPolicy) *s2.Client {
+	t.Helper()
 	token := os.Getenv("S2_FAULT_ACCESS_TOKEN")
 	if token == "" {
 		token = "test"
@@ -156,7 +173,7 @@ func testClient(t testing.TB, endpoint string, compression s2.CompressionType) *
 	client, err := s2.New(token, &s2.ClientOptions{
 		Endpoints:   &s2.Endpoints{Account: endpoint, Basin: endpoint},
 		Compression: compression, RequestTimeout: 3 * time.Second,
-		RetryConfig: &s2.RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: s2.AppendRetryPolicyNoSideEffects},
+		RetryConfig: &s2.RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: policy},
 	})
 	if err != nil {
 		t.Fatalf("new client: %v", err)
