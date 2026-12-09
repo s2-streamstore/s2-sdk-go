@@ -26,9 +26,9 @@ func TestReconfigureSendsOnlyChangedFields(t *testing.T) {
 	streamConfig, err := client.Basin("my-basin").Streams.Reconfigure(ctx, ReconfigureStreamArgs{
 		Stream: "s",
 		Config: StreamReconfiguration{
-			RetentionPolicy:   &RetentionPolicy{Age: Uint64(100)},
+			RetentionPolicy:   &RetentionPolicy{Age: new(uint64(100))},
 			ClearStorageClass: true,
-			Timestamping:      &TimestampingReconfiguration{ClearMode: true, Uncapped: Bool(true)},
+			Timestamping:      &TimestampingReconfiguration{ClearMode: true, Uncapped: new(true)},
 		},
 	})
 	if err != nil {
@@ -43,7 +43,7 @@ func TestReconfigureSendsOnlyChangedFields(t *testing.T) {
 	basinConfig, err := client.Basins.Reconfigure(ctx, ReconfigureBasinArgs{
 		Basin: "my-basin",
 		Config: BasinReconfiguration{
-			CreateStreamOnRead:        Bool(true),
+			CreateStreamOnRead:        new(true),
 			ClearCreateStreamOnAppend: true,
 			ClearDefaultStreamConfig:  true,
 		},
@@ -59,9 +59,9 @@ func TestReconfigureSendsOnlyChangedFields(t *testing.T) {
 	if _, err := client.Basins.Reconfigure(ctx, ReconfigureBasinArgs{
 		Basin: "my-basin",
 		Config: BasinReconfiguration{
-			CreateStreamOnAppend:      Bool(true),
+			CreateStreamOnAppend:      new(true),
 			ClearCreateStreamOnAppend: true,
-			CreateStreamOnRead:        Bool(true),
+			CreateStreamOnRead:        new(true),
 			ClearCreateStreamOnRead:   true,
 		},
 	}); err != nil {
@@ -99,14 +99,14 @@ func TestListReturnsOnePageAsSent(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints, HTTPClient: &http.Client{Transport: rt}})
 	ctx := context.Background()
 
-	basins, err := client.Basins.List(ctx, &ListBasinsArgs{Prefix: "p", StartAfter: "m", Limit: Ptr(2)})
+	basins, err := client.Basins.List(ctx, &ListBasinsArgs{Prefix: "p", StartAfter: "m", Limit: new(2)})
 	if err != nil {
 		t.Fatalf("list basins: %v", err)
 	}
 	if len(basins.Basins) != 2 || basins.Basins[0].Name != "a" || basins.Basins[1].Name != "b" || basins.Basins[1].DeletedAt == nil || !basins.HasMore {
 		t.Fatalf("got basins %+v, want the page as sent", basins)
 	}
-	streams, err := client.Basin("my-basin").Streams.List(ctx, &ListStreamsArgs{Prefix: "p", StartAfter: "m", Limit: Ptr(2)})
+	streams, err := client.Basin("my-basin").Streams.List(ctx, &ListStreamsArgs{Prefix: "p", StartAfter: "m", Limit: new(2)})
 	if err != nil {
 		t.Fatalf("list streams: %v", err)
 	}

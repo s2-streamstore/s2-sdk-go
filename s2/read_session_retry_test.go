@@ -18,10 +18,10 @@ func TestReadSessionBuildAttemptOptions_AdjustsLimits(t *testing.T) {
 	now := time.Now()
 	r := &streamReader{
 		baseOpts: &ReadOptions{
-			Count: Uint64(baseCount),
-			Bytes: Uint64(baseBytes),
-			Wait:  Uint32(baseWait),
-			Until: Uint64(baseUntil),
+			Count: &baseCount,
+			Bytes: &baseBytes,
+			Wait:  &baseWait,
+			Until: new(baseUntil),
 		},
 		recordsRead: 4,
 		bytesRead:   40,
@@ -56,7 +56,7 @@ func TestReadSessionBuildAttemptOptions_DoesNotOverSubtract(t *testing.T) {
 	baseCount := uint64(5)
 	r := &streamReader{
 		baseOpts: &ReadOptions{
-			Count: Uint64(baseCount),
+			Count: &baseCount,
 		},
 		recordsRead: 3,
 	}
@@ -145,7 +145,7 @@ func TestReadSessionMaxAttempts(t *testing.T) {
 	basinClient := &BasinClient{
 		baseURL:     "http://example.com/v1",
 		accessToken: "token",
-		retryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		retryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	}
 	basinClient.client = &Client{
 		streamingClient: &http.Client{Transport: rt},
@@ -155,7 +155,7 @@ func TestReadSessionMaxAttempts(t *testing.T) {
 		basinClient: basinClient,
 	}
 
-	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Count: Uint64(1)})
+	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Count: new(uint64(1))})
 	if err != nil {
 		t.Fatalf("failed to open read session: %v", err)
 	}

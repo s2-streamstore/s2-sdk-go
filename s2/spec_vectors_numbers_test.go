@@ -118,9 +118,9 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			attempts := int(c.Value.intValue(t, "RetryConfig.MaxAttempts", 64, want == outcomeValid))
 			construct(&ClientOptions{RetryConfig: &RetryConfig{MaxAttempts: attempts}})
 		case "client.min_base_delay":
-			construct(&ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: Ptr(c.Millis.millis(t)), MaxBaseDelay: Ptr(time.Second)}})
+			construct(&ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: new(c.Millis.millis(t)), MaxBaseDelay: new(time.Second)}})
 		case "client.max_base_delay":
-			construct(&ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: Ptr(time.Duration(0)), MaxBaseDelay: Ptr(c.Millis.millis(t))}})
+			construct(&ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: new(time.Duration(0)), MaxBaseDelay: new(c.Millis.millis(t))}})
 
 		case "session.max_unacked_bytes":
 			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: c.Value.uint64Value(t)})

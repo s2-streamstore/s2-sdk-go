@@ -21,7 +21,7 @@ func ExampleStreamClient_ReadSession() {
 
 	session, err := stream.ReadSession(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0), // Start from beginning
-		Wait:  s2.Uint32(10),        // Wait up to 10s for new records
+		Wait:  new(uint32(10)),      // Wait up to 10s for new records
 	})
 	if err != nil {
 		log.Fatalf("open read session: %v", err)
@@ -112,7 +112,7 @@ func ExampleProducer() {
 	defer cancel()
 
 	producer, err := stream.Producer(ctx, &s2.ProducerOptions{
-		Linger:          s2.Ptr(100 * time.Millisecond),
+		Linger:          new(100 * time.Millisecond),
 		MaxBatchRecords: 500,
 	})
 	if err != nil {
@@ -186,9 +186,9 @@ func ExampleBasinsClient_Create() {
 	info, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: "my-new-basin",
 		Config: &s2.BasinConfig{
-			StreamCipher: s2.Ptr(s2.EncryptionAlgorithmAes256Gcm),
+			StreamCipher: new(s2.EncryptionAlgorithmAes256Gcm),
 			DefaultStreamConfig: &s2.StreamConfig{
-				StorageClass: s2.Ptr("standard"),
+				StorageClass: new("standard"),
 			},
 		},
 	})
@@ -208,7 +208,7 @@ func ExampleBasinsClient_List() {
 
 	resp, err := client.Basins.List(ctx, &s2.ListBasinsArgs{
 		Prefix: "my-",
-		Limit:  s2.Ptr(10),
+		Limit:  new(10),
 	})
 	if err != nil {
 		log.Fatalf("list basins: %v", err)
@@ -267,7 +267,7 @@ func ExampleBasinsClient_Reconfigure() {
 	config, err := client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
 		Basin: "my-basin",
 		Config: s2.BasinReconfiguration{
-			CreateStreamOnAppend: s2.Ptr(true),
+			CreateStreamOnAppend: new(true),
 		},
 	})
 	if err != nil {
@@ -302,9 +302,9 @@ func ExampleStreamsClient_Create() {
 	info, err := basin.Streams.Create(ctx, s2.CreateStreamArgs{
 		Stream: "my-stream",
 		Config: &s2.StreamConfig{
-			StorageClass: s2.Ptr("express"),
+			StorageClass: new("express"),
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr(uint64(86400 * 7)), // 7 days
+				Age: new(uint64(86400 * 7)), // 7 days
 			},
 		},
 	})
@@ -325,7 +325,7 @@ func ExampleStreamsClient_List() {
 
 	resp, err := basin.Streams.List(ctx, &s2.ListStreamsArgs{
 		Prefix: "events-",
-		Limit:  s2.Ptr(10),
+		Limit:  new(10),
 	})
 	if err != nil {
 		log.Fatalf("list streams: %v", err)
@@ -381,7 +381,7 @@ func ExampleStreamsClient_Reconfigure() {
 		Stream: "my-stream",
 		Config: s2.StreamReconfiguration{
 			RetentionPolicy: &s2.RetentionPolicy{
-				Age: s2.Ptr(uint64(86400 * 30)),
+				Age: new(uint64(86400 * 30)),
 			},
 		},
 	})
@@ -471,7 +471,7 @@ func ExampleStreamClient_Append_streamConfig() {
 	// Applied only if the basin has create-on-append enabled and an append creates the stream.
 	stream, err := client.Basin("my-basin").StreamWithOptions("my-stream", &s2.StreamOptions{
 		StreamConfig: &s2.StreamConfig{
-			RetentionPolicy: &s2.RetentionPolicy{Age: s2.Uint64(3600)},
+			RetentionPolicy: &s2.RetentionPolicy{Age: new(uint64(3600))},
 		},
 	})
 	if err != nil {
@@ -501,7 +501,7 @@ func ExampleStreamClient_Read() {
 
 	batch, err := stream.Read(ctx, &s2.ReadOptions{
 		Start: s2.ReadFromSeqNum(0),
-		Count: s2.Uint64(100),
+		Count: new(uint64(100)),
 	})
 	if err != nil {
 		log.Fatalf("read: %v", err)
@@ -565,7 +565,7 @@ func ExampleAccessTokensClient_Issue() {
 	resp, err := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: "my-service-token",
 		Scope: s2.AccessTokenScope{
-			Basins: &s2.ResourceSet{Prefix: s2.Ptr("my-")},
+			Basins: &s2.ResourceSet{Prefix: new("my-")},
 			OpGroups: &s2.PermittedOperationGroups{
 				Stream: &s2.ReadWritePermissions{Read: true, Write: true},
 			},
@@ -587,7 +587,7 @@ func ExampleAccessTokensClient_List() {
 
 	resp, err := client.AccessTokens.List(ctx, &s2.ListAccessTokensArgs{
 		Prefix: "my-",
-		Limit:  s2.Ptr(10),
+		Limit:  new(10),
 	})
 	if err != nil {
 		log.Fatalf("list access tokens: %v", err)

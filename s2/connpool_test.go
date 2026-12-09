@@ -965,8 +965,8 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 			},
 			RetryConfig: &RetryConfig{
 				MaxAttempts:       2,
-				MinBaseDelay:      Ptr(time.Millisecond),
-				MaxBaseDelay:      Ptr(time.Millisecond),
+				MinBaseDelay:      new(time.Millisecond),
+				MaxBaseDelay:      new(time.Millisecond),
 				AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
 			},
 		})
@@ -1149,8 +1149,8 @@ func TestStreamingTransportDoesNotWaitOnStalledWrite(t *testing.T) {
 		RequestTimeout: 100 * time.Millisecond,
 		RetryConfig: &RetryConfig{
 			MaxAttempts:  2,
-			MinBaseDelay: Ptr(time.Millisecond),
-			MaxBaseDelay: Ptr(time.Millisecond),
+			MinBaseDelay: new(time.Millisecond),
+			MaxBaseDelay: new(time.Millisecond),
 		},
 	})
 	if err != nil {

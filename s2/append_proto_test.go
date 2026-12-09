@@ -19,12 +19,12 @@ func TestConvertAppendInputToProto(t *testing.T) {
 		{
 			name: "mixed records",
 			input: &AppendInput{
-				MatchSeqNum:  Uint64(0),
-				FencingToken: String(""),
+				MatchSeqNum:  new(uint64(0)),
+				FencingToken: new(""),
 				Records: []AppendRecord{
-					{Timestamp: Uint64(0), Headers: []Header{{Value: []byte("fence")}}, Body: []byte("token")},
+					{Timestamp: new(uint64(0)), Headers: []Header{{Value: []byte("fence")}}, Body: []byte("token")},
 					{Body: []byte{}, Headers: []Header{}},
-					{Timestamp: Uint64(123), Headers: []Header{
+					{Timestamp: new(uint64(123)), Headers: []Header{
 						{Name: []byte("first"), Value: []byte{0, 255}},
 						{Name: []byte("second"), Value: []byte{}},
 					}, Body: []byte{128, 0, 255}},
@@ -32,12 +32,12 @@ func TestConvertAppendInputToProto(t *testing.T) {
 				},
 			},
 			want: &pb.AppendInput{
-				MatchSeqNum:  Uint64(0),
-				FencingToken: String(""),
+				MatchSeqNum:  new(uint64(0)),
+				FencingToken: new(""),
 				Records: []*pb.AppendRecord{
-					{Timestamp: Uint64(0), Headers: []*pb.Header{{Value: []byte("fence")}}, Body: []byte("token")},
+					{Timestamp: new(uint64(0)), Headers: []*pb.Header{{Value: []byte("fence")}}, Body: []byte("token")},
 					{},
-					{Timestamp: Uint64(123), Headers: []*pb.Header{
+					{Timestamp: new(uint64(123)), Headers: []*pb.Header{
 						{Name: []byte("first"), Value: []byte{0, 255}},
 						{Name: []byte("second"), Value: []byte{}},
 					}, Body: []byte{128, 0, 255}},

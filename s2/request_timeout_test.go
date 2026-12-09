@@ -75,7 +75,7 @@ var unaryCalls = map[string]func(context.Context, *Client) error{
 		return err
 	},
 	"read": func(ctx context.Context, c *Client) error {
-		_, err := c.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Count: Ptr(uint64(1))})
+		_, err := c.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Count: new(uint64(1))})
 		return err
 	},
 	"metrics": func(ctx context.Context, c *Client) error {
@@ -121,7 +121,7 @@ func readSessionToEnd(t *testing.T, client *Client) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	session, err := client.Basin("my-basin").Stream("s").ReadSession(ctx, &ReadOptions{Start: ReadFromSeqNum(0), Wait: Ptr(uint32(0))})
+	session, err := client.Basin("my-basin").Stream("s").ReadSession(ctx, &ReadOptions{Start: ReadFromSeqNum(0), Wait: new(uint32(0))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestUnaryReadWithWaitExtendsRequestTimeout(t *testing.T) {
 		RequestTimeout: 100 * time.Millisecond,
 		RetryConfig:    &RetryConfig{MaxAttempts: 1},
 	})
-	_, err := client.Basin("my-basin").Stream("s").Read(context.Background(), &ReadOptions{Count: Ptr(uint64(1)), Wait: Ptr(uint32(1))})
+	_, err := client.Basin("my-basin").Stream("s").Read(context.Background(), &ReadOptions{Count: new(uint64(1)), Wait: new(uint32(1))})
 	if err != nil {
 		t.Fatalf("read with wait: %v", err)
 	}

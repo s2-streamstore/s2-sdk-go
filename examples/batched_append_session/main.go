@@ -25,7 +25,7 @@ func main() {
 
 	stream := basin.Stream("<your-stream>")
 	producer, err := stream.Producer(ctx, &s2.ProducerOptions{
-		Linger:          s2.Ptr(1000 * time.Millisecond),
+		Linger:          new(1000 * time.Millisecond),
 		MaxBatchRecords: 100,
 	})
 	if err != nil {

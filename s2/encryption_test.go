@@ -268,7 +268,7 @@ func TestStreamWithOptionsReadSetsEncryptionHeader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	_, err := stream.Read(ctx, &ReadOptions{Count: Uint64(1)})
+	_, err := stream.Read(ctx, &ReadOptions{Count: new(uint64(1))})
 	if err != nil {
 		t.Fatalf("read failed: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestStreamWithOptionsReadSessionSetsEncryptionHeader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	session, err := stream.ReadSession(ctx, &ReadOptions{Count: Uint64(1)})
+	session, err := stream.ReadSession(ctx, &ReadOptions{Count: new(uint64(1))})
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}

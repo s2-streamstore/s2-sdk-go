@@ -35,14 +35,14 @@ func main() {
 		client.Basins.Create(ctx, s2.CreateBasinArgs{
 			Basin: basinName,
 			Config: &s2.BasinConfig{
-				StreamCipher: s2.Ptr(s2.EncryptionAlgorithmAegis256),
+				StreamCipher: new(s2.EncryptionAlgorithmAegis256),
 			},
 		})
 
 		client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
 			Basin: basinName,
 			Config: s2.BasinReconfiguration{
-				StreamCipher: s2.Ptr(s2.EncryptionAlgorithmAes256Gcm),
+				StreamCipher: new(s2.EncryptionAlgorithmAes256Gcm),
 			},
 		})
 		// ANCHOR_END: basin-cipher
@@ -73,7 +73,7 @@ func main() {
 
 		batch, _ := stream.Read(ctx, &s2.ReadOptions{
 			Start: s2.ReadFromSeqNum(0),
-			Count: s2.Uint64(10),
+			Count: new(uint64(10)),
 		})
 		// ANCHOR_END: append-read
 

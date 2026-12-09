@@ -167,9 +167,9 @@ func TestAppendSessionServerErrorMidPipelineIsTheSessionFailure(t *testing.T) {
 			for range 10 {
 				result := runPipeline(t, &pipelineStream{}, policy, count, func(i int) *uint64 {
 					if i == rejected {
-						return Uint64(999_999)
+						return new(uint64(999_999))
 					}
-					return Uint64(uint64(i))
+					return new(uint64(i))
 				})
 				if len(result.attempts) != 1 {
 					t.Fatalf("sent %d requests, want 1", len(result.attempts))
@@ -202,7 +202,7 @@ func TestAppendSessionDrainMidPipelineHandsOverForFree(t *testing.T) {
 		matchSeqNum func(i int) *uint64
 	}{
 		{"all", AppendRetryPolicyAll, nil},
-		{"no side effects", AppendRetryPolicyNoSideEffects, func(i int) *uint64 { return Uint64(uint64(i)) }},
+		{"no side effects", AppendRetryPolicyNoSideEffects, func(i int) *uint64 { return new(uint64(i)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for range 10 {

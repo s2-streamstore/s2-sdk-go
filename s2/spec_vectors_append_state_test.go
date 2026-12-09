@@ -101,7 +101,7 @@ func TestSpecVectorsAppendState(t *testing.T) {
 		if c.ConnectError {
 			baseURL = refusedURL(t)
 		}
-		retry := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+		retry := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 		if c.MaxAttempts != nil {
 			retry.MaxAttempts = *c.MaxAttempts
 		}
@@ -125,7 +125,7 @@ func TestSpecVectorsAppendState(t *testing.T) {
 		if c.Mode == "producer" {
 			// Batches complete only when full, flushed, or closed.
 			opts := &ProducerOptions{
-				Linger:          Ptr(time.Minute),
+				Linger:          new(time.Minute),
 				MatchSeqNum:     c.MatchSeqNum.optionalUint64(t),
 				MaxUnackedBytes: maxUnackedBytes,
 			}
@@ -592,13 +592,13 @@ func (h *appendHarness) checkState(label string, raw json.RawMessage) {
 	case *sessionTarget:
 		s := target.session
 		isOpen, unackedBytes, lastAck = s.IsOpen(), s.UnackedBytes(), s.LastAck()
-		counts["unacked_batches"] = [2]*uint64{Ptr(s.UnackedBatches()), want.UnackedBatches}
-		counts["acked_batches"] = [2]*uint64{Ptr(s.AckedBatches()), want.AckedBatches}
+		counts["unacked_batches"] = [2]*uint64{new(s.UnackedBatches()), want.UnackedBatches}
+		counts["acked_batches"] = [2]*uint64{new(s.AckedBatches()), want.AckedBatches}
 	case *producerTarget:
 		p := target.producer
 		isOpen, unackedBytes, lastAck = p.IsOpen(), p.UnackedBytes(), p.LastAck()
-		counts["unacked_records"] = [2]*uint64{Ptr(p.UnackedRecords()), want.UnackedRecords}
-		counts["acked_records"] = [2]*uint64{Ptr(p.AckedRecords()), want.AckedRecords}
+		counts["unacked_records"] = [2]*uint64{new(p.UnackedRecords()), want.UnackedRecords}
+		counts["acked_records"] = [2]*uint64{new(p.AckedRecords()), want.AckedRecords}
 	}
 	if isOpen != want.IsOpen {
 		t.Errorf("%s: is_open: got %t, want %t", label, isOpen, want.IsOpen)

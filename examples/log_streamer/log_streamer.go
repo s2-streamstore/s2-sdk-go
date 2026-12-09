@@ -112,7 +112,7 @@ func (ls *LogStreamer) Start() error {
 
 	producer, err := ls.streamClient.Producer(ls.ctx, &s2.ProducerOptions{
 		MaxBatchRecords: ls.batchSize,
-		Linger:          s2.Ptr(ls.lingerTime),
+		Linger:          new(ls.lingerTime),
 	})
 	if err != nil {
 		ls.logger.Error("failed to start S2 producer", "error", err)

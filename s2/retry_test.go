@@ -12,8 +12,8 @@ func TestCalculateRetryBackoff_ZeroAttempt(t *testing.T) {
 	// The guard returns 0 for invalid attempt values as a defensive measure.
 
 	cfg := &RetryConfig{
-		MinBaseDelay: Ptr(100 * time.Millisecond),
-		MaxBaseDelay: Ptr(1 * time.Second),
+		MinBaseDelay: new(100 * time.Millisecond),
+		MaxBaseDelay: new(1 * time.Second),
 	}
 
 	// This should not panic and should return 0
@@ -27,8 +27,8 @@ func TestCalculateRetryBackoff_ZeroAttempt(t *testing.T) {
 func TestCalculateRetryBackoff_NegativeAttempt(t *testing.T) {
 	// Edge case: negative attempt should not panic and should return 0
 	cfg := &RetryConfig{
-		MinBaseDelay: Ptr(100 * time.Millisecond),
-		MaxBaseDelay: Ptr(1 * time.Second),
+		MinBaseDelay: new(100 * time.Millisecond),
+		MaxBaseDelay: new(1 * time.Second),
 	}
 
 	// This should not panic and should return 0
@@ -41,8 +41,8 @@ func TestCalculateRetryBackoff_NegativeAttempt(t *testing.T) {
 
 func TestCalculateRetryBackoff_ExponentialGrowth(t *testing.T) {
 	cfg := &RetryConfig{
-		MinBaseDelay: Ptr(100 * time.Millisecond),
-		MaxBaseDelay: Ptr(10 * time.Second),
+		MinBaseDelay: new(100 * time.Millisecond),
+		MaxBaseDelay: new(10 * time.Second),
 	}
 
 	// Test exponential backoff behavior
@@ -72,8 +72,8 @@ func TestCalculateRetryBackoff_ExponentialGrowth(t *testing.T) {
 
 func TestCalculateRetryBackoff_CapsAtMaxDelay(t *testing.T) {
 	cfg := &RetryConfig{
-		MinBaseDelay: Ptr(100 * time.Millisecond),
-		MaxBaseDelay: Ptr(500 * time.Millisecond),
+		MinBaseDelay: new(100 * time.Millisecond),
+		MaxBaseDelay: new(500 * time.Millisecond),
 	}
 
 	// With a high attempt number, the delay should be capped at maxBaseDelay

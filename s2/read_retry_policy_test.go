@@ -53,9 +53,9 @@ func TestReadSessionUnboundedRetriesPastMaxAttempts(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(frame)), Header: make(http.Header), Request: req}
 	})
 	stream := newFrameServedStreamClient(withUserAgent(rt))
-	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 1, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 1, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 
-	session, err := stream.ReadSession(context.Background(), &ReadOptions{Count: Uint64(1), RetryPolicy: ReadRetryPolicyUnbounded})
+	session, err := stream.ReadSession(context.Background(), &ReadOptions{Count: new(uint64(1)), RetryPolicy: ReadRetryPolicyUnbounded})
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}

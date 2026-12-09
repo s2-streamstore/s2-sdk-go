@@ -70,7 +70,7 @@ func TestStreamRetryConfigAppliesToEveryCallOnTheHandle(t *testing.T) {
 		attempts.Add(1)
 		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"retry"}`), nil
 	})
-	noDelay := Ptr(time.Duration(0))
+	noDelay := new(time.Duration(0))
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: noDelay, MaxBaseDelay: noDelay},

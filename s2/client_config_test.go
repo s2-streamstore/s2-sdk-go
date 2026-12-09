@@ -115,7 +115,7 @@ func TestInvalidSettingsFailConstruction(t *testing.T) {
 		{"negative connection timeout", ClientOptions{ConnectionTimeout: -time.Second}},
 		{"unknown compression", ClientOptions{Compression: CompressionType(9)}},
 		{"negative max attempts", ClientOptions{RetryConfig: &RetryConfig{MaxAttempts: -1}}},
-		{"min delay above the default max", ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: Ptr(2 * time.Second)}}},
+		{"min delay above the default max", ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: new(2 * time.Second)}}},
 		{"unknown append retry policy", ClientOptions{RetryConfig: &RetryConfig{AppendRetryPolicy: "sometimes"}}},
 	}
 	for _, tc := range cases {
@@ -137,7 +137,7 @@ func TestInvalidSettingsFailConstruction(t *testing.T) {
 
 	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
 	stream, err := client.Basin("my-basin").StreamWithOptions("s", &StreamOptions{
-		RetryConfig: &RetryConfig{MinBaseDelay: Ptr(2 * time.Second)},
+		RetryConfig: &RetryConfig{MinBaseDelay: new(2 * time.Second)},
 	})
 	var validationErr *ValidationError
 	if stream != nil || !errors.As(err, &validationErr) {
@@ -154,7 +154,7 @@ func TestZeroBaseDelayRetriesWithoutWaiting(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: rt},
-		RetryConfig: &RetryConfig{MaxAttempts: 5, MinBaseDelay: Ptr(time.Duration(0)), MaxBaseDelay: Ptr(time.Duration(0))},
+		RetryConfig: &RetryConfig{MaxAttempts: 5, MinBaseDelay: new(time.Duration(0)), MaxBaseDelay: new(time.Duration(0))},
 	})
 	start := time.Now()
 	_, _ = client.Basins.List(context.Background(), nil)
@@ -242,7 +242,7 @@ func TestClient_InvalidBasinNameSendsNothing(t *testing.T) {
 	t.Setenv(envBasinEndpoint, "https://{basin}.b.example.com")
 	client, err := FromEnv(&ClientOptions{
 		HTTPClient:  &http.Client{Transport: transport},
-		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	if err != nil {
 		t.Fatalf("from env: %v", err)

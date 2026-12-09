@@ -154,7 +154,7 @@ func TestAppendSessionsWaitingOnOneDialFailTogether(t *testing.T) {
 // spec: r1 T10
 func TestAppendSessionIgnoresLateAckFromEndedRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		retryConfig := &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+		retryConfig := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 		stream := newTestStreamClientForAppend(retryConfig)
 		stream.basinClient.requestTimeout = 400 * time.Millisecond
 		var transports []*transportAppendSession
@@ -395,7 +395,7 @@ func TestAppendSessionReadAcksDeliversProtocolErrorWhenSendFails(t *testing.T) {
 
 		stream := newFrameServedStreamClient(rt)
 		stream.basinClient.requestTimeout = 5 * time.Second
-		retryConfig := &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)}
+		retryConfig := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 

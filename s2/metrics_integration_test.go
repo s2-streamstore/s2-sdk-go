@@ -88,7 +88,7 @@ func TestAccountMetrics_AccountOpsWithMinuteInterval(t *testing.T) {
 		Set:      s2.AccountMetricSetAccountOps,
 		Start:    start,
 		End:      end,
-		Interval: s2.Ptr(s2.TimeseriesIntervalMinute),
+		Interval: new(s2.TimeseriesIntervalMinute),
 	})
 	if err != nil {
 		t.Fatalf("Account metrics failed: %v", err)
@@ -113,7 +113,7 @@ func TestAccountMetrics_AccountOpsWithHourInterval(t *testing.T) {
 		Set:      s2.AccountMetricSetAccountOps,
 		Start:    &start,
 		End:      &now,
-		Interval: s2.Ptr(s2.TimeseriesIntervalHour),
+		Interval: new(s2.TimeseriesIntervalHour),
 	})
 	if err != nil {
 		t.Fatalf("Account metrics failed: %v", err)
@@ -138,7 +138,7 @@ func TestAccountMetrics_AccountOpsWithDayInterval(t *testing.T) {
 		Set:      s2.AccountMetricSetAccountOps,
 		Start:    &start,
 		End:      &now,
-		Interval: s2.Ptr(s2.TimeseriesIntervalDay),
+		Interval: new(s2.TimeseriesIntervalDay),
 	})
 	if err != nil {
 		t.Fatalf("Account metrics failed: %v", err)
@@ -449,7 +449,7 @@ func TestBasinMetrics_StorageWithHourInterval(t *testing.T) {
 		Set:      s2.BasinMetricSetStorage,
 		Start:    &start,
 		End:      &now,
-		Interval: s2.Ptr(s2.TimeseriesIntervalHour),
+		Interval: new(s2.TimeseriesIntervalHour),
 	})
 	if err != nil {
 		t.Fatalf("Basin metrics failed: %v", err)
@@ -569,7 +569,7 @@ func TestBasinMetrics_StorageInvalidInterval(t *testing.T) {
 		Set:      s2.BasinMetricSetStorage,
 		Start:    start,
 		End:      end,
-		Interval: s2.Ptr(s2.TimeseriesIntervalMinute),
+		Interval: new(s2.TimeseriesIntervalMinute),
 	})
 	if err == nil {
 		t.Fatal("Expected error for invalid interval")
@@ -702,7 +702,7 @@ func TestStreamMetrics_StorageWithMinuteInterval(t *testing.T) {
 		Set:      s2.StreamMetricSetStorage,
 		Start:    start,
 		End:      end,
-		Interval: s2.Ptr(s2.TimeseriesIntervalMinute),
+		Interval: new(s2.TimeseriesIntervalMinute),
 	})
 	if err != nil {
 		t.Fatalf("Stream metrics failed: %v", err)
@@ -933,7 +933,7 @@ func TestStreamMetrics_StorageInvalidInterval(t *testing.T) {
 		Set:      s2.StreamMetricSetStorage,
 		Start:    start,
 		End:      end,
-		Interval: s2.Ptr(s2.TimeseriesIntervalHour),
+		Interval: new(s2.TimeseriesIntervalHour),
 	})
 	if err == nil {
 		t.Fatal("Expected error for invalid interval")
@@ -1075,7 +1075,7 @@ func TestAccountMetrics_AllIntervals(t *testing.T) {
 				Set:      s2.AccountMetricSetAccountOps,
 				Start:    &start,
 				End:      &now,
-				Interval: s2.Ptr(tc.interval),
+				Interval: new(tc.interval),
 			})
 			if err != nil {
 				t.Fatalf("Account metrics failed: %v", err)

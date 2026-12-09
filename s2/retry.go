@@ -39,8 +39,8 @@ const (
 // never modify it.
 var defaultRetryConfig = &RetryConfig{
 	MaxAttempts:       defaultMaxAttempts,
-	MinBaseDelay:      Ptr(defaultMinBaseDelay),
-	MaxBaseDelay:      Ptr(defaultMaxBaseDelay),
+	MinBaseDelay:      new(defaultMinBaseDelay),
+	MaxBaseDelay:      new(defaultMaxBaseDelay),
 	AppendRetryPolicy: AppendRetryPolicyAll,
 }
 
@@ -70,18 +70,18 @@ func resolveRetryConfig(base, override *RetryConfig) (*RetryConfig, error) {
 		out.MaxAttempts = defaultMaxAttempts
 	}
 	if out.MinBaseDelay == nil {
-		out.MinBaseDelay = Ptr(defaultMinBaseDelay)
+		out.MinBaseDelay = new(defaultMinBaseDelay)
 	}
 	if out.MaxBaseDelay == nil {
-		out.MaxBaseDelay = Ptr(defaultMaxBaseDelay)
+		out.MaxBaseDelay = new(defaultMaxBaseDelay)
 	}
 	if out.AppendRetryPolicy == "" {
 		out.AppendRetryPolicy = AppendRetryPolicyAll
 	}
 	// Copy the delays so later changes to the caller's values have no
 	// effect (spec C10).
-	out.MinBaseDelay = Ptr(*out.MinBaseDelay)
-	out.MaxBaseDelay = Ptr(*out.MaxBaseDelay)
+	out.MinBaseDelay = new(*out.MinBaseDelay)
+	out.MaxBaseDelay = new(*out.MaxBaseDelay)
 
 	switch {
 	case out.MaxAttempts < 0:

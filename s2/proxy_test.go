@@ -165,8 +165,8 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 			HTTPClient: &http.Client{Transport: trustingTransport(origin, target)},
 			RetryConfig: &RetryConfig{
 				MaxAttempts:       3,
-				MinBaseDelay:      Ptr(time.Millisecond),
-				MaxBaseDelay:      Ptr(time.Millisecond),
+				MinBaseDelay:      new(time.Millisecond),
+				MaxBaseDelay:      new(time.Millisecond),
 				AppendRetryPolicy: policy,
 			},
 		})
@@ -190,7 +190,7 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 		}
 	}
 	stream := newStream(AppendRetryPolicyAll)
-	_, err = stream.Read(ctx, &ReadOptions{Count: Uint64(1)})
+	_, err = stream.Read(ctx, &ReadOptions{Count: new(uint64(1))})
 	assertRedirectError("read", err)
 
 	for _, policy := range []AppendRetryPolicy{AppendRetryPolicyAll, AppendRetryPolicyNoSideEffects} {
@@ -198,7 +198,7 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 		assertRedirectError("append "+string(policy), err)
 	}
 
-	session, err := stream.ReadSession(ctx, &ReadOptions{Count: Uint64(1)})
+	session, err := stream.ReadSession(ctx, &ReadOptions{Count: new(uint64(1))})
 	if err != nil {
 		t.Fatalf("read session: %v", err)
 	}

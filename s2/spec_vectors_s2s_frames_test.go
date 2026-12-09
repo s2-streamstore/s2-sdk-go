@@ -83,7 +83,7 @@ func TestSpecVectorsS2SFrames(t *testing.T) {
 				Body:       io.NopCloser(bytes.NewReader(rest)),
 			}
 		}
-		session, err := client.Basin("my-basin").Stream("s").ReadSession(context.Background(), &ReadOptions{Count: Uint64(1)})
+		session, err := client.Basin("my-basin").Stream("s").ReadSession(context.Background(), &ReadOptions{Count: new(uint64(1))})
 		if err != nil {
 			t.Fatalf("ReadSession: %v", err)
 		}

@@ -51,8 +51,8 @@ func main() {
 		client, err := s2.New(accessToken, &s2.ClientOptions{
 			RetryConfig: &s2.RetryConfig{
 				MaxAttempts:  5,
-				MinBaseDelay: s2.Ptr(100 * time.Millisecond),
-				MaxBaseDelay: s2.Ptr(2 * time.Second),
+				MinBaseDelay: new(100 * time.Millisecond),
+				MaxBaseDelay: new(2 * time.Second),
 			},
 		})
 		if err != nil {

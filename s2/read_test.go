@@ -25,7 +25,7 @@ func newUnaryTestStreamClient(client *http.Client, maxAttempts int) *StreamClien
 		baseURL:     "http://example.com/v1",
 		accessToken: "token",
 		httpClient:  client,
-		retryConfig: &RetryConfig{MaxAttempts: maxAttempts, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		retryConfig: &RetryConfig{MaxAttempts: maxAttempts, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	}
 	return basin.Stream("test")
 }
@@ -50,7 +50,7 @@ func TestUnaryReadWaitExtendsRequestTimeout(t *testing.T) {
 	})
 	stream := newUnaryTestStreamClient(&http.Client{Transport: rt, Timeout: 100 * time.Millisecond}, 1)
 
-	if _, err := stream.Read(context.Background(), &ReadOptions{Wait: Uint32(1)}); err != nil {
+	if _, err := stream.Read(context.Background(), &ReadOptions{Wait: new(uint32(1))}); err != nil {
 		t.Fatalf("long-poll read failed: %v", err)
 	}
 }
@@ -110,7 +110,7 @@ func TestUnaryCallRetriesTruncatedResponseBody(t *testing.T) {
 		{
 			name: "proto",
 			call: func(s *StreamClient) error {
-				_, err := s.Read(context.Background(), &ReadOptions{Count: Uint64(1)})
+				_, err := s.Read(context.Background(), &ReadOptions{Count: new(uint64(1))})
 				return err
 			},
 		},
@@ -165,7 +165,7 @@ func TestUnaryRequestTimeoutRetriesThenFailsWithTimeoutError(t *testing.T) {
 		call func(*Client) error
 	}{
 		{"read", func(c *Client) error {
-			_, err := c.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Count: Uint64(1)})
+			_, err := c.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Count: new(uint64(1))})
 			return err
 		}},
 		{"check tail", func(c *Client) error {
@@ -196,7 +196,7 @@ func TestUnaryRequestTimeoutRetriesThenFailsWithTimeoutError(t *testing.T) {
 				client := newTestClient(t, &ClientOptions{
 					Endpoints:   testEndpoints,
 					HTTPClient:  &http.Client{Transport: rt, Timeout: 20 * time.Millisecond},
-					RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+					RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 				})
 
 				err := tc.call(client)
@@ -245,7 +245,7 @@ func TestErrorMessagesNameTheCall(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: rt},
-		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	ctx := context.Background()
 	_, tailErr := client.Basin("my-basin").Stream("s").CheckTail(ctx)
@@ -304,7 +304,7 @@ func TestReadOnlyCallErrorsHaveNoSideEffects(t *testing.T) {
 				return do(ctx, client.Basin("my-basin").Stream("s"))
 			}
 			readErr := call(func(ctx context.Context, s *StreamClient) error {
-				_, err := s.Read(ctx, &ReadOptions{Count: Uint64(1)})
+				_, err := s.Read(ctx, &ReadOptions{Count: new(uint64(1))})
 				return err
 			})
 			appendErr := call(func(ctx context.Context, s *StreamClient) error {
@@ -356,7 +356,7 @@ func TestIndefiniteAppendFinalErrorNamesTheCall(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: rt},
-		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond)},
+		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	_, err := client.Basin("my-basin").Stream("s").Append(context.Background(), &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	var indefinite *IndefiniteAppendError
@@ -383,7 +383,7 @@ func TestUnaryTLSErrorAfterSendIsNotAConnectError(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: rt},
-		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: Ptr(time.Millisecond), MaxBaseDelay: Ptr(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects},
+		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects},
 	})
 	_, err := client.Basin("my-basin").Stream("s").Append(context.Background(), &AppendInput{Records: []AppendRecord{{Body: []byte("a")}}})
 	var lost *ConnectionLostError
@@ -441,7 +441,7 @@ func TestRecordsRoundTripUnchangedOnEveryTransport(t *testing.T) {
 	}
 	input := &AppendInput{}
 	for _, r := range want {
-		input.Records = append(input.Records, AppendRecord{Timestamp: Uint64(r.Timestamp), Headers: r.Headers, Body: r.Body})
+		input.Records = append(input.Records, AppendRecord{Timestamp: new(r.Timestamp), Headers: r.Headers, Body: r.Body})
 	}
 	if _, err := stream.Append(ctx, input); err != nil {
 		t.Fatalf("append: %v", err)
@@ -453,7 +453,7 @@ func TestRecordsRoundTripUnchangedOnEveryTransport(t *testing.T) {
 	}
 	assertSameRecords(t, "read", batch.Records, want)
 
-	session, err := stream.ReadSession(ctx, &ReadOptions{Start: ReadFromSeqNum(0), Count: Uint64(uint64(len(want)))})
+	session, err := stream.ReadSession(ctx, &ReadOptions{Start: ReadFromSeqNum(0), Count: new(uint64(len(want)))})
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
