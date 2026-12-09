@@ -95,7 +95,7 @@ func (s concurrentTrace) validate() error {
 				if op.Input == nil || len(op.Input.Records) != 1 {
 					return errors.New("concurrent append operations require one record")
 				}
-				if op.Fault != "" && op.Fault != beforeCommit && op.Fault != afterCommit {
+				if op.Fault != "" && op.Fault != beforeCommit && op.Fault != afterCommit && op.Fault != crashAfterCommit {
 					return fmt.Errorf("invalid append fault %q", op.Fault)
 				}
 			case opRead, opTail:
@@ -168,13 +168,14 @@ func FuzzConcurrent(f *testing.F) {
 func runConcurrentLite(t *testing.T, checker, endpoint string, script concurrentTrace) {
 	t.Helper()
 	basin, stream := provision(t, endpoint)
-	runConcurrent(t, checker, endpoint, basin, stream, script)
+	runConcurrent(t, checker, endpoint, basin, stream, script, nil, nil)
 }
 
 // runConcurrent runs the waves through the proxy, then checks that the history
 // is linearizable, that every acknowledged range holds its records, and that
-// every planned fault fired.
-func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, script concurrentTrace) {
+// every planned fault fired. crash kills Lite for crashAfterCommit, and
+// afterWave runs after each wave, such as to restart it.
+func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, script concurrentTrace, crash, afterWave func() error) {
 	t.Helper()
 	if err := script.validate(); err != nil {
 		t.Fatal(err)
@@ -198,6 +199,7 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 		}
 	}
 	p := newFaultProxy(t, endpoint, plans)
+	p.crash = crash
 	h := &history{}
 	defer func() {
 		_ = os.WriteFile(filepath.Join(dir, "history.jsonl"), h.jsonl(), 0600)
@@ -215,6 +217,16 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 	for _, wave := range script.Waves {
 		var wg sync.WaitGroup
 		start := make(chan struct{})
+		// Any operation may fail while Lite is down.
+		crashing := false
+		for _, op := range wave {
+			if op.Fault == crashAfterCommit {
+				if crash == nil {
+					t.Fatal("crash_after_commit requires a managed Lite process")
+				}
+				crashing = true
+			}
+		}
 		for _, op := range wave {
 			opID := id
 			id++
@@ -233,7 +245,7 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 				case opAppend, opSession, opProducer:
 					ack, err := performAppend(ctx, client, op)
 					h.finish(opID, appendFinish(ack, err))
-					violation = checkAppend(op, ack, err)
+					violation = checkAppend(op, ack, err, crashing)
 					if err == nil {
 						resultMu.Lock()
 						acknowledged = append(acknowledged, observedAppend{input: op.Input, start: ack.Start.SeqNum, end: ack.End.SeqNum, tail: ack.Tail.SeqNum})
@@ -243,7 +255,9 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 					records, err := readPrefix(ctx, client, p.readSeen[opID])
 					if err != nil {
 						h.finish(opID, "ReadFailure")
-						violation = fmt.Errorf("read failed: %w", err)
+						if !crashing {
+							violation = fmt.Errorf("read failed: %w", err)
+						}
 					} else {
 						h.finish(opID, readFinish(records, false))
 						violation = contiguous(records)
@@ -252,7 +266,9 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 					tail, err := client.CheckTail(ctx)
 					if err != nil {
 						h.finish(opID, "CheckTailFailure")
-						violation = fmt.Errorf("tail failed: %w", err)
+						if !crashing {
+							violation = fmt.Errorf("tail failed: %w", err)
+						}
 					} else {
 						h.finish(opID, map[string]any{"CheckTailSuccess": map[string]uint64{"tail": tail.SeqNum}})
 					}
@@ -266,6 +282,11 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 		}
 		close(start)
 		wg.Wait()
+		if afterWave != nil {
+			if err := afterWave(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if ctx.Err() != nil {
 			t.Fatal(ctx.Err())
 		}
@@ -304,7 +325,7 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 		}
 		// A lost ACK must not be retried under AppendRetryPolicyNoSideEffects,
 		// and a rejected request must be retried once.
-		want := map[string]int{afterCommit: 1, beforeCommit: 2}[op.Fault]
+		want := map[string]int{afterCommit: 1, crashAfterCommit: 1, beforeCommit: 2}[op.Fault]
 		if want > 0 && p.attempts[id] != want {
 			t.Errorf("op %d (%s): %d attempts, want %d", id, op.Fault, p.attempts[id], want)
 		}
@@ -317,8 +338,8 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 
 // checkAppend checks one append's outcome on its own. The checker covers how
 // the outcomes fit together.
-func checkAppend(op operation, ack *s2.AppendAck, err error) error {
-	if op.Fault == afterCommit {
+func checkAppend(op operation, ack *s2.AppendAck, err error, crashing bool) error {
+	if op.Fault == afterCommit || op.Fault == crashAfterCommit {
 		if err == nil {
 			return errors.New("append succeeded despite a lost ACK")
 		}
@@ -329,6 +350,9 @@ func checkAppend(op operation, ack *s2.AppendAck, err error) error {
 		return nil
 	}
 	if err != nil {
+		if crashing {
+			return nil
+		}
 		var seqMismatch *s2.SeqNumMismatchError
 		var fenceMismatch *s2.FencingTokenMismatchError
 		if (op.Input.MatchSeqNum != nil && errors.As(err, &seqMismatch)) || (op.Input.FencingToken != nil && errors.As(err, &fenceMismatch)) {
