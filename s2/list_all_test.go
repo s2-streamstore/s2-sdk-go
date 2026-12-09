@@ -94,7 +94,7 @@ func TestListAllFailsOnPageThatDoesNotAdvance(t *testing.T) {
 }
 
 // spec: r1 M6, M7
-func TestListFailsOnEmptyPageThatSaysMoreRemain(t *testing.T) {
+func TestListFailsOnEmptyPageWithHasMore(t *testing.T) {
 	client, _ := basinPages(t, map[string]string{
 		"":          `{"has_more":true,"basins":[{"name":"basin-aaa","created_at":"2026-01-01T00:00:00Z"}]}`,
 		"basin-aaa": `{"has_more":true,"basins":[]}`,

@@ -21,7 +21,7 @@ func (s *StreamsClient) List(ctx context.Context, args *ListStreamsArgs) (*ListS
 	return s.list(ctx, op, *args, false)
 }
 
-// list makes one list call. An empty page that says more remain fails with a
+// list makes one list call. An empty page with has_more set fails with a
 // [ProtocolError]. With checkOrder, so does a page that does not advance past
 // args.StartAfter.
 func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsArgs, checkOrder bool) (*ListStreamsResponse, error) {

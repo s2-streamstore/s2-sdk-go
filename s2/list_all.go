@@ -44,7 +44,7 @@ func listAll[T any](
 	}
 }
 
-// checkPage fails an empty page that says more remain, so a listing cannot end
+// checkPage fails an empty page with has_more set, so a listing cannot end
 // early without an error. With checkOrder, it also fails a page whose last key
 // is not past the start_after sent for it, so a server that repeats a page
 // cannot loop list-all forever.
