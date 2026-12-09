@@ -15,6 +15,8 @@ import (
 // append, an append session or a Producer, but before the SDK sees the ACK,
 // then restarts it on the same storage. The history must hold, and acked
 // records and the fencing token must survive a second restart.
+//
+// spec: r1 E3, E5
 func TestLiteDurability(t *testing.T) {
 	checker := checkerBinary(t)
 	if path := os.Getenv("S2_CONCURRENT_TRACE"); path != "" {

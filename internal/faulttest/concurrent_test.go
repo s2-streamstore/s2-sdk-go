@@ -325,7 +325,7 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 		}
 		// A lost ACK must not be retried under AppendRetryPolicyNoSideEffects,
 		// and a rejected request must be retried once.
-		want := map[string]int{afterCommit: 1, beforeCommit: 2}[op.Fault]
+		want := map[string]int{afterCommit: 1, crashAfterCommit: 1, beforeCommit: 2}[op.Fault]
 		if want > 0 && p.attempts[id] != want {
 			t.Errorf("op %d (%s): %d attempts, want %d", id, op.Fault, p.attempts[id], want)
 		}

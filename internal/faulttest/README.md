@@ -67,7 +67,11 @@ can vary.
 `TestLiteDurability` kills Lite after it commits an append but before the SDK
 sees the ACK, then restarts it on the same storage. It checks the history and
 the acknowledged records, restarts Lite again, and checks the records and the
-fencing token survived. `S2_CONCURRENT_TRACE` replays a crash trace too.
+fencing token survived. To replay a crash trace:
+
+```sh
+S2_CONCURRENT_TRACE=/path/to/trace.json go test . -run '^TestLiteDurability$' -count=1
+```
 
 `TestConcurrentEndpoint` runs a concurrent trace against an existing endpoint,
 such as S2, given `S2_FAULT_ENDPOINT` and `S2_FAULT_ACCESS_TOKEN`. It creates
