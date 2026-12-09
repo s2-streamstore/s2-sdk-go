@@ -27,8 +27,9 @@ func (b *BasinsClient) List(ctx context.Context, args *ListBasinsArgs) (*ListBas
 	return b.list(ctx, op, *args, false)
 }
 
-// list makes one list call. With checkOrder, a page that does not advance past
-// args.StartAfter fails with a [ProtocolError].
+// list makes one list call. An empty page that says more remain fails with a
+// [ProtocolError]. With checkOrder, so does a page that does not advance past
+// args.StartAfter.
 func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs, checkOrder bool) (*ListBasinsResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -54,10 +55,8 @@ func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs
 		if err != nil {
 			return nil, err
 		}
-		if checkOrder {
-			if err := checkPageAdvances(result.Basins, args.StartAfter, basinKey); err != nil {
-				return nil, err
-			}
+		if err := checkPage(result.Basins, result.HasMore, args.StartAfter, basinKey, checkOrder); err != nil {
+			return nil, err
 		}
 
 		return &result, nil

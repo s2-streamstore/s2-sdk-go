@@ -32,8 +32,9 @@ func (n *NetworkPoliciesClient) List(ctx context.Context, args *ListNetworkPolic
 	return n.list(ctx, op, *args, false)
 }
 
-// list makes one list call. With checkOrder, a page that does not advance past
-// args.StartAfter fails with a [ProtocolError].
+// list makes one list call. An empty page that says more remain fails with a
+// [ProtocolError]. With checkOrder, so does a page that does not advance past
+// args.StartAfter.
 func (n *NetworkPoliciesClient) list(ctx context.Context, op opScope, args ListNetworkPoliciesArgs, checkOrder bool) (*ListNetworkPoliciesResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -48,10 +49,8 @@ func (n *NetworkPoliciesClient) list(ctx context.Context, op opScope, args ListN
 		if err := n.http().request(ctx, "GET", path, nil, &result); err != nil {
 			return nil, err
 		}
-		if checkOrder {
-			if err := checkPageAdvances(result.NetworkPolicies, args.StartAfter, networkPolicyKey); err != nil {
-				return nil, err
-			}
+		if err := checkPage(result.NetworkPolicies, result.HasMore, args.StartAfter, networkPolicyKey, checkOrder); err != nil {
+			return nil, err
 		}
 		return &result, nil
 	})
