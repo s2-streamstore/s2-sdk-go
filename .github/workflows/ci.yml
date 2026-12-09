@@ -138,7 +138,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: s2-streamstore/s2-verification
-          ref: 91289f0ab519c8f0ebc6dcf65db7cd9fd8ac6a3f
+          ref: 91289f065554013827e8375e2e61df65f2898e59
           path: .s2-verification
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

@@ -20,7 +20,7 @@ import (
 )
 
 // verificationRevision is the s2-verification commit whose checker CI builds.
-const verificationRevision = "91289f0ab519c8f0ebc6dcf65db7cd9fd8ac6a3f"
+const verificationRevision = "91289f065554013827e8375e2e61df65f2898e59"
 
 // history records operations in the s2-verification JSONL format.
 type history struct {
