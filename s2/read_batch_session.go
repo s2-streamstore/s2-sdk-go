@@ -14,9 +14,10 @@ import (
 // batch.
 //
 // A ReadBatchSession reads from the network only inside
-// [ReadBatchSession.Next] and [ReadBatchSession.UntilCaughtUp]. Call those
-// from one goroutine at a time. [ReadBatchSession.Close] and canceling the
-// opening context work from any goroutine.
+// [ReadBatchSession.Next], [ReadBatchSession.UntilCaughtUp] and
+// [ReadBatchSession.Events]. Call those from one goroutine at a time.
+// [ReadBatchSession.Close] and canceling the opening context work from any
+// goroutine.
 type ReadBatchSession struct {
 	reader  *streamReader
 	current *ReadBatch
@@ -24,7 +25,7 @@ type ReadBatchSession struct {
 }
 
 // Opens a streaming read session that returns records in batches. It sends no
-// request until you call Next or iterate UntilCaughtUp.
+// request until you first read from it.
 // Call Close when done consuming batches. Canceling ctx aborts the session,
 // so pass a context that lasts as long as the session. A Count or Bytes of 0
 // fails with a [ValidationError].
@@ -39,19 +40,19 @@ func (s *StreamClient) ReadBatchSession(ctx context.Context, opts *ReadOptions) 
 // advance moves iteration to the next batch. A batch is delivered whole: the
 // session's state becomes what a ReadSession has after returning the batch's
 // last record (spec R6a, R7).
-func (s *ReadBatchSession) advance(stopWhenCaughtUp bool) advanceResult {
+func (s *ReadBatchSession) advance(stopOnHeartbeat bool) advanceResult {
 	r := s.reader
 	if ended, endErr := r.settled(); ended {
 		s.err = endErr
 		return advancedEnd
 	}
-	batch, outcome := r.fetch(stopWhenCaughtUp)
+	batch, outcome := r.fetch(stopOnHeartbeat)
 	switch outcome {
 	case fetchEnded:
 		_, s.err = r.outcome()
 		return advancedEnd
-	case fetchedCaughtUp:
-		return advancedCaughtUp
+	case fetchedHeartbeat:
+		return advancedHeartbeat
 	}
 	// A count or bytes stop settles atomically with the batch (spec R9, R10c).
 	closeOnFinal := r.attempt == nil && r.limitsReached()
@@ -93,7 +94,7 @@ func (s *ReadBatchSession) UntilCaughtUp() iter.Seq2[*ReadBatch, error] {
 		}
 		for !s.IsCaughtUp() {
 			switch s.advance(true) {
-			case advancedCaughtUp:
+			case advancedHeartbeat:
 				return
 			case advancedEnd:
 				if s.err != nil {
@@ -108,7 +109,42 @@ func (s *ReadBatchSession) UntilCaughtUp() iter.Seq2[*ReadBatch, error] {
 	}
 }
 
-// Returns the batch that Next last returned.
+// A batch, or a heartbeat, from [ReadBatchSession.Events].
+type ReadBatchEvent struct {
+	// The next batch. Nil for a heartbeat.
+	Batch *ReadBatch
+	// Set only for a heartbeat: the stream's tail when the server sent it.
+	Heartbeat *StreamPosition
+}
+
+// Events iterates the session's batches, along with the heartbeats the server
+// sends while it has no new records. It works like [ReadSession.Events].
+func (s *ReadBatchSession) Events() iter.Seq2[ReadBatchEvent, error] {
+	return func(yield func(ReadBatchEvent, error) bool) {
+		if s == nil || s.reader == nil {
+			return
+		}
+		for {
+			var event ReadBatchEvent
+			switch s.advance(true) {
+			case advancedItem:
+				event.Batch = s.current
+			case advancedHeartbeat:
+				event.Heartbeat = s.reader.lastObservedTail()
+			case advancedEnd:
+				if s.err != nil {
+					yield(ReadBatchEvent{}, s.err)
+				}
+				return
+			}
+			if !yield(event, nil) {
+				return
+			}
+		}
+	}
+}
+
+// Returns the batch that the session last returned.
 func (s *ReadBatchSession) Batch() *ReadBatch {
 	return s.current
 }
@@ -152,9 +188,8 @@ func (s *ReadBatchSession) IsCaughtUp() bool {
 
 // NextSeqNum returns the sequence number of the next record the session
 // will return, and whether that number is known. Resuming from it reads
-// every record that Next and UntilCaughtUp have not yet returned. If the
-// session started at a
-// sequence number without Clamp, the number is known before any batch
+// every record the session has not yet returned. If the session started at
+// a sequence number without Clamp, the number is known before any batch
 // arrives; otherwise the number is known once the server reports a position.
 func (s *ReadBatchSession) NextSeqNum() (uint64, bool) {
 	if s == nil || s.reader == nil {
