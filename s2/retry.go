@@ -27,45 +27,23 @@ type RetryConfig struct {
 	MaxBaseDelay *time.Duration
 	// Policy for retrying append operations. Defaults to AppendRetryPolicyAll.
 	AppendRetryPolicy AppendRetryPolicy
-	// OnRetry, if set, is called each time a failed attempt is about to be
-	// retried, before the SDK waits out the backoff delay. It isn't called
-	// when the SDK gives up and returns the error, for a planned reconnect
-	// that doesn't count as a retry, or once the call's context is canceled
-	// or its client is closed. A read session stops calling it once closed
-	// or aborted. An append session or Producer that is closing keeps
-	// retrying its pending batches, so it keeps calling OnRetry until they
-	// settle or the session is aborted.
-	//
-	// OnRetry runs on the goroutine doing the retry, and the retry waits for
-	// it, so keep it quick. Calls and sessions sharing this config may run
-	// it at the same time. It must not wait on the session being retried:
-	// calling Close, Flush or Ack on that append session or Producer from
-	// inside OnRetry blocks forever. Canceling a context, closing the client,
-	// reading session state, and calling Close on another goroutine are safe.
-	// A panic in OnRetry is recovered and ignored. A derived handle that sets
-	// OnRetry replaces its parent's.
+	// OnRetry, if set, is called before each retry with the attempt that
+	// failed. It isn't called when the SDK gives up. It runs on the goroutine
+	// doing the retry, so keep it fast, and calls sharing this config may run
+	// it at the same time. Calling Close, Flush or Ack on the session being
+	// retried from inside it blocks forever. A panic in it is recovered.
 	OnRetry func(RetryEvent)
 }
 
-// RetryEvent describes a failed attempt that the SDK is about to retry.
+// RetryEvent describes a failed attempt that is about to be retried.
 type RetryEvent struct {
-	// The call or session being retried, such as "append", "read_session"
-	// or "producer".
-	Operation string
-	// The basin and stream the call is for, or empty if it has none.
-	Basin  BasinName
-	Stream StreamName
-	// The attempt that failed, counting from 1 within the current retry
-	// budget.
-	Attempt int
-	// The retry budget, RetryConfig.MaxAttempts. It is 0 for a read with
-	// ReadRetryPolicyUnbounded, which has no budget; MaxAttempts is never 0
-	// otherwise.
-	MaxAttempts int
-	// How long the SDK waits before the next attempt.
-	Delay time.Duration
-	// The attempt's error.
-	Err S2Error
+	Operation   string        // Such as "append", "read_session" or "producer".
+	Basin       BasinName     // Empty if the call has no basin.
+	Stream      StreamName    // Empty if the call has no stream.
+	Attempt     int           // The failed attempt, counting from 1.
+	MaxAttempts int           // RetryConfig.MaxAttempts, or 0 for an unbounded read.
+	Delay       time.Duration // The wait before the next attempt.
+	Err         S2Error       // The attempt's error.
 }
 
 const (
