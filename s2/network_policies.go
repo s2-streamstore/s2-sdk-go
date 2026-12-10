@@ -136,7 +136,7 @@ func (n *NetworkPoliciesClient) Delete(ctx context.Context, id string) error {
 		}
 		return &struct{}{}, nil
 	})
-	return deleteResult(err, "network_policy_not_found")
+	return deleteResult(err, ErrorCodeNetworkPolicyNotFound)
 }
 
 func validateNetworkPolicyID(id string) error {

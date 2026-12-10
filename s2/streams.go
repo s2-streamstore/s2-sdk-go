@@ -217,7 +217,7 @@ func (s *StreamsClient) Delete(ctx context.Context, streamName StreamName) error
 		}
 		return &struct{}{}, nil
 	})
-	return deleteResult(err, "stream_not_found")
+	return deleteResult(err, ErrorCodeStreamNotFound)
 }
 
 // Get stream configuration.

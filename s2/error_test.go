@@ -307,6 +307,27 @@ func TestS2Error_IsRetryable(t *testing.T) {
 	}
 }
 
+// spec: r1 E4b
+func TestKnownCodeNeedsItsListedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    *ServerError
+		want   ErrorCode
+		wantOK bool
+	}{
+		{"listed status", &ServerError{Status: 404, Code: "stream_not_found"}, ErrorCodeStreamNotFound, true},
+		{"other status", &ServerError{Status: 500, Code: "stream_not_found"}, "", false},
+		{"unknown code", &ServerError{Status: 404, Code: "newer_code"}, "", false},
+		{"no code", &ServerError{Status: 404}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := tc.err.KnownCode(); got != tc.want || ok != tc.wantOK {
+				t.Fatalf("got %q, %v, want %q, %v", got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
 func TestErrorCodesMatchSpec(t *testing.T) {
 	specPath := filepath.Join("..", "s2-specs", "s2", "v1", "error-codes.json")
 	raw, err := os.ReadFile(specPath)
@@ -329,11 +350,11 @@ func TestErrorCodesMatchSpec(t *testing.T) {
 		t.Fatalf("unmarshal error-codes.json: %v", err)
 	}
 
-	seen := make(map[string]bool, len(spec.Codes))
+	seen := make(map[ErrorCode]bool, len(spec.Codes))
 	for _, want := range spec.Codes {
-		seen[want.Code] = true
+		seen[ErrorCode(want.Code)] = true
 		wantNoSideEffects := want.SideEffects == "none"
-		got, ok := errorCodes[want.Code]
+		got, ok := errorCodes[ErrorCode(want.Code)]
 		if !ok {
 			t.Errorf("missing error code %q from s2-specs/s2/v1/error-codes.json", want.Code)
 			continue

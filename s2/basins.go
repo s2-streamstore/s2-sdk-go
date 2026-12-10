@@ -208,7 +208,7 @@ func (b *BasinsClient) Delete(ctx context.Context, basinName BasinName) error {
 		}
 		return &struct{}{}, nil
 	})
-	return deleteResult(err, "basin_not_found")
+	return deleteResult(err, ErrorCodeBasinNotFound)
 }
 
 // Get basin configuration.

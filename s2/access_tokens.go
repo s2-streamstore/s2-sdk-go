@@ -152,7 +152,7 @@ func (a *AccessTokensClient) Revoke(ctx context.Context, args RevokeAccessTokenA
 		}
 		return &struct{}{}, nil
 	})
-	return deleteResult(err, "access_token_not_found")
+	return deleteResult(err, ErrorCodeAccessTokenNotFound)
 }
 
 func validateAccessTokenID(id AccessTokenID) error {
