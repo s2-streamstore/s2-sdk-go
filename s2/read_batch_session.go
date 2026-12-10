@@ -126,7 +126,7 @@ func (s *ReadBatchSession) Err() error {
 
 // Stops the session. Unless it already ended on a stop condition or error,
 // Next then returns false and Err returns a *SessionClosedError. Safe to call
-// from any goroutine.
+// from any goroutine. Close always returns nil.
 func (s *ReadBatchSession) Close() error {
 	if s == nil || s.reader == nil {
 		return nil

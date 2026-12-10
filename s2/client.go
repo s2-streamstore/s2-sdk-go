@@ -69,6 +69,10 @@ type ClientOptions struct {
 	Compression CompressionType
 }
 
+// Client is the entry point to the S2 API for one account. Create one with
+// [New] or [FromEnv], and call [Client.Close] when done with it. Its fields
+// group the account-level operations, and [Client.Basin] returns a handle for
+// working with one basin.
 type Client struct {
 	accessToken        string
 	baseURL            string

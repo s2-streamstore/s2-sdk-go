@@ -283,6 +283,9 @@ func (e *ServerError) Error() string {
 	return e.call.format(fmt.Sprintf("S2 API error: %s (HTTP %d)", e.Message, e.Status))
 }
 
+// IsRetryable reports whether repeating the request may succeed. If Code is
+// one the SDK knows and came with its expected HTTP status, Code decides.
+// Otherwise Status decides: 408, 429, 500, 502, 503 and 504 are retryable.
 func (e *ServerError) IsRetryable() bool {
 	if e == nil {
 		return false
@@ -664,8 +667,10 @@ func newBodyReadError(status int) *ServerError {
 }
 
 // AbortedError reports that a call was canceled or a session was aborted.
-// In Go both happen by canceling a context, and that context's
-// error is in the Unwrap chain, so errors.Is(err, context.Canceled) holds.
+// Canceling a context does this, and that context's error is in the Unwrap
+// chain, so errors.Is(err, context.Canceled) holds. [Client.Close] also
+// aborts calls and sessions in progress, with an AbortedError that wraps no
+// error.
 type AbortedError struct {
 	Message       string
 	cause         error

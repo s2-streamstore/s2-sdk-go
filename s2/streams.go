@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+// StreamsClient lists, creates, ensures, deletes and configures the streams
+// in one basin. Use it through BasinClient.Streams.
 type StreamsClient struct {
 	basin *BasinClient
 }
@@ -135,6 +137,8 @@ func (s *StreamsClient) Create(ctx context.Context, args CreateStreamArgs) (*Str
 //
 // It returns [ProvisionResultCreated] with the stream info if the stream was newly created,
 // [ProvisionResultUpdated] if its config changed, or [ProvisionResultNoop] if no write was needed.
+// If the server does not say which, any success other than HTTP 201 Created is
+// reported as [ProvisionResultUpdated], even if nothing changed.
 // The result is the last attempt's, so after a retry, a stream this call created
 // may be reported as updated or noop.
 func (s *StreamsClient) Ensure(ctx context.Context, args EnsureStreamArgs) (*EnsureStreamResponse, error) {

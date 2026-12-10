@@ -130,6 +130,7 @@ type AccessTokenScope struct {
 	Streams *ResourceSet `json:"streams,omitempty"`
 }
 
+// Operations that can be listed in [AccessTokenScope.Ops].
 const (
 	OperationListBasins          = "list-basins"
 	OperationCreateBasin         = "create-basin"
@@ -266,7 +267,8 @@ type StreamConfig struct {
 	// Delete-on-empty configuration.
 	DeleteOnEmpty *DeleteOnEmptyConfig `json:"delete_on_empty,omitempty"`
 	// Retention policy for the stream.
-	// If unspecified, the default is to retain records for 7 days.
+	// If unspecified when a stream is created or ensured, the basin's default stream configuration applies,
+	// and if that has none, the default is to retain records for 7 days.
 	RetentionPolicy *RetentionPolicy `json:"retention_policy,omitempty"`
 	// Storage class for recent writes.
 	// Discover available values with [LocationsClient.List].
@@ -329,7 +331,9 @@ type BasinReconfiguration struct {
 	StreamCipher *EncryptionAlgorithm `json:"stream_cipher,omitempty"`
 	// Set to true to clear the stream cipher, removing encryption for newly created streams.
 	// Takes precedence over StreamCipher.
-	ClearStreamCipher   bool                   `json:"-"`
+	ClearStreamCipher bool `json:"-"`
+	// Changes to the default stream configuration, which streams created in the basin start from.
+	// Only the fields set are changed.
 	DefaultStreamConfig *StreamReconfiguration `json:"default_stream_config,omitempty"`
 	// Set to true to clear the default stream config.
 	// Takes precedence over DefaultStreamConfig.
@@ -372,7 +376,7 @@ type StreamReconfiguration struct {
 	// Takes precedence over DeleteOnEmpty.
 	ClearDeleteOnEmpty bool `json:"-"`
 	// Retention policy for the stream.
-	// If unspecified, the default is to retain records for 7 days.
+	// If nil, the current retention policy is left unchanged.
 	RetentionPolicy *RetentionPolicy `json:"retention_policy,omitempty"`
 	// Set to true to clear the retention policy, restoring the server default (7 days).
 	// Takes precedence over RetentionPolicy.

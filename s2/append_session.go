@@ -339,9 +339,9 @@ func (r *AppendSession) Flush(ctx context.Context) error {
 	return last.result.err
 }
 
-// Closes the session after all inflight batches have an outcome, and returns
-// the session's failure, if any. New submissions after Close is called will be
-// rejected. Every call returns the same result.
+// Close rejects new submissions and waits until every batch the session
+// accepted, including batches not yet sent, has an outcome. It returns the
+// session's failure, if any. Every call returns the same result.
 func (r *AppendSession) Close() error {
 	r.closeOnce.Do(func() {
 		r.closing.Store(true)

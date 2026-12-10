@@ -290,8 +290,11 @@ A network policy restricts where a token may be used from:
 Every error the SDK returns implements [S2Error], and each kind of failure has
 its own type: [*ServerError] for a non-2xx response, and [*ValidationError],
 [*ConnectError], [*ConnectionLostError], [*TimeoutError], [*ProtocolError],
-[*AbortedError], [*SessionClosedError] and [*IndefiniteAppendError] for errors
-the SDK raises. Match them with errors.As:
+[*AbortedError], [*ClientClosedError], [*SessionClosedError] and
+[*IndefiniteAppendError] for errors the SDK raises. [*SeqNumMismatchError],
+[*FencingTokenMismatchError] and [*ReadUnwrittenError] are server errors that
+carry extra details, and errors.As also finds the [*ServerError] inside them.
+Match them with errors.As:
 
 	ack, err := stream.Append(ctx, input)
 	var serverErr *s2.ServerError
