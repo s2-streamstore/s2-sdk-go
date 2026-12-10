@@ -2,6 +2,79 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.30.0] - 2026-12-10
+
+A rebuild of the SDK's core around clear errors, predictable sessions and Go 1.26 idioms, bringing it level with the Rust SDK.
+
+> **Upgrading:** this release has many breaking changes. The [migration guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#upgrading-from-v0290) covers each one, with before-and-after code.
+
+### Highlights
+
+- **Typed errors.** Every failure has its own type behind the `S2Error` interface, so `errors.As` tells a timeout from a rejected append from a lost connection.
+- **Sessions you can reason about.** `Submit(ctx, …)` returns a ticket directly, `Flush` waits for everything accepted so far, `State()` gives a consistent snapshot, and the `Producer` owns its session.
+- **Reads on your schedule.** Read sessions fetch only while you iterate, with `UntilCaughtUp`, batch-at-a-time `ReadBatchSession`, and `Events` for following quiet streams.
+- **One connection pool.** Unary calls and sessions share HTTP/2 connections, and `Client.Close` shuts everything down.
+- **Go iterators throughout.** `ListAll`, `Batch` and `BatchIter` return iterators you `range` over.
+
+### Breaking changes
+
+- **Errors:** each failure is its own type, such as `*ServerError`, `*ValidationError`, `*TimeoutError`, `*ProtocolError`, `*AbortedError` and `*SessionClosedError`. Sentinel errors and made-up codes are gone. ([#508](https://github.com/s2-streamstore/s2-sdk-go/pull/508), [#509](https://github.com/s2-streamstore/s2-sdk-go/pull/509), [#510](https://github.com/s2-streamstore/s2-sdk-go/pull/510)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#errors)
+- **Client:** `New` and `FromEnv` return an error instead of panicking, and `ClientOptions.Endpoints` replaces `BaseURL` and `MakeBasinBaseURL`. ([#511](https://github.com/s2-streamstore/s2-sdk-go/pull/511)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#creating-a-client)
+- **Connections:** without your own `HTTPClient`, calls use the SDK's HTTP/2 pool and ignore `http.DefaultTransport` and proxy environment variables. ([#514](https://github.com/s2-streamstore/s2-sdk-go/pull/514)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#closing-a-client-and-connections)
+- **Settings:** timeouts, retry attempts and batching limits are pointers. Leave them nil for the default; an explicit 0 now fails. Pointer helpers such as `s2.Uint64` are gone in favor of `new(…)`. ([#553](https://github.com/s2-streamstore/s2-sdk-go/pull/553), [#561](https://github.com/s2-streamstore/s2-sdk-go/pull/561)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#creating-a-client)
+- **Read sessions:** they read only while you iterate, `UntilCaughtUp` replaces `CaughtUp`, every 416 ends the session, and `IgnoreCommandRecords` is removed. ([#516](https://github.com/s2-streamstore/s2-sdk-go/pull/516), [#517](https://github.com/s2-streamstore/s2-sdk-go/pull/517), [#530](https://github.com/s2-streamstore/s2-sdk-go/pull/530)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#read-sessions)
+- **Reading:** `ReadOptions.Start` replaces `SeqNum`, `Timestamp` and `TailOffset`. `CheckTail` returns a `StreamPosition`, and `NextSeqNum` replaces `NextReadPosition`. ([#537](https://github.com/s2-streamstore/s2-sdk-go/pull/537)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#reading)
+- **Stream handles:** stream config and retry overrides move to `StreamOptions`, and `StreamWithOptions` returns an error. ([#537](https://github.com/s2-streamstore/s2-sdk-go/pull/537)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#stream-handles)
+- **Append sessions:** `Submit(ctx, input)` returns the `*Ticket` directly, `MaxInflightBytes` is now `MaxUnackedBytes`, and `State()` replaces the separate getters. ([#519](https://github.com/s2-streamstore/s2-sdk-go/pull/519), [#574](https://github.com/s2-streamstore/s2-sdk-go/pull/574)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#append-sessions)
+- **Producer:** `stream.Producer(ctx, opts)` opens a Producer that owns its session, `Submit` takes a context, and `RecordAck` replaces `IndexedAppendAck`. ([#523](https://github.com/s2-streamstore/s2-sdk-go/pull/523)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#producer)
+- **Batching:** `Batch`, `BatchIter` and `BatchAccumulator` replace `Batcher`. ([#526](https://github.com/s2-streamstore/s2-sdk-go/pull/526)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#batching)
+- **Listing:** `ListAll` returns an iterator and replaces `Iter`. ([#527](https://github.com/s2-streamstore/s2-sdk-go/pull/527)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#listing-all-basins-streams-access-tokens-and-network-policies)
+- **Numbers and dates:** counts and positions are unsigned, and metrics use `time.Time`. ([#527](https://github.com/s2-streamstore/s2-sdk-go/pull/527)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#numbers-and-dates)
+- **New kinds from the server:** unions such as `Metric` and `RetentionPolicy` name an unrecognized kind in `Unknown` instead of leaving every field unset. ([#529](https://github.com/s2-streamstore/s2-sdk-go/pull/529)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#kinds-added-by-the-server-later)
+- **Compression:** responses must be uncompressed or use the configured `Compression`. ([#562](https://github.com/s2-streamstore/s2-sdk-go/pull/562)) · [guide](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#other-changes)
+
+Smaller renames and removals are listed under [Other changes](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.30.0/MIGRATION.md#other-changes).
+
+### Features
+
+- `ReadSession.Events` and `ReadBatchSession.Events` yield the server's heartbeats alongside records, so a loop can follow a stream that goes quiet. ([#575](https://github.com/s2-streamstore/s2-sdk-go/pull/575))
+- `ReadBatchSession` returns records in the batches the server sent. ([#548](https://github.com/s2-streamstore/s2-sdk-go/pull/548))
+- `AppendSession.Flush` waits until every batch accepted so far is acknowledged. ([#520](https://github.com/s2-streamstore/s2-sdk-go/pull/520))
+- `WithRetryConfig` on client, basin and stream handles overrides retry settings, keeping the parent's for anything left unset. ([#555](https://github.com/s2-streamstore/s2-sdk-go/pull/555))
+- `ReadRetryPolicyUnbounded` keeps a read retrying through an outage. ([#530](https://github.com/s2-streamstore/s2-sdk-go/pull/530))
+- `ErrorCode` constants and `ServerError.KnownCode` match server error codes without string literals. ([#563](https://github.com/s2-streamstore/s2-sdk-go/pull/563))
+- Token activity metrics, with `AccountMetricSetTokenActivity` and `RecordMetric`. ([#529](https://github.com/s2-streamstore/s2-sdk-go/pull/529))
+
+### Fixes
+
+**Appends**
+- An append fails with `*ProtocolError` on an ack that doesn't match its batch. ([#518](https://github.com/s2-streamstore/s2-sdk-go/pull/518))
+- When a session ends, each pending batch gets its own outcome, and only a batch that may have been appended is reported as possibly appended. ([#522](https://github.com/s2-streamstore/s2-sdk-go/pull/522))
+- The server's response now decides how a request ends. Before, a 412 could surface as a lost connection, and rarely, a batch got another batch's ack. ([#535](https://github.com/s2-streamstore/s2-sdk-go/pull/535))
+- Aborting no longer hangs a session that is blocked on a write. ([#539](https://github.com/s2-streamstore/s2-sdk-go/pull/539))
+- Sessions honor `retry-after-ms`, retry definite errors such as 429 under `AppendRetryPolicyNoSideEffects`, and act on repeated reconnect advice. ([#534](https://github.com/s2-streamstore/s2-sdk-go/pull/534))
+- net/http no longer resends an append on its own, outside the retry policy, which could append the records twice. ([#544](https://github.com/s2-streamstore/s2-sdk-go/pull/544))
+- A canceled `Submit` releases its batch right away, and `Flush` with a canceled context returns the outcome that is already in. ([#573](https://github.com/s2-streamstore/s2-sdk-go/pull/573))
+
+**Connections**
+- A stalled write no longer holds other requests past their timeout, and a timed-out connection takes no new requests. ([#549](https://github.com/s2-streamstore/s2-sdk-go/pull/549))
+- The pool respects the server's stream limit and stops using a connection as soon as the server says it is going away. ([#546](https://github.com/s2-streamstore/s2-sdk-go/pull/546))
+- http and https requests to the same host never share a connection. ([#533](https://github.com/s2-streamstore/s2-sdk-go/pull/533))
+- With the default `CompressionNone`, responses are no longer gzipped unless you ask: about 37% less client CPU on session workloads. ([#550](https://github.com/s2-streamstore/s2-sdk-go/pull/550))
+- `retry-after-ms` waits are capped at 60 seconds. ([#513](https://github.com/s2-streamstore/s2-sdk-go/pull/513))
+
+**Reads and listing**
+- After a session fails, every later `UntilCaughtUp` loop yields the failure. ([#564](https://github.com/s2-streamstore/s2-sdk-go/pull/564))
+- `List` and `ListAll` fail with `*ProtocolError` on an empty page that claims more to come, and on a page whose last key can't start the next one, instead of stopping early or looping. ([#552](https://github.com/s2-streamstore/s2-sdk-go/pull/552), [#573](https://github.com/s2-streamstore/s2-sdk-go/pull/573))
+- `List` and `ListAll` check `Prefix` and `StartAfter` before sending. ([#528](https://github.com/s2-streamstore/s2-sdk-go/pull/528))
+
+**Inputs**
+- A `ResourceSet` or `RetentionPolicy` with both kinds set fails with `*ValidationError` instead of sending invalid JSON. ([#573](https://github.com/s2-streamstore/s2-sdk-go/pull/573))
+
+### Documentation
+
+- Every exported type is documented, and docs describe behavior in Go terms rather than HTTP details. ([#565](https://github.com/s2-streamstore/s2-sdk-go/pull/565), [#576](https://github.com/s2-streamstore/s2-sdk-go/pull/576))
+
 ## [v0.29.0] - 2026-11-30
 
 ### Features
