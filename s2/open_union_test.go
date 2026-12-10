@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -78,6 +79,9 @@ func TestOpenUnionsDecodeKnownTags(t *testing.T) {
 	}
 }
 
+// A union with an unknown kind, or with no kind or two kinds set, fails before
+// anything is sent.
+//
 // spec: r1 F2
 func TestUnknownUnionVariantsCannotBeSent(t *testing.T) {
 	unknownRetention := &RetentionPolicy{Unknown: "some-future-kind"}
@@ -106,6 +110,20 @@ func TestUnknownUnionVariantsCannotBeSent(t *testing.T) {
 			_, err := c.AccessTokens.Issue(context.Background(), IssueAccessTokenArgs{
 				ID:    "token",
 				Scope: AccessTokenScope{Basins: &ResourceSet{Unknown: "some-future-kind"}},
+			})
+			return err
+		},
+		"create stream with two retention kinds": func(c *Client) error {
+			_, err := c.Basin("my-basin").Streams.Create(context.Background(), CreateStreamArgs{
+				Stream: "s",
+				Config: &StreamConfig{RetentionPolicy: &RetentionPolicy{Age: new(uint64(60)), Infinite: &InfiniteRetention{}}},
+			})
+			return err
+		},
+		"issue access token with two resource set kinds": func(c *Client) error {
+			_, err := c.AccessTokens.Issue(context.Background(), IssueAccessTokenArgs{
+				ID:    "token",
+				Scope: AccessTokenScope{Basins: &ResourceSet{Exact: new("my-basin"), Prefix: new("my-")}},
 			})
 			return err
 		},
@@ -138,6 +156,11 @@ func TestUnknownUnionVariantsCannotBeSent(t *testing.T) {
 			var validationErr *ValidationError
 			if !errors.As(err, &validationErr) {
 				t.Fatalf("got %v, want a ValidationError", err)
+			}
+			// The two-kind cases must fail on their own check, not another.
+			twoKinds := name == "create stream with two retention kinds" || name == "issue access token with two resource set kinds"
+			if twoKinds && !strings.Contains(validationErr.Message, "must set exactly one of") {
+				t.Fatalf("got %q, want the exactly-one-kind error", validationErr.Message)
 			}
 		})
 	}

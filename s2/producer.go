@@ -503,11 +503,16 @@ func (p *Producer) Flush(ctx context.Context) error {
 		return nil
 	}
 	// Records settle in order, so once the last batch has settled, every
-	// batch before it has too.
+	// batch before it has too. An outcome that is already in wins over a
+	// canceled ctx, as for Ack (spec A6, A7).
 	select {
 	case <-last.done:
-	case <-ctx.Done():
-		return p.op.fail(newAbortedError(ctx.Err()), 0)
+	default:
+		select {
+		case <-last.done:
+		case <-ctx.Done():
+			return p.op.fail(newAbortedError(ctx.Err()), 0)
+		}
 	}
 	if last.err == nil {
 		return nil

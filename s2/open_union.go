@@ -58,8 +58,11 @@ func (r *ResourceSet) UnmarshalJSON(data []byte) error {
 }
 
 func (r ResourceSet) MarshalJSON() ([]byte, error) {
-	if r.Unknown != "" || (r.Exact == nil && r.Prefix == nil) {
+	if r.Unknown != "" {
 		return nil, unknownVariantError("resource set", r.Unknown)
+	}
+	if (r.Exact == nil) == (r.Prefix == nil) {
+		return nil, newValidationError("resource set must set exactly one of Exact and Prefix")
 	}
 	type plain ResourceSet
 	return json.Marshal(plain(r))
@@ -75,8 +78,11 @@ func (r *RetentionPolicy) UnmarshalJSON(data []byte) error {
 }
 
 func (r RetentionPolicy) MarshalJSON() ([]byte, error) {
-	if r.Unknown != "" || (r.Age == nil && r.Infinite == nil) {
+	if r.Unknown != "" {
 		return nil, unknownVariantError("retention policy", r.Unknown)
+	}
+	if (r.Age == nil) == (r.Infinite == nil) {
+		return nil, newValidationError("retention policy must set exactly one of Age and Infinite")
 	}
 	type plain RetentionPolicy
 	return json.Marshal(plain(r))
@@ -92,8 +98,11 @@ func (p *PublicNetPolicy) UnmarshalJSON(data []byte) error {
 }
 
 func (p PublicNetPolicy) MarshalJSON() ([]byte, error) {
-	if p.Unknown != "" || p.Cidrs == nil {
+	if p.Unknown != "" {
 		return nil, unknownVariantError("public net policy", p.Unknown)
+	}
+	if p.Cidrs == nil {
+		return nil, newValidationError("public net policy must set Cidrs")
 	}
 	type plain PublicNetPolicy
 	return json.Marshal(plain(p))
@@ -109,8 +118,11 @@ func (p *PrivateNetPolicy) UnmarshalJSON(data []byte) error {
 }
 
 func (p PrivateNetPolicy) MarshalJSON() ([]byte, error) {
-	if p.Unknown != "" || p.Aws == nil {
+	if p.Unknown != "" {
 		return nil, unknownVariantError("private net policy", p.Unknown)
+	}
+	if p.Aws == nil {
+		return nil, newValidationError("private net policy must set Aws")
 	}
 	type plain PrivateNetPolicy
 	return json.Marshal(plain(p))

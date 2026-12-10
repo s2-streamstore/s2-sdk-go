@@ -31,7 +31,8 @@ func (b *BasinsClient) List(ctx context.Context, args *ListBasinsArgs) (*ListBas
 
 // list makes one list call. An empty page with has_more set fails with a
 // [ProtocolError]. With checkOrder, so does a page that does not advance past
-// args.StartAfter.
+// args.StartAfter, or one with more to come whose last key can't start the
+// next page.
 func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs, checkOrder bool) (*ListBasinsResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -57,7 +58,7 @@ func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs
 		if err != nil {
 			return nil, err
 		}
-		if err := checkPage(result.Basins, result.HasMore, args.StartAfter, basinKey, checkOrder); err != nil {
+		if err := checkPage(result.Basins, result.HasMore, args.StartAfter, basinKey, basinNameFilterProblem, checkOrder); err != nil {
 			return nil, err
 		}
 
