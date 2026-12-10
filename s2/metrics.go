@@ -14,6 +14,7 @@ import (
 	"time"
 )
 
+// Arguments for [MetricsClient.Account].
 type AccountMetricsArgs struct {
 	// Metric set to return.
 	Set AccountMetricSet `json:"set"`
@@ -24,11 +25,12 @@ type AccountMetricsArgs struct {
 	End *time.Time `json:"end,omitempty"`
 	// Interval to aggregate over for timeseries metric sets.
 	Interval *TimeseriesInterval `json:"interval,omitempty"`
-	// Access token IDs, as a repeated parameter. Between 1 and 50 are required
-	// for the `token-activity` metric set.
+	// Access token IDs. Between 1 and 50 are required for
+	// [AccountMetricSetTokenActivity].
 	TokenIDs []AccessTokenID `json:"token_id,omitempty"`
 }
 
+// Arguments for [MetricsClient.Basin].
 type BasinMetricsArgs struct {
 	//  Basin name.
 	Basin string `json:"basin"`
@@ -43,6 +45,7 @@ type BasinMetricsArgs struct {
 	Interval *TimeseriesInterval `json:"interval,omitempty"`
 }
 
+// Arguments for [MetricsClient.Stream].
 type StreamMetricsArgs struct {
 	// Basin name.
 	Basin string `json:"basin"`
