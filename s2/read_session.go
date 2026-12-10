@@ -811,8 +811,8 @@ func (s *ReadSession) Next() bool {
 // stream's tail. It ends with no records if the session is already
 // caught up. Ending, or breaking out of the loop, leaves the session open, so
 // later calls to Next continue from the next record. If the session ends with
-// an error before it caught up, the loop yields that error and stops, and so
-// does every later loop; Err returns it too. If a stop condition ends the
+// an error while it isn't caught up, the loop yields that error and stops, and
+// so does every later loop; Err returns it too. If a stop condition ends the
 // session first, the loop stops with no error and IsCaughtUp stays false.
 func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 	return func(yield func(SequencedRecord, error) bool) {

@@ -98,8 +98,7 @@ if err != nil {
 ### Read sessions
 
 - A read session now reads from the network only while `Next` or `UntilCaughtUp` runs. It sends no request until you first call one of them, and it doesn't fetch records ahead of you. Call `Next` from one goroutine at a time; `Close` and canceling the context still work from any goroutine.
-- `CaughtUp()` and `CaughtUpFuture` are removed. Use `UntilCaughtUp()`, which iterates records until the session is caught up with the stream's tail, then stops and leaves the session open.
-- Once a read session fails or is aborted before it caught up, every later `UntilCaughtUp` loop yields the same error, like `Next` and `Err`. Before, only the first loop yielded it, and later loops ended as if the session had stopped normally.
+- `CaughtUp()` and `CaughtUpFuture` are removed. Use `UntilCaughtUp()`, which iterates records until the session is caught up with the stream's tail, then stops and leaves the session open. If the session fails or is aborted while it isn't caught up, every `UntilCaughtUp` loop yields that error, like `Next` and `Err`.
 - `IsCaughtUp()` keeps its value after the session ends, and a reconnect no longer resets it.
 - A `416` response no longer changes the next read position (now `NextSeqNum()`), `LastObservedTail()`, or `IsCaughtUp()`. It always ends the session with an error, `*ReadUnwrittenError` when the response includes the tail, even on a request that resumes after a retry. Before, a resumed `416` could end the session with no error.
 - If you start at a sequence number without `Clamp`, `NextSeqNum()` returns that number before you read anything. For other starts it reports false until the server reports a position.

@@ -83,8 +83,8 @@ func (s *ReadBatchSession) Next() bool {
 // stream's tail. It ends with no batches if the session is already caught up.
 // Ending, or breaking out of the loop, leaves the session open, so later calls
 // to Next continue from the next batch. If the session ends with an error
-// before it caught up, the loop yields that error and stops, and so does every
-// later loop; Err returns it too. If a stop condition ends the session first,
+// while it isn't caught up, the loop yields that error and stops, and so does
+// every later loop; Err returns it too. If a stop condition ends the session first,
 // the loop stops with no error and IsCaughtUp stays false.
 func (s *ReadBatchSession) UntilCaughtUp() iter.Seq2[*ReadBatch, error] {
 	return func(yield func(*ReadBatch, error) bool) {
