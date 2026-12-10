@@ -347,9 +347,9 @@ func (r *AppendSession) Close() error {
 	r.closeOnce.Do(func() {
 		r.closing.Store(true)
 		r.capacity.Close()
-		// With nothing pending the session is closed at once, never closing
-		// (spec A8a, A9). Enqueues check closing under inflightMu, so none can
-		// slip in after this check.
+		// With nothing pending the session is closed at once, never closing.
+		// Enqueues check closing under inflightMu, so none can slip in after
+		// this check.
 		r.inflightMu.Lock()
 		if len(r.inflightQueue) == 0 {
 			r.stateMu.Lock()
@@ -417,42 +417,41 @@ func (r *AppendSession) Close() error {
 	return r.failure
 }
 
-// AppendSessionStatus is where an append session or Producer is in its life.
+// Lifecycle status of an append session or Producer.
 type AppendSessionStatus string
 
 const (
-	// AppendSessionStatusOpen accepts new batches or records.
+	// Accepting new batches or records.
 	AppendSessionStatusOpen AppendSessionStatus = "open"
-	// AppendSessionStatusClosing is closing: it accepts nothing new and waits
-	// for what it accepted to settle.
+	// Close was called, and accepted work is still settling.
 	AppendSessionStatusClosing AppendSessionStatus = "closing"
-	// AppendSessionStatusClosed closed without a failure.
+	// Closed cleanly, or aborted with nothing pending.
 	AppendSessionStatusClosed AppendSessionStatus = "closed"
-	// AppendSessionStatusFailed closed with a failure.
+	// Closed by a failure, or aborted with work pending.
 	AppendSessionStatusFailed AppendSessionStatus = "failed"
 )
 
-// AppendSessionState is a snapshot of an [AppendSession]. All its fields come
-// from the same moment.
+// Snapshot of an [AppendSession], returned by [AppendSession.State]. Every
+// field is from the same moment.
 type AppendSessionState struct {
+	// Lifecycle status.
 	Status AppendSessionStatus
-	// Failure is what the session failed with, set only when Status is
-	// AppendSessionStatusFailed.
+	// Error the session failed with, the same one Close returns. Set only
+	// when Status is AppendSessionStatusFailed.
 	Failure error
-	// Metered bytes of accepted batches that await an outcome, counted
-	// against MaxUnackedBytes. 0 once the session is closed or failed.
+	// Metered bytes of accepted batches awaiting acknowledgement, counted
+	// against MaxUnackedBytes. 0 once closed or failed.
 	UnackedBytes uint64
-	// Accepted batches that await an outcome. 0 once the session is closed or
-	// failed.
+	// Accepted batches awaiting acknowledgement. 0 once closed or failed.
 	UnackedBatches uint64
 	// Batches acknowledged so far.
 	AckedBatches uint64
-	// The most recent ack, or nil before the first one.
+	// Most recent acknowledgement, or nil if there is none yet.
 	LastAck *AppendAck
 }
 
-// State returns a snapshot of the session. It doesn't block, and it is safe
-// to call from any goroutine.
+// State returns a snapshot of the session. It doesn't block, and it is safe to
+// call from any goroutine.
 func (r *AppendSession) State() AppendSessionState {
 	r.stateMu.RLock()
 	defer r.stateMu.RUnlock()
@@ -466,7 +465,7 @@ func (r *AppendSession) State() AppendSessionState {
 		state.LastAck = new(*r.lastAckedPosition)
 	}
 	// Every write of closed and failure holds stateMu, together with zeroing
-	// the unacked counts, so they are read here with them (spec A9).
+	// the unacked counts, so they are read here with them.
 	switch {
 	case r.closed && r.failure != nil:
 		state.Status, state.Failure = AppendSessionStatusFailed, r.failure
@@ -1225,7 +1224,7 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 		r.idleSince = time.Now()
 		if r.closing.Load() {
 			// The final ack of a closing session closes it, before the
-			// batch's ticket settles (spec A8a, A9).
+			// batch's ticket settles.
 			r.closedMu.Lock()
 			r.closed = true
 			r.closedMu.Unlock()
