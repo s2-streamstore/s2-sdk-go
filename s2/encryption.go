@@ -29,8 +29,9 @@ var (
 	newEncryptionKeyFromBytesOp = opScope{operation: "new_encryption_key_from_bytes", readOnly: true}
 )
 
-// Create a new [EncryptionKey] from base64-encoded key material. An empty key
-// fails with a [ValidationError]; the server checks the length.
+// Create a new [EncryptionKey] from base64-encoded key material. Whitespace
+// around key is ignored. It fails with a [ValidationError] if key is empty or
+// is not valid standard base64 with padding; the server checks the length.
 func NewEncryptionKey(key string) (EncryptionKey, error) {
 	normalized := strings.TrimSpace(key)
 	if normalized == "" {

@@ -160,6 +160,18 @@ func validateReadOptions(opts *ReadOptions) error {
 	return nil
 }
 
+// Read reads one batch of records, without opening a session. The batch may
+// be empty, such as when the read reaches the tail and no new record arrives
+// before the wait ends. By default the server answers at once. With opts.Wait
+// set, the server waits up to that many seconds for new records at the tail,
+// and the request timeout is extended by opts.Wait. The server caps the wait
+// at 60 seconds. opts.Count and opts.Bytes limit the batch. Even without them,
+// a batch holds at most 1000 records and 1 MiB. To keep reading as new
+// records arrive, use [StreamClient.ReadSession].
+//
+// Retryable failures are retried with the stream handle's retry
+// configuration, within its RetryConfig.MaxAttempts budget unless
+// opts.RetryPolicy is [ReadRetryPolicyUnbounded].
 func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch, error) {
 	op := streamOp("read", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if err := s.invalidErr; err != nil {

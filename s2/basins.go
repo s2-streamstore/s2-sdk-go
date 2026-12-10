@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 )
 
+// BasinsClient lists, creates, ensures, deletes and configures basins.
+// Use it through Client.Basins.
 type BasinsClient struct {
 	client *Client
 }
@@ -131,6 +133,8 @@ func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*Basin
 //
 // It returns [ProvisionResultCreated] with the basin info if the basin was newly created,
 // [ProvisionResultUpdated] if its config changed, or [ProvisionResultNoop] if no write was needed.
+// If the server does not say which, any success other than HTTP 201 Created is
+// reported as [ProvisionResultUpdated], even if nothing changed.
 // The result is the last attempt's, so after a retry, a basin this call created
 // may be reported as updated or noop.
 func (b *BasinsClient) Ensure(ctx context.Context, args EnsureBasinArgs) (*EnsureBasinResponse, error) {

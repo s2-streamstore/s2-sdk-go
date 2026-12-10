@@ -7,7 +7,9 @@ import (
 	"time"
 )
 
-// Basin client.
+// BasinClient is a handle for one basin. Get one from [Client.Basin]. Use its
+// Streams field to manage the basin's streams, and [BasinClient.Stream] to
+// read and append.
 type BasinClient struct {
 	client             *Client // Reference to parent Client for shared resources
 	name               string

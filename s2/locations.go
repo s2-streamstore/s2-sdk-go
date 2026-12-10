@@ -4,6 +4,8 @@ import (
 	"context"
 )
 
+// LocationsClient lists the locations available to the account and gets or
+// sets its default location. Use it through Client.Locations.
 type LocationsClient struct {
 	client *Client
 }

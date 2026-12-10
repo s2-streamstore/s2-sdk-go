@@ -86,6 +86,13 @@
     },
     {
       "kind": "doc",
+      "target": "StreamConfig.RetentionPolicy",
+      "spec": "Retention policy for the stream. If unspecified, the default is to retain records for 7 days.",
+      "go": "Retention policy for the stream. If unspecified when a stream is created or ensured, the basin's default stream configuration applies, and if that has none, the default is to retain records for 7 days.",
+      "reason": "On create and ensure, unset fields take the basin's default stream configuration before the global default."
+    },
+    {
+      "kind": "doc",
       "target": "AccountMetricsArgs.Start",
       "spec": "Start timestamp as Unix epoch seconds, if applicable for the metric set. Time ranges may span at most 90 days.",
       "go": "Start of the time range, inclusive, if applicable for the metric set. Time ranges may span at most 90 days.",

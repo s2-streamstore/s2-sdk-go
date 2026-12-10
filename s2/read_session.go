@@ -864,6 +864,7 @@ func (s *ReadSession) Err() error {
 // Stops the session. Unless it already ended on a stop condition or error,
 // Next then returns false and Err returns a *SessionClosedError; records
 // fetched but not yet returned are dropped. Safe to call from any goroutine.
+// Close always returns nil.
 func (s *ReadSession) Close() error {
 	if s == nil || s.reader == nil {
 		return nil

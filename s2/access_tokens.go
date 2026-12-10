@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+// AccessTokensClient lists, issues and revokes access tokens.
+// Use it through Client.AccessTokens.
 type AccessTokensClient struct {
 	client *Client
 }

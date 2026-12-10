@@ -20,6 +20,8 @@ import (
 	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
 )
 
+// StreamClient is a handle for one stream in a basin. Get one from
+// [BasinClient.Stream] or [BasinClient.StreamWithOptions].
 type StreamClient struct {
 	name          StreamName
 	basinClient   *BasinClient
@@ -134,6 +136,7 @@ func (s *StreamClient) retry() *RetryConfig {
 	}
 }
 
+// Name returns the stream's name.
 func (s *StreamClient) Name() StreamName {
 	return s.name
 }
@@ -474,6 +477,8 @@ const (
 	// Maximum number of records allowed in a single append batch.
 	MaxBatchRecords = 1000
 	// Maximum metered size in bytes for a single append batch (1 MiB).
+	// MaxBatchMeteredBytes is also the largest metered size a single record
+	// can have, since a record must fit in a batch.
 	MaxBatchMeteredBytes = 1 * 1024 * 1024 // 1 MiB
 	// Maximum fencing token length in bytes.
 	MaxFencingTokenLength = 36

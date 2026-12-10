@@ -59,7 +59,8 @@ type StreamMetricsArgs struct {
 	Interval *TimeseriesInterval `json:"interval,omitempty"`
 }
 
-// Metrics client.
+// MetricsClient gets account, basin and stream metrics.
+// Use it through Client.Metrics.
 type MetricsClient struct {
 	client *Client
 }

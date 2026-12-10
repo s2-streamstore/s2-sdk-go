@@ -7,6 +7,8 @@ import (
 	"net/url"
 )
 
+// NetworkPoliciesClient lists, creates, gets and deletes network policies.
+// Use it through Client.NetworkPolicies.
 type NetworkPoliciesClient struct {
 	client *Client
 }
