@@ -350,7 +350,7 @@ func performAppend(ctx context.Context, stream *s2.StreamClient, op operation) (
 		ack, _, err := appendBatch(ctx, stream, true, op.Input)
 		return ack, err
 	}
-	producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: 1, MatchSeqNum: op.Input.MatchSeqNum, FencingToken: op.Input.FencingToken})
+	producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: new(1), MatchSeqNum: op.Input.MatchSeqNum, FencingToken: op.Input.FencingToken})
 	if err != nil {
 		return nil, err
 	}
