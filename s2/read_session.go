@@ -513,6 +513,13 @@ func (r *streamReader) attemptEnded(err error) {
 		"max_attempts", r.attemptLimit(unbounded),
 		"delay", r.backoff,
 		"error", err)
+	if r.ctx.Err() == nil {
+		budget := r.maxAttempts()
+		if unbounded {
+			budget = 0
+		}
+		r.retryConfig.notifyRetry(r.logger, r.op, r.attempts, budget, r.backoff, err)
+	}
 }
 
 // openAttempt sends a request and waits for its response to begin.
