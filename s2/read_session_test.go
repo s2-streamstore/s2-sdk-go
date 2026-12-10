@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -1668,5 +1669,75 @@ func TestReadSessionCloseIsAtomicWithRecordDeliveryAndState(t *testing.T) {
 				t.Fatalf("delivered %d/%d records before Close(), yet Err() = %v (want SessionClosedError)", delivered, len(records), session.Err())
 			}
 		}
+	}
+}
+
+// spec: r1 R6d
+func TestReadSessionEventsYieldHeartbeatsBetweenRecords(t *testing.T) {
+	var body bytes.Buffer
+	// The tail on a batch of records is not a heartbeat.
+	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 0}, {SeqNum: 1}, {SeqNum: 2}}, &pb.StreamPosition{SeqNum: 4}))
+	body.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 4, Timestamp: 40}))
+	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 4, Timestamp: 40}}, nil))
+	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), &ReadOptions{Wait: new(uint32(0))})
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+
+	// Breaking out leaves record 1 buffered for Next.
+	for event, err := range session.Events() {
+		if err != nil || event.Heartbeat != nil || event.Record.SeqNum != 0 {
+			t.Fatalf("expected record 0, got %+v, %v", event, err)
+		}
+		break
+	}
+	if !session.Next() || session.Record().SeqNum != 1 {
+		t.Fatalf("expected Next to return record 1, err=%v", session.Err())
+	}
+
+	got := make([]string, 0, 3)
+	for event, err := range session.Events() {
+		if err != nil {
+			t.Fatalf("events: %v", err)
+		}
+		if tail := event.Heartbeat; tail != nil {
+			got = append(got, fmt.Sprintf("heartbeat %d/%d", tail.SeqNum, tail.Timestamp))
+			// The session's state already reflects the heartbeat.
+			if next, ok := session.NextSeqNum(); !ok || next != 4 || !session.IsCaughtUp() {
+				t.Fatalf("at the heartbeat: next seq %d (%v), caught up %v", next, ok, session.IsCaughtUp())
+			}
+			continue
+		}
+		got = append(got, fmt.Sprintf("record %d", event.Record.SeqNum))
+		if event.Record.SeqNum == 4 {
+			break
+		}
+	}
+	if want := []string{"record 2", "heartbeat 4/40", "record 4"}; !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+}
+
+// spec: r1 R6d, R9c
+func TestReadSessionEventsFailEveryLoopAfterAFailure(t *testing.T) {
+	rt := &staticStatusRoundTripper{status: http.StatusBadRequest, body: []byte(`{"code":"invalid","message":"bad"}`)}
+	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("open read session: %v", err)
+	}
+	defer session.Close()
+	var first error
+	for range 2 {
+		var errs []error
+		for _, err := range session.Events() {
+			errs = append(errs, err)
+		}
+		var serverErr *ServerError
+		if len(errs) != 1 || !errors.As(errs[0], &serverErr) || (first != nil && errs[0] != first) {
+			t.Fatalf("loop yielded %v, want the same ServerError once", errs)
+		}
+		first = errs[0]
 	}
 }

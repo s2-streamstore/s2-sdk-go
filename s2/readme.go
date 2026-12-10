@@ -115,8 +115,8 @@ Read session
 		fmt.Printf("next time, start from seq %d\n", seqNum)
 	}
 
-A session reads from the network only while Next or UntilCaughtUp runs, and
-doesn't fetch records ahead of you. Call them from one goroutine at a time.
+A session reads from the network only while you read from it, and doesn't
+fetch records ahead of you. Read from a session on one goroutine at a time.
 
 To read the records already in a stream and then stop, use UntilCaughtUp on a
 new session. It stops once the session reaches the stream's tail and leaves the
@@ -127,6 +127,20 @@ session open, so you can keep reading new records with Next afterwards:
 			log.Fatal(err)
 		}
 		// process rec
+	}
+
+To also see the heartbeats the server sends while a stream is quiet, use
+Events. Each heartbeat holds the stream's tail:
+
+	for event, err := range session.Events() {
+		if err != nil {
+			log.Fatal(err)
+		}
+		if event.Heartbeat != nil {
+			// no new records; the session is caught up
+			continue
+		}
+		// process event.Record
 	}
 
 Unary Read
