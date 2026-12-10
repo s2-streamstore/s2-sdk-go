@@ -16,6 +16,9 @@ import (
 	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
 )
 
+// deniedCode is the error code the test server sends.
+const deniedCode = "permission_denied"
+
 // Every call advertises only the configured encoding, and a response or
 // session frame in any other encoding is rejected. The server here always
 // answers in gzip.
@@ -121,7 +124,7 @@ func TestResponsesUseOnlyTheConfiguredEncoding(t *testing.T) {
 				// error has only its status (spec E2).
 				wantCode := ""
 				if tc.accepted {
-					wantCode = "permission_denied"
+					wantCode = deniedCode
 				}
 				var serverErr *ServerError
 				if !errors.As(err, &serverErr) || serverErr.Status != http.StatusForbidden || serverErr.Code != wantCode {
@@ -139,7 +142,7 @@ func TestResponsesUseOnlyTheConfiguredEncoding(t *testing.T) {
 				err := readOne(ctx, client.Basin("my-basin").Stream("s"))
 				wantCode := ""
 				if tc.accepted {
-					wantCode = "permission_denied"
+					wantCode = deniedCode
 				}
 				var serverErr *ServerError
 				if !errors.As(err, &serverErr) || serverErr.Status != http.StatusTemporaryRedirect || serverErr.Code != wantCode {
