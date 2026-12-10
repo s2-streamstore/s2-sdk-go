@@ -383,6 +383,7 @@ fmt.Println(tail.SeqNum)
 
 ### Other changes
 
+- Responses must be uncompressed or use the configured `Compression`. With `CompressionNone`, requests now send `Accept-Encoding: identity`. A response or session frame in another encoding fails with `*ProtocolError`, or, for an error response, with a `*ServerError` that has only its status. Before, the SDK decompressed gzip or zstd whatever the setting.
 - `AppendRetryPolicyNoSideEffects` is now `"no_side_effects"`. The old value `"noSideEffects"` fails with `*ValidationError`.
 - `MeteredBytes` methods on `AppendRecord`, `AppendInput` and `SequencedRecord` replace `MeteredPayloadBytes`, `MeteredBatchBytes` and `MeteredSequencedRecordBytes`. All return `uint64`; `MeteredBatchBytes` returned `int64`. For a slice of records, write `s2.AppendInput{Records: records}.MeteredBytes()`.
 - Removed: `DefaultRetryConfig` (`New` applies the defaults), `ErrorInfo`, and the `Int32` and `Int64` helpers (use `new(int64(n))`).

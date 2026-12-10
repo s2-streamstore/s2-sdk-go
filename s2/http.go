@@ -129,9 +129,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 			req.Header.Set("Content-Encoding", h.compression.ContentEncoding())
 		}
 	}
-	if encoding := h.compression.AcceptEncoding(); encoding != "" {
-		req.Header.Set("Accept-Encoding", encoding)
-	}
+	req.Header.Set("Accept-Encoding", h.compression.AcceptEncoding())
 
 	if h.basinName != "" {
 		req.Header.Set("s2-basin", h.basinName)
@@ -161,12 +159,15 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 	logDebug(h.logger, "s2 http response", "method", method, "path", path, "status", resp.StatusCode)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		apiErr := parseHTTPError(resp)
+		apiErr := parseHTTPError(resp, h.compression)
 		if shouldRetireConnection(apiErr) || errors.Is(context.Cause(reqCtx), errRequestTimedOut) {
 			connection.poison()
 		}
 		logDebug(h.logger, "s2 http error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
 		return nil, apiErr
+	}
+	if err := checkResponseEncoding(resp.Header, h.compression); err != nil {
+		return nil, err
 	}
 
 	if result != nil {
@@ -188,7 +189,7 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 			}
 			return nil, makeConnectionLostError(err, "response body read")
 		}
-		data, err = decompressResponseBody(resp, data)
+		data, err = decompressResponseBody(resp, data, h.compression)
 		if err != nil {
 			return nil, err
 		}
@@ -279,10 +280,8 @@ func (h *httpClient) requestProto(
 	}
 	if result != nil {
 		req.Header.Set("Accept", protoContentType)
-		if encoding := h.compression.AcceptEncoding(); encoding != "" {
-			req.Header.Set("Accept-Encoding", encoding)
-		}
 	}
+	req.Header.Set("Accept-Encoding", h.compression.AcceptEncoding())
 
 	if h.basinName != "" {
 		req.Header.Set("s2-basin", h.basinName)
@@ -312,12 +311,15 @@ func (h *httpClient) requestProto(
 	logDebug(h.logger, "s2 http proto response", "method", method, "path", path, "status", resp.StatusCode)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		apiErr := parseHTTPError(resp)
+		apiErr := parseHTTPError(resp, h.compression)
 		if shouldRetireConnection(apiErr) || errors.Is(context.Cause(reqCtx), errRequestTimedOut) {
 			connection.poison()
 		}
 		logDebug(h.logger, "s2 http proto error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
 		return apiErr
+	}
+	if err := checkResponseEncoding(resp.Header, h.compression); err != nil {
+		return err
 	}
 
 	if result != nil {
@@ -339,7 +341,7 @@ func (h *httpClient) requestProto(
 			return makeConnectionLostError(err, "response body read")
 		}
 
-		data, err = decompressResponseBody(resp, data)
+		data, err = decompressResponseBody(resp, data, h.compression)
 		if err != nil {
 			return err
 		}

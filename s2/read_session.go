@@ -540,9 +540,7 @@ func (r *streamReader) openAttempt() error {
 	}
 	req.Header.Set("Authorization", "Bearer "+r.streamClient.basinClient.accessToken)
 	req.Header.Set("Accept", "application/protobuf")
-	if encoding := r.streamClient.basinClient.compression.AcceptEncoding(); encoding != "" {
-		req.Header.Set("Accept-Encoding", encoding)
-	}
+	req.Header.Set("Accept-Encoding", r.streamClient.basinClient.compression.AcceptEncoding())
 	req.Header.Set("Content-Type", "s2s/proto")
 	if basinName := r.streamClient.basinClient.basinHeaderValue(); basinName != "" {
 		req.Header.Set("s2-basin", basinName)
@@ -584,7 +582,7 @@ func (r *streamReader) openAttempt() error {
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		logDebug(r.logger, "s2 read session http status", "stream", string(r.streamClient.name), "status", resp.StatusCode)
-		err := parseHTTPError(resp)
+		err := parseHTTPError(resp, r.streamClient.basinClient.compression)
 		if shouldRetireConnection(err) || errors.Is(context.Cause(traceCtx), errRequestTimedOut) {
 			capture.poison()
 		}
@@ -663,6 +661,9 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 		return nil, makeConnectionLostError(err, "read session")
 	}
 
+	if err := checkFrameCompression(frame, r.streamClient.basinClient.compression, "read session frame"); err != nil {
+		return nil, err
+	}
 	body, err := frame.DecompressedBody()
 	if err != nil {
 		return nil, makeProtocolError(err, "read session frame decompression")

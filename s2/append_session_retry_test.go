@@ -1168,6 +1168,7 @@ func TestAppendSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 				baseURL:     "http://example.com/v1",
 				accessToken: "token",
 				retryConfig: retryCfg,
+				compression: CompressionGzip,
 			}
 			basin.client = &Client{streamingClient: &http.Client{Transport: rt}}
 			stream := &StreamClient{name: StreamName("test"), basinClient: basin}

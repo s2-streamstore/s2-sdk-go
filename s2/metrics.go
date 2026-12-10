@@ -196,9 +196,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 
 		req.Header.Set("Authorization", "Bearer "+m.client.accessToken)
 		req.Header.Set("Content-Type", "application/json")
-		if encoding := m.client.compression.AcceptEncoding(); encoding != "" {
-			req.Header.Set("Accept-Encoding", encoding)
-		}
+		req.Header.Set("Accept-Encoding", m.client.compression.AcceptEncoding())
 		req.URL.RawQuery = rawQuery
 
 		resp, err := m.client.httpClient.Do(req)
@@ -218,7 +216,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 		defer resp.Body.Close()
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			apiErr := parseHTTPError(resp)
+			apiErr := parseHTTPError(resp, m.client.compression)
 			if shouldRetireConnection(apiErr) || errors.Is(context.Cause(reqCtx), errRequestTimedOut) {
 				connection.poison()
 			}
@@ -239,7 +237,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 			}
 			return nil, makeConnectionLostError(err, "response body read")
 		}
-		body, err = decompressResponseBody(resp, body)
+		body, err = decompressResponseBody(resp, body, m.client.compression)
 		if err != nil {
 			return nil, err
 		}

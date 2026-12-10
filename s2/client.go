@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
 )
 
 const (
@@ -60,7 +62,9 @@ type ClientOptions struct {
 	// and, for HTTPS, the TLS handshake. Must be positive.
 	// Defaults to 3 seconds.
 	ConnectionTimeout *time.Duration
-	// Compression algorithm for request bodies.
+	// Compression algorithm for request bodies and for responses. The client
+	// asks for responses in this algorithm, or uncompressed with
+	// CompressionNone, and fails a response in any other encoding.
 	// Defaults to CompressionNone (no compression).
 	Compression CompressionType
 }
@@ -387,7 +391,9 @@ func (rt userAgentRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 		// S2 never redirects. Fail here, below http.Client's redirect policy
 		// (which may be the caller's), so headers such as s2-encryption-key
 		// are never forwarded to the redirect target.
-		apiErr := parseHTTPError(resp)
+		// Every SDK request advertises its compression setting.
+		compression, _ := internalframing.ParseContentEncoding(req.Header.Get("Accept-Encoding"))
+		apiErr := parseHTTPError(resp, compression)
 		if errors.Is(context.Cause(req.Context()), errRequestTimedOut) {
 			if capture, ok := req.Context().Value(poisonCaptureKey{}).(*poisonCapture); ok {
 				capture.poison()

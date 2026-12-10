@@ -343,7 +343,9 @@ func TestReadSessionDecodesCompressedErrorResponse(t *testing.T) {
 			Request:    req,
 		}, nil
 	})
-	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), nil)
+	stream := newFrameServedStreamClient(rt)
+	stream.basinClient.compression = CompressionGzip
+	session, err := stream.ReadSession(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
@@ -402,6 +404,7 @@ func TestReadSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 			})
 			stream := newFrameServedStreamClient(rt)
 			stream.basinClient.retryConfig.MaxAttempts = new(3)
+			stream.basinClient.compression = CompressionGzip
 
 			session, err := stream.ReadSession(context.Background(), nil)
 			if err != nil {

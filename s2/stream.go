@@ -215,7 +215,9 @@ func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 	})
 }
 
-func parseHTTPError(resp *http.Response) error {
+// parseHTTPError decodes a non-2xx response under the client's compression
+// setting.
+func parseHTTPError(resp *http.Response, compression CompressionType) error {
 	defer resp.Body.Close()
 
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
@@ -227,9 +229,9 @@ func parseHTTPError(resp *http.Response) error {
 	if len(body) > maxErrorBodyBytes {
 		return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
 	}
-	// Requests that set Accept-Encoding themselves get compressed error
-	// bodies back as-is.
-	comp, _, ok := responseContentEncoding(resp.Header)
+	// A body in an encoding the request didn't advertise is unreadable
+	// (spec C6, E2).
+	comp, _, ok := responseContentEncoding(resp.Header, compression)
 	if !ok {
 		return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
 	}
@@ -282,7 +284,9 @@ func parseRetryAfter(header http.Header) (time.Duration, bool) {
 	return time.Duration(min(ms, maxRetryAfterMs)) * time.Millisecond, true
 }
 
-func responseContentEncoding(header http.Header) (internalframing.CompressionType, string, bool) {
+// responseContentEncoding parses a response's Content-Encoding, which must be
+// identity or the configured compression (spec C6).
+func responseContentEncoding(header http.Header, compression CompressionType) (internalframing.CompressionType, string, bool) {
 	values := header.Values("Content-Encoding")
 	if len(values) == 0 {
 		return internalframing.CompressionNone, "", true
@@ -291,14 +295,36 @@ func responseContentEncoding(header http.Header) (internalframing.CompressionTyp
 		return internalframing.CompressionNone, strings.Join(values, ", "), false
 	}
 	comp, ok := internalframing.ParseContentEncoding(values[0])
-	return comp, values[0], ok
+	return comp, values[0], ok && compression.Accepts(comp)
 }
 
-func decompressResponseBody(resp *http.Response, data []byte) ([]byte, error) {
-	comp, raw, ok := responseContentEncoding(resp.Header)
-	if !ok {
-		return nil, makeProtocolError(fmt.Errorf("unsupported Content-Encoding %q", raw), "response body decompression")
+// checkFrameCompression fails a session frame compressed with an algorithm
+// the session didn't ask for (spec C6, T9).
+func checkFrameCompression(frame *internalframing.S2SFrame, compression CompressionType, operation string) error {
+	if compression.Accepts(frame.Compression) {
+		return nil
 	}
+	got := frame.Compression.ContentEncoding()
+	if got == "" {
+		got = fmt.Sprintf("unknown compression %d", frame.Compression)
+	}
+	return makeProtocolError(fmt.Errorf("frame compressed with %s, but the session asked for %s", got, compression.AcceptEncoding()), operation)
+}
+
+// checkResponseEncoding fails a 2xx response in an encoding the request
+// didn't ask for, even when the caller ignores its body (spec C6).
+func checkResponseEncoding(header http.Header, compression CompressionType) error {
+	if _, raw, ok := responseContentEncoding(header, compression); !ok {
+		return makeProtocolError(fmt.Errorf("unexpected Content-Encoding %q", raw), "response body decompression")
+	}
+	return nil
+}
+
+func decompressResponseBody(resp *http.Response, data []byte, compression CompressionType) ([]byte, error) {
+	if err := checkResponseEncoding(resp.Header, compression); err != nil {
+		return nil, err
+	}
+	comp, _, _ := responseContentEncoding(resp.Header, compression)
 	if comp == internalframing.CompressionNone {
 		return data, nil
 	}

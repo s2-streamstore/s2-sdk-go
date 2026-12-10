@@ -380,7 +380,7 @@ func TestAcceptEncoding(t *testing.T) {
 		c    CompressionType
 		want string
 	}{
-		{"none", CompressionNone, ""},
+		{"none", CompressionNone, "identity"},
 		{"gzip", CompressionGzip, "gzip"},
 		{"zstd", CompressionZstd, "zstd"},
 	}

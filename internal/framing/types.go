@@ -22,10 +22,19 @@ func (c CompressionType) ContentEncoding() string {
 	}
 }
 
-// AcceptEncoding returns the Accept-Encoding header value advertising
-// only the configured compression algorithm, or "" when CompressionNone is set.
+// AcceptEncoding returns the Accept-Encoding header value advertising only
+// the configured compression algorithm, or identity for CompressionNone.
 func (c CompressionType) AcceptEncoding() string {
+	if c == CompressionNone {
+		return "identity"
+	}
 	return c.ContentEncoding()
+}
+
+// Accepts reports whether a response or frame compressed with got may be
+// decoded under configuration c: only uncompressed data or c's own algorithm.
+func (c CompressionType) Accepts(got CompressionType) bool {
+	return got == CompressionNone || got == c
 }
 
 func ParseContentEncoding(encoding string) (CompressionType, bool) {
