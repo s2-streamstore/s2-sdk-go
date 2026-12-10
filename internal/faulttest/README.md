@@ -70,7 +70,7 @@ the acknowledged records, restarts Lite again, and checks the records and the
 fencing token survived. To replay a crash trace:
 
 ```sh
-S2_CONCURRENT_TRACE=/path/to/trace.json go test . -run '^TestLiteDurability$' -count=1
+S2_DURABILITY_TRACE=/path/to/trace.json go test . -run '^TestLiteDurability$' -count=1
 ```
 
 `TestConcurrentEndpoint` runs a concurrent trace against an existing endpoint,

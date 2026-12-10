@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ import (
 // spec: r1 E3, E5
 func TestLiteDurability(t *testing.T) {
 	checker := checkerBinary(t)
-	if path := os.Getenv("S2_CONCURRENT_TRACE"); path != "" {
+	if path := os.Getenv("S2_DURABILITY_TRACE"); path != "" {
 		var script concurrentTrace
 		if err := decodeStrict(path, &script); err != nil {
 			t.Fatal(err)
@@ -98,6 +99,9 @@ func TestConcurrentEndpoint(t *testing.T) {
 	endpoint := os.Getenv("S2_FAULT_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("set S2_FAULT_ENDPOINT to test an existing S2 endpoint")
+	}
+	if !strings.Contains(endpoint, "://") {
+		endpoint = "https://" + endpoint
 	}
 	checker := checkerBinary(t)
 	basin, name := provision(t, endpoint)

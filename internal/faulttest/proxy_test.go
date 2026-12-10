@@ -144,7 +144,7 @@ func (p *faultProxy) serveHTTP(id int, w http.ResponseWriter, req *http.Request)
 	request.URL.Scheme, request.URL.Host = p.upstream.Scheme, p.upstream.Host
 	request.Host = p.upstream.Host
 	request.RequestURI = ""
-	if fault == afterCommit {
+	if fault == afterCommit || fault == crashAfterCommit {
 		// The SDK never sees this response, so ask Lite for an uncompressed ACK.
 		request.Header.Del("Accept-Encoding")
 	}
