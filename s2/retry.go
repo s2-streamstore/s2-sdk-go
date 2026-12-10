@@ -28,10 +28,12 @@ type RetryConfig struct {
 	// Policy for retrying append operations. Defaults to AppendRetryPolicyAll.
 	AppendRetryPolicy AppendRetryPolicy
 	// OnRetry, if set, is called before each retry with the attempt that
-	// failed. It isn't called when the SDK gives up. It runs on the goroutine
-	// doing the retry, so keep it fast, and calls sharing this config may run
-	// it at the same time. Calling Close, Flush or Ack on the session being
-	// retried from inside it blocks forever. A panic in it is recovered.
+	// failed, but not when the SDK gives up. It runs on the goroutine doing
+	// the retry, so keep it fast; calls sharing this config may run it at the
+	// same time. It must not wait on the append session or Producer being
+	// retried: Close from inside it blocks forever, so call Close on another
+	// goroutine. A panic in it is recovered. A derived handle that sets
+	// OnRetry replaces its parent's.
 	OnRetry func(RetryEvent)
 }
 
@@ -40,7 +42,7 @@ type RetryEvent struct {
 	Operation   string        // Such as "append", "read_session" or "producer".
 	Basin       BasinName     // Empty if the call has no basin.
 	Stream      StreamName    // Empty if the call has no stream.
-	Attempt     int           // The failed attempt, counting from 1.
+	Attempt     int           // The failed attempt, from 1; a session restarts at 1 after progress.
 	MaxAttempts int           // RetryConfig.MaxAttempts, or 0 for an unbounded read.
 	Delay       time.Duration // The wait before the next attempt.
 	Err         S2Error       // The attempt's error.
