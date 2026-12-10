@@ -938,6 +938,9 @@ func closesOnFinalAck(t *testing.T, producer, advise bool) {
 		check    func() string
 		// torn reports a snapshot that reads closed before the ack is in.
 		torn func() string
+		// submitLoop, for a Producer, keeps submitting while it closes, so
+		// Submit's own path to closing the Producer runs too.
+		submitLoop func(stop <-chan struct{})
 	)
 	if producer {
 		p, err := withRetry(t, stream, retryCfg).Producer(ctx, &ProducerOptions{Linger: new(time.Duration(0))})
@@ -961,6 +964,16 @@ func closesOnFinalAck(t *testing.T, producer, advise bool) {
 				return fmt.Sprintf("%+v", s)
 			}
 			return ""
+		}
+		submitLoop = func(stop <-chan struct{}) {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_, _ = p.Submit(ctx, record)
+			}
 		}
 	} else {
 		session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
@@ -986,10 +999,22 @@ func closesOnFinalAck(t *testing.T, producer, advise bool) {
 			return ""
 		}
 	}
+	// Every path out of the test aborts and then closes, so no goroutine
+	// outlives it.
+	closed := make(chan error, 1)
+	closeStarted, closeReturned := false, false
+	defer func() {
+		cancel()
+		if closeStarted && !closeReturned {
+			<-closed
+		} else if !closeStarted {
+			_ = closeFn()
+		}
+	}()
 	<-written
 	transport := <-transports
 
-	closed := make(chan error, 1)
+	closeStarted = true
 	go func() { closed <- closeFn() }()
 	for status() != AppendSessionStatusClosing {
 		select {
@@ -1006,6 +1031,9 @@ func closesOnFinalAck(t *testing.T, producer, advise bool) {
 	stop := make(chan struct{})
 	tornSeen := make(chan string, 1)
 	var watcher sync.WaitGroup
+	if submitLoop != nil {
+		watcher.Go(func() { submitLoop(stop) })
+	}
 	watcher.Go(func() {
 		for {
 			if got := torn(); got != "" {
@@ -1025,7 +1053,6 @@ func closesOnFinalAck(t *testing.T, producer, advise bool) {
 	afterAck := check()
 	// Snapshots taken while Close finishes must hold too.
 	var closeErr error
-	closeReturned := false
 	select {
 	case closeErr = <-closed:
 		closeReturned = true

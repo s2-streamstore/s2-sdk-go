@@ -217,17 +217,14 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	// runPump recorded its failure. Release p.mu before waiting for pumpDone
 	// so afterClose cannot deadlock and endLocked never runs before the
 	// session records its failure.
-	if !p.closing && !p.closed && p.session.pumpCtx.Err() != nil {
+	// A session that closed, failed or was aborted ends the Producer, which
+	// closedAfterSessionEnd does once the session has recorded its failure.
+	if !p.closing && !p.closed && (p.session.pumpCtx.Err() != nil || p.session.closing.Load()) {
 		p.mu.Unlock()
 		p.session.capacity.release(size)
 		return nil, p.closedAfterSessionEnd()
 	}
 	defer p.mu.Unlock()
-	// Only close from session.closing (never pumpCtx alone): failAllInflightLocked
-	// records session.failure before setting closing.
-	if !p.closing && p.session.closing.Load() {
-		p.endLocked()
-	}
 	if p.closing || p.closed {
 		p.session.capacity.release(size)
 		return nil, p.closedErrorLocked()
@@ -267,11 +264,29 @@ func (p *Producer) closedAfterSessionEnd() error {
 			continue
 		}
 		if p.session.closing.Load() && (!p.closing || pumpStopped || p.session.failureSoFar() != nil) {
+			if last := p.lastSent; last != nil && !chanClosed(last.done) {
+				// Let the batches already sent settle first, so their acks
+				// are counted before State reads closed or failed (spec A9).
+				// The session has settled them, so this wait is short.
+				p.mu.Unlock()
+				<-last.done
+				continue
+			}
 			p.endLocked()
 		}
 		err := p.closedErrorLocked()
 		p.mu.Unlock()
 		return err
+	}
+}
+
+// chanClosed reports whether ch is closed, without blocking.
+func chanClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 
