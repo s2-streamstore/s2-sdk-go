@@ -133,7 +133,7 @@ If a stop condition such as `Count` ends the session first, the loop ends with n
 - `Submit` takes a context and returns the ticket directly: `Submit(ctx, input) (*Ticket, error)`. It waits for capacity and accepts the batch before it returns. `SubmitFuture` is gone, and `BatchSubmitTicket` is now `Ticket`.
 - Canceling `ctx` while `Submit` waits accepts nothing and returns `*AbortedError`. If the session is closing or closed, `Submit` fails with `*SessionClosedError`.
 - `AppendSessionOptions.MaxInflightBytes` is now `MaxUnackedBytes`, a `*uint64`. Leave it nil for the default of 5 MiB; 0 fails with `*ValidationError`. `MaxInflightBatches` is removed; capacity is limited by bytes only.
-- `LastAckedPosition()` is now `LastAck()`. New accessors report the session's state: `IsOpen()`, `UnackedBytes()`, `UnackedBatches()`, and `AckedBatches()`.
+- `LastAckedPosition()` is removed. `State()` returns a snapshot of the session, with every field from the same moment: `Status` (open, closing, closed or failed), `Failure` once it has failed, `UnackedBytes`, `UnackedBatches`, `AckedBatches`, and `LastAck`.
 
 #### Before
 ```go
@@ -164,7 +164,7 @@ ack, err := ticket.Ack(ctx)
 - `Close` closes the session too. Canceling `ctx` aborts both.
 - `Submit` takes a context and returns the ticket directly: `Submit(ctx, record) (*RecordTicket, error)`. `RecordSubmitFuture` is gone, and `RecordSubmitTicket` is now `RecordTicket`.
 - `IndexedAppendAck` is now `RecordAck`, with `SeqNum` and `Batch` fields in place of the `SeqNum()` and `BatchAppendAck()` methods.
-- New accessors report the Producer's state: `IsOpen()`, `UnackedBytes()`, `UnackedRecords()`, `AckedRecords()`, and `LastAck()`.
+- `State()` returns a snapshot of the Producer, like an append session's, with `UnackedRecords` and `AckedRecords` in place of the batch counts.
 
 #### Before
 ```go

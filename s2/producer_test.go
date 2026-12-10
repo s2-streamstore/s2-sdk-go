@@ -152,7 +152,7 @@ func TestProducerRecordAcks(t *testing.T) {
 			t.Fatalf("record %d: got %+v", i, ack)
 		}
 	}
-	if got := producer.AckedRecords(); got != 3 {
+	if got := producer.State().AckedRecords; got != 3 {
 		t.Fatalf("expected 3 acked records, got %d", got)
 	}
 }
@@ -403,7 +403,7 @@ func TestProducerCanceledSubmitWhileWaiting(t *testing.T) {
 	if err := <-canceled; !isAborted(err, context.Canceled) || !hasNoSideEffects(err) {
 		t.Fatalf("expected a definite AbortedError, got %v", err)
 	}
-	if got := producer.UnackedRecords(); got != 2 {
+	if got := producer.State().UnackedRecords; got != 2 {
 		t.Fatalf("the canceled Submit changed unacked records to %d", got)
 	}
 	select {
@@ -498,7 +498,7 @@ func TestProducerBatchRefusedByFailedSession(t *testing.T) {
 	if !errors.As(err, new(*SessionClosedError)) || !hasNoSideEffects(err) {
 		t.Fatalf("expected a definite SessionClosedError, got %T %v", err, err)
 	}
-	if producer.IsOpen() || producer.UnackedBytes() != 0 || producer.UnackedRecords() != 0 {
+	if producer.State().Status == AppendSessionStatusOpen || producer.State().UnackedBytes != 0 || producer.State().UnackedRecords != 0 {
 		t.Fatal("the refused batch left the Producer open or its counts unzeroed")
 	}
 }
@@ -524,7 +524,7 @@ func TestProducerFlushAfterAbort(t *testing.T) {
 	}
 
 	abort()
-	for producer.IsOpen() {
+	for producer.State().Status == AppendSessionStatusOpen {
 		if ctx.Err() != nil {
 			t.Fatal("the abort did not close the Producer")
 		}
@@ -552,7 +552,7 @@ func TestProducerCanceledFlush(t *testing.T) {
 	if err := producer.Flush(waitCtx); !isAborted(err, context.DeadlineExceeded) {
 		t.Fatalf("expected an AbortedError, got %v", err)
 	}
-	if !producer.IsOpen() {
+	if producer.State().Status != AppendSessionStatusOpen {
 		t.Fatal("canceling Flush closed the Producer")
 	}
 	nextWrite().acksCh <- ackRange(0, 1)
