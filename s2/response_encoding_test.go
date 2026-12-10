@@ -77,6 +77,20 @@ func TestResponsesUseOnlyTheConfiguredEncoding(t *testing.T) {
 				}
 			})
 
+			t.Run("unary without a response body", func(t *testing.T) {
+				stream := newStream(t, func(req *http.Request) *http.Response {
+					return gzipResponse(t, req, http.StatusAccepted, `{}`)
+				})
+				err := stream.basinClient.Streams.Delete(ctx, "s")
+				if !tc.accepted {
+					expectProtocolError(t, err)
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+
 			t.Run("unary protobuf", func(t *testing.T) {
 				ack, err := proto.Marshal(&pb.AppendAck{
 					Start: &pb.StreamPosition{SeqNum: 0},

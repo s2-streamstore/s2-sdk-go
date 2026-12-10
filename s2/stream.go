@@ -311,11 +311,20 @@ func checkFrameCompression(frame *internalframing.S2SFrame, compression Compress
 	return makeProtocolError(fmt.Errorf("frame compressed with %s, but the session asked for %s", got, compression.AcceptEncoding()), operation)
 }
 
-func decompressResponseBody(resp *http.Response, data []byte, compression CompressionType) ([]byte, error) {
-	comp, raw, ok := responseContentEncoding(resp.Header, compression)
-	if !ok {
-		return nil, makeProtocolError(fmt.Errorf("unexpected Content-Encoding %q", raw), "response body decompression")
+// checkResponseEncoding fails a 2xx response in an encoding the request
+// didn't ask for, even when the caller ignores its body (spec C6).
+func checkResponseEncoding(header http.Header, compression CompressionType) error {
+	if _, raw, ok := responseContentEncoding(header, compression); !ok {
+		return makeProtocolError(fmt.Errorf("unexpected Content-Encoding %q", raw), "response body decompression")
 	}
+	return nil
+}
+
+func decompressResponseBody(resp *http.Response, data []byte, compression CompressionType) ([]byte, error) {
+	if err := checkResponseEncoding(resp.Header, compression); err != nil {
+		return nil, err
+	}
+	comp, _, _ := responseContentEncoding(resp.Header, compression)
 	if comp == internalframing.CompressionNone {
 		return data, nil
 	}

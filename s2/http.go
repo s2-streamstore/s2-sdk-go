@@ -166,6 +166,9 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		logDebug(h.logger, "s2 http error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
 		return nil, apiErr
 	}
+	if err := checkResponseEncoding(resp.Header, h.compression); err != nil {
+		return nil, err
+	}
 
 	if result != nil {
 		if resp.StatusCode == http.StatusNoContent {
@@ -314,6 +317,9 @@ func (h *httpClient) requestProto(
 		}
 		logDebug(h.logger, "s2 http proto error response", "method", method, "path", path, "status", resp.StatusCode, "message", apiErr.Error())
 		return apiErr
+	}
+	if err := checkResponseEncoding(resp.Header, h.compression); err != nil {
+		return err
 	}
 
 	if result != nil {
