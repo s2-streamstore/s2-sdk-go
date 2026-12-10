@@ -141,6 +141,10 @@ func (p *faultProxy) serveHTTP(id int, w http.ResponseWriter, req *http.Request)
 	request.URL.Scheme, request.URL.Host = p.upstream.Scheme, p.upstream.Host
 	request.Host = p.upstream.Host
 	request.RequestURI = ""
+	if fault == afterCommit {
+		// The SDK never sees this response, so ask Lite for an uncompressed ACK.
+		request.Header.Del("Accept-Encoding")
+	}
 	response, err := p.transport.RoundTrip(request)
 	if err != nil {
 		p.replyError(w, false, http.StatusServiceUnavailable, "unavailable")
