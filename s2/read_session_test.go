@@ -1462,31 +1462,36 @@ func TestReadSessionKeepsAResponseEndThatArrivesWithTheHeartbeatTimeout(t *testi
 }
 
 // spec: r1 R9c
-func TestReadSessionUntilCaughtUpYieldsAFailureOnce(t *testing.T) {
+func TestReadSessionFailureFailsEveryLaterPull(t *testing.T) {
 	rt := &staticStatusRoundTripper{status: http.StatusBadRequest, body: []byte(`{"code":"invalid","message":"bad"}`)}
 	session, err := newFrameServedStreamClient(rt).ReadSession(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
 	}
 	defer session.Close()
-	errorsYielded := func() int {
-		n := 0
+	errorsYielded := func() []error {
+		var errs []error
 		for _, err := range session.UntilCaughtUp() {
 			if err != nil {
-				n++
+				errs = append(errs, err)
 			}
 		}
-		return n
+		return errs
 	}
-	if n := errorsYielded(); n != 1 {
-		t.Fatalf("first loop yielded %d errors, want 1", n)
-	}
-	if n := errorsYielded(); n != 0 {
-		t.Fatalf("second loop yielded %d errors, want 0", n)
-	}
+	first := errorsYielded()
 	var serverErr *ServerError
-	if !errors.As(session.Err(), &serverErr) {
-		t.Fatalf("Err: got %v, want the ServerError", session.Err())
+	if len(first) != 1 || !errors.As(first[0], &serverErr) {
+		t.Fatalf("first loop yielded %v, want the ServerError once", first)
+	}
+	for _, pull := range []string{"second loop", "third loop"} {
+		if errs := errorsYielded(); len(errs) != 1 || errs[0] != first[0] {
+			t.Fatalf("%s yielded %v, want the same error once", pull, errs)
+		}
+	}
+	for range 2 {
+		if session.Next() || session.Err() != first[0] {
+			t.Fatalf("Next: got %v, want false with the same error", session.Err())
+		}
 	}
 }
 
