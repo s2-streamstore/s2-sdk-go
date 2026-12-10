@@ -25,6 +25,7 @@ type BasinClient struct {
 	// Set when the basin name is invalid; calls fail with it before sending.
 	invalidNameErr error
 
+	// Client for the basin's streams.
 	Streams *StreamsClient
 }
 

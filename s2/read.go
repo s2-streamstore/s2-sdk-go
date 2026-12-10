@@ -65,24 +65,26 @@ func (s ReadStart) TailOffset() (uint64, bool) {
 	return s.value, s.kind == readStartTailOffset
 }
 
+// Options for [StreamClient.Read], [StreamClient.ReadSession] and
+// [StreamClient.ReadBatchSession].
 type ReadOptions struct {
 	// Where to start. Defaults to the tail.
 	Start ReadStart `json:"-"`
-	// Record count limit. Must be at least 1 if set.
-	// Single-batch reads cap at 1000 records.
+	// Most records to read. Must be at least 1 if set. A single Read returns
+	// at most 1000.
 	Count *uint64 `json:"count,omitempty"`
-	// Metered bytes limit. Must be at least 1 if set.
-	// Single-batch reads cap at 1 MiB.
+	// Most metered bytes to read. Must be at least 1 if set. A single Read
+	// returns at most 1 MiB.
 	Bytes *uint64 `json:"bytes,omitempty"`
-	// Duration in seconds to wait for new records at the tail.
-	// Defaults to 0 when bounded by `count`, `bytes`, or `until`, and infinite otherwise.
-	// Single-batch reads are always bounded and support long polling with `wait` capped at 60 seconds.
-	// Read sessions apply `wait` as the maximum idle time between records.
+	// Seconds to wait for new records at the tail. For Read, it defaults to 0
+	// and is capped at 60. For a read session, it is the longest wait between
+	// records, and defaults to no limit, or to 0 when Count, Bytes or Until is
+	// set.
 	Wait *uint32 `json:"wait,omitempty"`
-	// Exclusive timestamp to read until.
+	// Read only records with a timestamp before this.
 	Until *uint64 `json:"until,omitempty"`
-	// Start reading from the tail if the requested position is beyond it.
-	// Otherwise, a `416 Range Not Satisfiable` response is returned.
+	// Start at the tail if Start is past it. Otherwise such a read fails
+	// with a [*ReadUnwrittenError].
 	Clamp *bool `json:"clamp,omitempty"`
 	// How the read retries failures. Defaults to [ReadRetryPolicyBudgeted].
 	RetryPolicy ReadRetryPolicy `json:"-"`
@@ -92,8 +94,9 @@ type ReadOptions struct {
 type ReadRetryPolicy string
 
 const (
-	// Stop once the stream handle's retry budget, RetryConfig.MaxAttempts,
-	// is spent (default).
+	// Give up after RetryConfig.MaxAttempts attempts in a row fail
+	// (default). A read session starts counting again whenever it receives
+	// data.
 	ReadRetryPolicyBudgeted ReadRetryPolicy = "budgeted"
 	// Ignore RetryConfig.MaxAttempts and retry every retryable failure, with
 	// the stream handle's backoff, until the read succeeds, a failure is not
@@ -170,8 +173,8 @@ func validateReadOptions(opts *ReadOptions) error {
 // records arrive, use [StreamClient.ReadSession].
 //
 // Retryable failures are retried with the stream handle's retry
-// configuration, within its RetryConfig.MaxAttempts budget unless
-// opts.RetryPolicy is [ReadRetryPolicyUnbounded].
+// configuration, up to its RetryConfig.MaxAttempts unless opts.RetryPolicy
+// is [ReadRetryPolicyUnbounded].
 func (s *StreamClient) Read(ctx context.Context, opts *ReadOptions) (*ReadBatch, error) {
 	op := streamOp("read", BasinName(s.basinClient.name), s.name, true).on(s.basinClient.client)
 	if err := s.invalidErr; err != nil {

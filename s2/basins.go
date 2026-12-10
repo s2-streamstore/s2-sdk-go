@@ -126,11 +126,9 @@ func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*Basin
 	})
 }
 
-// Ensure ensures a basin.
-//
-// It creates the basin if it doesn't exist, or ensures its config exactly matches the
-// provided configuration after defaults are applied. It uses HTTP PUT semantics and is always
-// idempotent.
+// Ensure creates the basin if it doesn't exist, or updates its config to
+// match the given one exactly, after defaults are applied. Repeating it has
+// no further effect.
 //
 // It returns [ProvisionResultCreated] with the basin info if the basin was newly created,
 // [ProvisionResultUpdated] if its config changed, or [ProvisionResultNoop] if no write was needed.

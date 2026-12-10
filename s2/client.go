@@ -36,6 +36,7 @@ const (
 	http2IdleConnTimeout = 90 * time.Second
 )
 
+// Options for [New] and [FromEnv].
 type ClientOptions struct {
 	// Account and basin endpoints. Defaults to S2 Cloud: "a.s2.dev" and
 	// "{basin}.b.s2.dev".

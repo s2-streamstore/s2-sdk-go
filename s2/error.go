@@ -41,9 +41,13 @@ type S2Error interface {
 // body was the API's error object. Compare codes with KnownCode and the
 // ErrorCode constants. Message is for people and must not be parsed.
 type ServerError struct {
+	// Message for people: the server's, or the status code if the response
+	// had none.
 	Message string
-	Code    string
-	Status  int
+	// Error code from the server, or empty.
+	Code string
+	// HTTP status.
+	Status int
 
 	call errorContext
 

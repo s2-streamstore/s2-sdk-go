@@ -130,11 +130,9 @@ func (s *StreamsClient) Create(ctx context.Context, args CreateStreamArgs) (*Str
 	})
 }
 
-// Ensure ensures a stream.
-//
-// It creates the stream if it doesn't exist, or ensures its config exactly matches the provided
-// configuration after basin defaults and global defaults are applied. It uses HTTP PUT semantics
-// and is always idempotent.
+// Ensure creates the stream if it doesn't exist, or updates its config to
+// match the given one exactly, after basin and server defaults are applied.
+// Repeating it has no further effect.
 //
 // It returns [ProvisionResultCreated] with the stream info if the stream was newly created,
 // [ProvisionResultUpdated] if its config changed, or [ProvisionResultNoop] if no write was needed.
