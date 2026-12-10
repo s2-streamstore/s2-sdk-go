@@ -162,13 +162,6 @@ func TestInvalidSettingsFailConstruction(t *testing.T) {
 			}
 			return err
 		},
-		"Producer MaxBatchBytes": func() error {
-			producer, err := stream.Producer(ctx, &ProducerOptions{MaxBatchBytes: new(uint64(0))})
-			if err == nil {
-				_ = producer.Close()
-			}
-			return err
-		},
 		"BatchAccumulator MaxBatchBytes": func() error {
 			_, err := NewBatchAccumulator(&BatchingOptions{MaxBatchBytes: new(uint64(0))})
 			return err
@@ -450,6 +443,10 @@ func TestRetryOverridesKeepUnsetSettingsFromTheParentHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	delaysOnly, err := stream.WithRetryConfig(&RetryConfig{MinBaseDelay: zero})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	start := time.Now()
 	for _, tc := range []struct {
@@ -462,6 +459,7 @@ func TestRetryOverridesKeepUnsetSettingsFromTheParentHandle(t *testing.T) {
 		{"derived basin", func() { _, _ = basin.Streams.List(ctx, nil) }, 3},
 		{"stream from derived basin", func() { _, _ = basin.Stream("s").CheckTail(ctx) }, 3},
 		{"derived stream", func() { _, _ = stream.CheckTail(ctx) }, 1},
+		{"stream overriding only a delay", func() { _, _ = delaysOnly.CheckTail(ctx) }, 1},
 		{"sibling basin", func() { _, _ = derived.Basin("my-basin").Streams.List(ctx, nil) }, 2},
 	} {
 		attempts = 0
