@@ -386,9 +386,7 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 
 	req.Header.Set("Authorization", "Bearer "+p.streamClient.basinClient.accessToken)
 	req.Header.Set("Accept", "application/protobuf")
-	if encoding := p.streamClient.basinClient.compression.AcceptEncoding(); encoding != "" {
-		req.Header.Set("Accept-Encoding", encoding)
-	}
+	req.Header.Set("Accept-Encoding", p.streamClient.basinClient.compression.AcceptEncoding())
 	req.Header.Set("Content-Type", "s2s/proto")
 	if basinName := p.streamClient.basinClient.basinHeaderValue(); basinName != "" {
 		req.Header.Set("s2-basin", basinName)
@@ -463,7 +461,7 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter er
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// A body the request timeout cuts off still fails with the
 		// response's status (spec T7).
-		apiErr := parseHTTPError(resp)
+		apiErr := parseHTTPError(resp, p.streamClient.basinClient.compression)
 		if shouldRetireConnection(apiErr) || errors.Is(context.Cause(req.Context()), errRequestTimedOut) {
 			p.poisonCapture.poison()
 		}
@@ -856,6 +854,9 @@ func (p *transportAppendSession) readAcksLoop(conn *http.Response) {
 }
 
 func (p *transportAppendSession) handleFrame(frame *framing.S2SFrame) error {
+	if compression := p.streamClient.basinClient.compression; !compression.Accepts(frame.Compression) {
+		return makeProtocolError(fmt.Errorf("unexpected frame compression %d with %q configured", frame.Compression, compression.AcceptEncoding()), "append session frame")
+	}
 	body, err := frame.DecompressedBody()
 	if err != nil {
 		return makeProtocolError(err, "append session frame decompression")

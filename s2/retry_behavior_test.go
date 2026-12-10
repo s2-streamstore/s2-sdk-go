@@ -607,7 +607,7 @@ func TestRetryAfterHeaderGrammar(t *testing.T) {
 		resp := jsonResponse(http.StatusTooManyRequests, "", `{"code":"rate_limited","message":"slow down"}`)
 		resp.Header[http.CanonicalHeaderKey(retryAfterMsHeader)] = tc.values
 		var serverErr *ServerError
-		if !errors.As(parseHTTPError(resp), &serverErr) {
+		if !errors.As(parseHTTPError(resp, CompressionNone), &serverErr) {
 			t.Fatalf("%q: expected a ServerError", tc.values)
 		}
 		if serverErr.retryAfter != tc.want {

@@ -56,7 +56,7 @@ func TestOversizedCompressedErrorBodyFailsWithItsStatus(t *testing.T) {
 			if tc.redirect {
 				rt = userAgentRoundTripper{base: rt}
 			}
-			opts := &ClientOptions{Endpoints: testEndpoints, RetryConfig: &RetryConfig{MaxAttempts: new(1)}}
+			opts := &ClientOptions{Endpoints: testEndpoints, Compression: CompressionGzip, RetryConfig: &RetryConfig{MaxAttempts: new(1)}}
 			if tc.afterTimeout {
 				opts.RequestTimeout = new(10 * time.Millisecond)
 			}
@@ -129,7 +129,7 @@ func TestErrorBodyTooLargeToReadFailsWithItsStatus(t *testing.T) {
 				StatusCode: http.StatusInternalServerError,
 				Header:     make(http.Header),
 				Body:       io.NopCloser(strings.NewReader(strings.Repeat("x", tc.size))),
-			})
+			}, CompressionNone)
 			var serverErr *ServerError
 			if !errors.As(err, &serverErr) || serverErr.Status != http.StatusInternalServerError {
 				t.Fatalf("got %v, want a ServerError with status 500", err)

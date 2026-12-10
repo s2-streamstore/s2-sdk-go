@@ -28,7 +28,7 @@ func TestSpecVectorsRetryAfter(t *testing.T) {
 			t.Helper()
 			resp := &http.Response{StatusCode: http.StatusTooManyRequests, Header: header, Body: http.NoBody}
 			var serverErr *ServerError
-			if !errors.As(parseHTTPError(resp), &serverErr) {
+			if !errors.As(parseHTTPError(resp, CompressionNone), &serverErr) {
 				t.Fatalf("%s: expected a ServerError", source)
 			}
 			if serverErr.retryAfter != want {
