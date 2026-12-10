@@ -3449,7 +3449,7 @@ func TestProducer_BytesRoundTrip(t *testing.T) {
 	}
 
 	stream := basin.Stream(streamName)
-	producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: 1})
+	producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: new(1)})
 	if err != nil {
 		t.Fatalf("Producer failed: %v", err)
 	}
@@ -3495,7 +3495,7 @@ func TestProducer_GaplessReadSession(t *testing.T) {
 	}
 
 	stream := basin.Stream(streamName)
-	producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: 4})
+	producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: new(4)})
 	if err != nil {
 		t.Fatalf("Producer failed: %v", err)
 	}

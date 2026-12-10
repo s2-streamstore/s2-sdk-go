@@ -22,7 +22,7 @@ func TestEnsureAgainstS2Lite(t *testing.T) {
 
 	client, err := s2.New("ignored", &s2.ClientOptions{
 		Endpoints:      &s2.Endpoints{Account: endpoint, Basin: endpoint},
-		RequestTimeout: 5 * time.Second,
+		RequestTimeout: new(5 * time.Second),
 	})
 	if err != nil {
 		t.Fatalf("new client: %v", err)

@@ -727,10 +727,10 @@ type BatchingOptions struct {
 	Linger *time.Duration
 	// Maximum number of records in a batch. Defaults to 1000; must be 1 to
 	// 1000.
-	MaxBatchRecords int
+	MaxBatchRecords *int
 	// Maximum metered bytes in a batch. Defaults to 1 MiB; must be 8 bytes to
 	// 1 MiB.
-	MaxBatchBytes uint64
+	MaxBatchBytes *uint64
 	// Fencing token set on every batch, if any. At most 36 bytes.
 	FencingToken *string
 	// match_seq_num of the first batch, if any. Each later batch's
@@ -747,10 +747,10 @@ type ProducerOptions struct {
 	Linger *time.Duration
 	// Maximum number of records in a batch. Defaults to 1000; must be 1 to
 	// 1000.
-	MaxBatchRecords int
+	MaxBatchRecords *int
 	// Maximum metered bytes in a batch. Defaults to 1 MiB; must be 8 bytes to
 	// 1 MiB.
-	MaxBatchBytes uint64
+	MaxBatchBytes *uint64
 	// Fencing token set on every batch, if any. At most 36 bytes.
 	FencingToken *string
 	// match_seq_num of the first batch, if any. Each later batch's
@@ -759,13 +759,13 @@ type ProducerOptions struct {
 	// Metered bytes of accepted records, including those still waiting in a
 	// batch, that may await acks before Submit waits for capacity. Defaults to
 	// 5 MiB; must be at least 1 MiB and at least twice MaxBatchBytes.
-	MaxUnackedBytes uint64
+	MaxUnackedBytes *uint64
 }
 
 type AppendSessionOptions struct {
 	// Metered bytes of accepted batches that may await acks before Submit
 	// waits for capacity. Defaults to 5 MiB; must be at least 1 MiB.
-	MaxUnackedBytes uint64
+	MaxUnackedBytes *uint64
 }
 
 type ListAccessTokensArgs struct {

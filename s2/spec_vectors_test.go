@@ -158,7 +158,7 @@ func (r *requestRecorder) take() []*http.Request {
 func (r *requestRecorder) clientOptions() *ClientOptions {
 	return &ClientOptions{
 		HTTPClient:  &http.Client{Transport: r},
-		RetryConfig: &RetryConfig{MaxAttempts: 1},
+		RetryConfig: &RetryConfig{MaxAttempts: new(1)},
 	}
 }
 

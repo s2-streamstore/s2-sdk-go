@@ -155,8 +155,8 @@ func testClient(t testing.TB, endpoint string, compression s2.CompressionType) *
 	}
 	client, err := s2.New(token, &s2.ClientOptions{
 		Endpoints:   &s2.Endpoints{Account: endpoint, Basin: endpoint},
-		Compression: compression, RequestTimeout: 3 * time.Second,
-		RetryConfig: &s2.RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: s2.AppendRetryPolicyNoSideEffects},
+		Compression: compression, RequestTimeout: new(3 * time.Second),
+		RetryConfig: &s2.RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: s2.AppendRetryPolicyNoSideEffects},
 	})
 	if err != nil {
 		t.Fatalf("new client: %v", err)

@@ -220,10 +220,12 @@ func applyAppendSessionDefaults(opts *AppendSessionOptions) (*AppendSessionOptio
 		opts = &clone
 	}
 
-	if opts.MaxUnackedBytes == 0 {
-		opts.MaxUnackedBytes = defaultMaxInflightBytes
-	} else if opts.MaxUnackedBytes < minInflightBytes {
-		return nil, newValidationError(fmt.Sprintf("MaxUnackedBytes must be at least %d", minInflightBytes))
+	if opts.MaxUnackedBytes == nil {
+		opts.MaxUnackedBytes = new(uint64(defaultMaxInflightBytes))
+	} else if *opts.MaxUnackedBytes < minInflightBytes {
+		return nil, newValidationError(fmt.Sprintf("MaxUnackedBytes must be at least %d, got %d", minInflightBytes, *opts.MaxUnackedBytes))
+	} else {
+		opts.MaxUnackedBytes = new(*opts.MaxUnackedBytes)
 	}
 
 	return opts, nil

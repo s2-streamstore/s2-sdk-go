@@ -50,7 +50,7 @@ func main() {
 		// ANCHOR: retry-config
 		client, err := s2.New(accessToken, &s2.ClientOptions{
 			RetryConfig: &s2.RetryConfig{
-				MaxAttempts:  5,
+				MaxAttempts:  new(5),
 				MinBaseDelay: new(100 * time.Millisecond),
 				MaxBaseDelay: new(2 * time.Second),
 			},
@@ -70,8 +70,8 @@ func main() {
 		}
 		// ANCHOR: timeout-config
 		client, err := s2.New(accessToken, &s2.ClientOptions{
-			ConnectionTimeout: 5 * time.Second,
-			RequestTimeout:    10 * time.Second,
+			ConnectionTimeout: new(5 * time.Second),
+			RequestTimeout:    new(10 * time.Second),
 		})
 		if err != nil {
 			log.Fatalf("create client: %v", err)

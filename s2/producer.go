@@ -3,6 +3,7 @@ package s2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -113,17 +114,17 @@ func applyProducerDefaults(opts *ProducerOptions) (batchingConfig, *AppendSessio
 	if err != nil {
 		return config, nil, err
 	}
-	maxUnackedBytes := opts.MaxUnackedBytes
-	if maxUnackedBytes == 0 {
-		maxUnackedBytes = defaultMaxInflightBytes
+	maxUnackedBytes := uint64(defaultMaxInflightBytes)
+	if opts.MaxUnackedBytes != nil {
+		maxUnackedBytes = *opts.MaxUnackedBytes
 	}
 	// The batch waiting for records holds at most MaxBatchBytes, so sent
 	// batches always have room (spec C2).
 	if maxUnackedBytes < 2*config.maxBatchBytes {
-		return config, nil, newValidationError("MaxUnackedBytes must be at least twice MaxBatchBytes")
+		return config, nil, newValidationError(fmt.Sprintf("MaxUnackedBytes must be at least twice MaxBatchBytes (%d), got %d", config.maxBatchBytes, maxUnackedBytes))
 	}
 	return config, &AppendSessionOptions{
-		MaxUnackedBytes: maxUnackedBytes,
+		MaxUnackedBytes: new(maxUnackedBytes),
 	}, nil
 }
 

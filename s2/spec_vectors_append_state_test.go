@@ -101,9 +101,9 @@ func TestSpecVectorsAppendState(t *testing.T) {
 		if c.ConnectError {
 			baseURL = refusedURL(t)
 		}
-		retry := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+		retry := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 		if c.MaxAttempts != nil {
-			retry.MaxAttempts = *c.MaxAttempts
+			retry.MaxAttempts = c.MaxAttempts
 		}
 		if c.AppendRetryPolicy != "" {
 			retry.AppendRetryPolicy = AppendRetryPolicy(c.AppendRetryPolicy)
@@ -117,31 +117,23 @@ func TestSpecVectorsAppendState(t *testing.T) {
 		// Canceling the opening context aborts the session (A8c).
 		ctx, abort := context.WithCancel(context.Background())
 		defer abort()
-		var maxUnackedBytes uint64
-		if c.MaxUnackedBytes != nil {
-			maxUnackedBytes = *c.MaxUnackedBytes
-		}
 		var target appendTarget
 		if c.Mode == "producer" {
 			// Batches complete only when full, flushed, or closed.
 			opts := &ProducerOptions{
 				Linger:          new(time.Minute),
 				MatchSeqNum:     c.MatchSeqNum.optionalUint64(t),
-				MaxUnackedBytes: maxUnackedBytes,
+				MaxUnackedBytes: c.MaxUnackedBytes,
 			}
-			if c.MaxBatchRecords != nil {
-				opts.MaxBatchRecords = *c.MaxBatchRecords
-			}
-			if c.MaxBatchBytes != nil {
-				opts.MaxBatchBytes = *c.MaxBatchBytes
-			}
+			opts.MaxBatchRecords = c.MaxBatchRecords
+			opts.MaxBatchBytes = c.MaxBatchBytes
 			producer, err := stream.Producer(ctx, opts)
 			if err != nil {
 				t.Fatalf("Producer: %v", err)
 			}
 			target = &producerTarget{producer: producer}
 		} else {
-			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: maxUnackedBytes})
+			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: c.MaxUnackedBytes})
 			if err != nil {
 				t.Fatalf("AppendSession: %v", err)
 			}

@@ -15,8 +15,8 @@ import (
 // Retry configuration.
 type RetryConfig struct {
 	// Total number of attempts, including the initial try. A value of 1 means
-	// no retries. Must not be negative; 0 leaves it unset (3 on a client).
-	MaxAttempts int
+	// no retries. Must be at least 1. Defaults to 3.
+	MaxAttempts *int
 	// Minimum base delay for exponential backoff. Defaults to 100ms.
 	MinBaseDelay *time.Duration
 	// Maximum base delay for exponential backoff. Defaults to 1s, and must
@@ -38,7 +38,7 @@ const (
 // defaultRetryConfig holds the default retry settings. It is shared, so
 // never modify it.
 var defaultRetryConfig = &RetryConfig{
-	MaxAttempts:       defaultMaxAttempts,
+	MaxAttempts:       new(defaultMaxAttempts),
 	MinBaseDelay:      new(defaultMinBaseDelay),
 	MaxBaseDelay:      new(defaultMaxBaseDelay),
 	AppendRetryPolicy: AppendRetryPolicyAll,
@@ -53,7 +53,7 @@ func resolveRetryConfig(base, override *RetryConfig) (*RetryConfig, error) {
 		out = *base
 	}
 	if o := override; o != nil {
-		if o.MaxAttempts != 0 {
+		if o.MaxAttempts != nil {
 			out.MaxAttempts = o.MaxAttempts
 		}
 		if o.MinBaseDelay != nil {
@@ -66,8 +66,8 @@ func resolveRetryConfig(base, override *RetryConfig) (*RetryConfig, error) {
 			out.AppendRetryPolicy = o.AppendRetryPolicy
 		}
 	}
-	if out.MaxAttempts == 0 {
-		out.MaxAttempts = defaultMaxAttempts
+	if out.MaxAttempts == nil {
+		out.MaxAttempts = new(defaultMaxAttempts)
 	}
 	if out.MinBaseDelay == nil {
 		out.MinBaseDelay = new(defaultMinBaseDelay)
@@ -78,14 +78,15 @@ func resolveRetryConfig(base, override *RetryConfig) (*RetryConfig, error) {
 	if out.AppendRetryPolicy == "" {
 		out.AppendRetryPolicy = AppendRetryPolicyAll
 	}
-	// Copy the delays so later changes to the caller's values have no
+	// Copy the pointers so later changes to the caller's values have no
 	// effect (spec C10).
+	out.MaxAttempts = new(*out.MaxAttempts)
 	out.MinBaseDelay = new(*out.MinBaseDelay)
 	out.MaxBaseDelay = new(*out.MaxBaseDelay)
 
 	switch {
-	case out.MaxAttempts < 0:
-		return nil, newValidationError(fmt.Sprintf("MaxAttempts must not be negative, got %d", out.MaxAttempts))
+	case *out.MaxAttempts < 1:
+		return nil, newValidationError(fmt.Sprintf("MaxAttempts must be at least 1, got %d", *out.MaxAttempts))
 	case *out.MinBaseDelay < 0:
 		return nil, newValidationError(fmt.Sprintf("MinBaseDelay must not be negative, got %v", *out.MinBaseDelay))
 	case *out.MaxBaseDelay < 0:
@@ -99,6 +100,13 @@ func resolveRetryConfig(base, override *RetryConfig) (*RetryConfig, error) {
 		return nil, newValidationError(fmt.Sprintf("unknown AppendRetryPolicy %q", out.AppendRetryPolicy))
 	}
 	return &out, nil
+}
+
+func (c *RetryConfig) attempts() int {
+	if c.MaxAttempts == nil {
+		return defaultMaxAttempts
+	}
+	return *c.MaxAttempts
 }
 
 func (c *RetryConfig) delays() (time.Duration, time.Duration) {
@@ -167,10 +175,7 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 		config = defaultRetryConfig
 	}
 
-	maxAttempts := config.MaxAttempts
-	if maxAttempts < 1 {
-		maxAttempts = 1
-	}
+	maxAttempts := max(config.attempts(), 1)
 
 	var lastError error
 
@@ -327,10 +332,7 @@ func appendRetryLoop(ctx context.Context, config *RetryConfig, logger *slog.Logg
 		config = defaultRetryConfig
 	}
 
-	maxAttempts := config.MaxAttempts
-	if maxAttempts < 1 {
-		maxAttempts = 1
-	}
+	maxAttempts := max(config.attempts(), 1)
 
 	var lastError error
 	priorUncertainty := false

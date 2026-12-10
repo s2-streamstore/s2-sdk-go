@@ -29,7 +29,7 @@ func newFrameServedStreamClient(rt http.RoundTripper) *StreamClient {
 	basinClient := &BasinClient{
 		baseURL:     "http://example.com/v1",
 		accessToken: "token",
-		retryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+		retryConfig: &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	}
 	basinClient.client = &Client{
 		streamingClient: &http.Client{Transport: rt},
@@ -401,7 +401,7 @@ func TestReadSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 				}, nil
 			})
 			stream := newFrameServedStreamClient(rt)
-			stream.basinClient.retryConfig.MaxAttempts = 3
+			stream.basinClient.retryConfig.MaxAttempts = new(3)
 
 			session, err := stream.ReadSession(context.Background(), nil)
 			if err != nil {
@@ -440,7 +440,7 @@ func TestReadSession_ServerDrainingRespectsProgress(t *testing.T) {
 			}, nil
 		})
 		stream := newFrameServedStreamClient(rt)
-		stream.basinClient.retryConfig.MaxAttempts = 3
+		stream.basinClient.retryConfig.MaxAttempts = new(3)
 
 		session, err := stream.ReadSession(ctx, nil)
 		if err != nil {
@@ -492,7 +492,7 @@ func TestReadSession_ServerDrainingRespectsProgress(t *testing.T) {
 			}, nil
 		})
 		stream := newFrameServedStreamClient(rt)
-		stream.basinClient.retryConfig.MaxAttempts = 1
+		stream.basinClient.retryConfig.MaxAttempts = new(1)
 
 		session, err := stream.ReadSession(ctx, &ReadOptions{Wait: new(uint32(0))})
 		if err != nil {
@@ -591,7 +591,7 @@ func TestReadSessionMaxAttemptsOneDoesNotRetryAfterProgress(t *testing.T) {
 		}, nil
 	})
 	stream := newFrameServedStreamClient(rt)
-	stream.basinClient.retryConfig.MaxAttempts = 1
+	stream.basinClient.retryConfig.MaxAttempts = new(1)
 
 	session, err := stream.ReadSession(context.Background(), nil)
 	if err != nil {
@@ -680,7 +680,7 @@ func TestReadSessionCountExhaustedClosesWithoutNewRequest(t *testing.T) {
 	})
 	stream := newFrameServedStreamClient(rt)
 	// With no retry budget left, only the stop condition can end this cleanly.
-	stream.basinClient.retryConfig.MaxAttempts = 1
+	stream.basinClient.retryConfig.MaxAttempts = new(1)
 	session, err := stream.ReadSession(context.Background(), &ReadOptions{Count: new(uint64(1))})
 	if err != nil {
 		t.Fatal(err)
@@ -743,7 +743,7 @@ func TestDrainAndHotServerRetireConnectionAndCountAsRetry(t *testing.T) {
 		client := newTestClient(t, &ClientOptions{
 			Endpoints:   testEndpoints,
 			HTTPClient:  &http.Client{Transport: rt},
-			RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+			RetryConfig: &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 		})
 		_, err := client.Metrics.Account(context.Background(), &AccountMetricsArgs{Set: AccountMetricSetActiveBasins})
 		return err
@@ -852,7 +852,7 @@ func TestReadSessionRequestTimeoutEndsStalledAttempt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			streamClient := newFrameServedStreamClient(stallRoundTripper{stallBody: tc.stallBody})
 			streamClient.basinClient.requestTimeout = 50 * time.Millisecond
-			streamClient.basinClient.retryConfig.MaxAttempts = 1
+			streamClient.basinClient.retryConfig.MaxAttempts = new(1)
 
 			session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: new(uint32(0))})
 			if err != nil {
@@ -893,7 +893,7 @@ func TestReadSessionRequestTimeoutEndsStalledAttempt(t *testing.T) {
 func TestReadSessionTruncatedFrameIsConnectionLost(t *testing.T) {
 	frame := buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 0, Body: []byte("abc")}})
 	streamClient := newFrameServedStreamClient(&staticStatusRoundTripper{status: http.StatusOK, body: frame[:len(frame)-1]})
-	streamClient.basinClient.retryConfig.MaxAttempts = 1
+	streamClient.basinClient.retryConfig.MaxAttempts = new(1)
 
 	session, err := streamClient.ReadSession(context.Background(), &ReadOptions{Wait: new(uint32(0))})
 	if err != nil {
@@ -1171,7 +1171,7 @@ func TestReadSessionHandoverRestoresRetryBudget(t *testing.T) {
 		}
 	})
 	stream := newFrameServedStreamClient(withUserAgent(rt))
-	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 	session, err := stream.ReadSession(context.Background(), &ReadOptions{Count: new(uint64(2))})
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
@@ -1207,7 +1207,7 @@ func TestReadSessionHeartbeatTimeout(t *testing.T) {
 	})
 	pool := newSpreadTransport(func() http.RoundTripper { return rt })
 	stream := newFrameServedStreamClient(pool)
-	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 1}
+	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: new(1)}
 	session, err := stream.ReadSession(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("open read session: %v", err)
@@ -1265,7 +1265,7 @@ func TestReadSessionWaitContinuesOnlyWhenCaughtUp(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
 			})
 			stream := newFrameServedStreamClient(rt)
-			stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Duration(0)), MaxBaseDelay: new(time.Duration(0))}
+			stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Duration(0)), MaxBaseDelay: new(time.Duration(0))}
 			var err error
 			session, err = stream.ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0), Wait: new(uint32(10))})
 			if err != nil {
@@ -1317,7 +1317,7 @@ func TestReadSessionWaitContinuationSendsFullWait(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
 	})
 	stream := newFrameServedStreamClient(rt)
-	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Duration(0)), MaxBaseDelay: new(time.Duration(0))}
+	stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Duration(0)), MaxBaseDelay: new(time.Duration(0))}
 	var err error
 	session, err = stream.ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0), Wait: new(uint32(10))})
 	if err != nil {
@@ -1438,7 +1438,7 @@ func TestReadSessionKeepsAResponseEndThatArrivesWithTheHeartbeatTimeout(t *testi
 				return &http.Response{StatusCode: http.StatusOK, Body: body, Header: make(http.Header), Request: req}, nil
 			})
 			stream := newFrameServedStreamClient(rt)
-			stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 1}
+			stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: new(1)}
 			opts := &ReadOptions{Count: new(uint64(1))}
 			if tc.noStop {
 				opts = nil
@@ -1550,7 +1550,7 @@ func TestReadSessionConsumesBufferedFrameWithoutArmingHeartbeatTimer(t *testing.
 			}, nil
 		})
 		stream := newFrameServedStreamClient(rt)
-		stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: 1}
+		stream.basinClient.retryConfig = &RetryConfig{MaxAttempts: new(1)}
 		session, err := stream.ReadSession(context.Background(), &ReadOptions{Start: ReadFromSeqNum(0)})
 		if err != nil {
 			t.Fatal(err)

@@ -31,7 +31,7 @@ func TestSessionsFailOnNon200SuccessStatus(t *testing.T) {
 
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   &Endpoints{Account: srv.URL, Basin: srv.URL},
-		RetryConfig: &RetryConfig{MaxAttempts: 1},
+		RetryConfig: &RetryConfig{MaxAttempts: new(1)},
 	})
 	stream := client.Basin("my-basin").Stream("s")
 
@@ -87,8 +87,8 @@ func TestAppendSessionTimeoutResetsRequestBeforeResponse(t *testing.T) {
 
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:      &Endpoints{Account: srv.URL, Basin: srv.URL},
-		RequestTimeout: 100 * time.Millisecond,
-		RetryConfig:    &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Minute), MaxBaseDelay: new(time.Minute)},
+		RequestTimeout: new(100 * time.Millisecond),
+		RetryConfig:    &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Minute), MaxBaseDelay: new(time.Minute)},
 	})
 	sessionCtx, abort := context.WithCancel(ctx)
 	session, err := client.Basin("my-basin").Stream("s").AppendSession(sessionCtx, nil)

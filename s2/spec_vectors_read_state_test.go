@@ -80,7 +80,7 @@ func TestSpecVectorsReadState(t *testing.T) {
 		server := newReadStateServer(c.expectedRequests())
 		client := newTestClient(t, &ClientOptions{
 			HTTPClient:  &http.Client{Transport: server},
-			RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+			RetryConfig: &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 		})
 		client.streamingClient = &http.Client{Transport: server}
 

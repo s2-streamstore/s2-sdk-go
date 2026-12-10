@@ -44,7 +44,7 @@ func run(ctx context.Context, basinName, streamName string) error {
 
 	producer, err := stream.Producer(ctx, &s2.ProducerOptions{
 		Linger:          new(5 * time.Millisecond),
-		MaxBatchRecords: 100,
+		MaxBatchRecords: new(100),
 	})
 	if err != nil {
 		return fmt.Errorf("producer: %w", err)

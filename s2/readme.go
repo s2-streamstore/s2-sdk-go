@@ -186,7 +186,7 @@ Group records into batches by count, size, or a linger time:
 
 	producer, _ := stream.Producer(ctx, &s2.ProducerOptions{
 		Linger:          new(100 * time.Millisecond), // send after 100ms
-		MaxBatchRecords: 500,                         // or after 500 records
+		MaxBatchRecords: new(500),                    // or after 500 records
 	})
 
 	tickets := make([]*s2.RecordTicket, 0, 1000)

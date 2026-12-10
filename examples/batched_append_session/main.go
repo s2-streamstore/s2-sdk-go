@@ -26,7 +26,7 @@ func main() {
 	stream := basin.Stream("<your-stream>")
 	producer, err := stream.Producer(ctx, &s2.ProducerOptions{
 		Linger:          new(1000 * time.Millisecond),
-		MaxBatchRecords: 100,
+		MaxBatchRecords: new(100),
 	})
 	if err != nil {
 		log.Fatalf("open producer: %v", err)

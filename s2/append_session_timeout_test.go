@@ -76,9 +76,9 @@ func newSlowHandshakeStream(t *testing.T, handshake, connectionTimeout, requestT
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:         &Endpoints{Account: server.URL, Basin: server.URL},
 		HTTPClient:        server.Client(),
-		ConnectionTimeout: connectionTimeout,
-		RequestTimeout:    requestTimeout,
-		RetryConfig:       &RetryConfig{MaxAttempts: 1},
+		ConnectionTimeout: new(connectionTimeout),
+		RequestTimeout:    new(requestTimeout),
+		RetryConfig:       &RetryConfig{MaxAttempts: new(1)},
 	})
 	t.Cleanup(func() {
 		_ = client.Close()
@@ -155,8 +155,8 @@ func TestAppendSessionStalledErrorBodyKeepsItsStatus(t *testing.T) {
 	defer close(release)
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:      &Endpoints{Account: server.URL, Basin: server.URL},
-		RequestTimeout: 300 * time.Millisecond,
-		RetryConfig:    &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+		RequestTimeout: new(300 * time.Millisecond),
+		RetryConfig:    &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	defer client.Close()
 

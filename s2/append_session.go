@@ -120,7 +120,7 @@ func (s *StreamClient) openAppendSession(ctx context.Context, opts *AppendSessio
 	session := &AppendSession{
 		streamClient:  s,
 		options:       opts,
-		capacity:      newCapacityTracker(opts.MaxUnackedBytes),
+		capacity:      newCapacityTracker(*opts.MaxUnackedBytes),
 		sessionRefs:   make(map[*transportAppendSession]int),
 		op:            op,
 		parentCtx:     ctx,
@@ -753,7 +753,7 @@ func (r *AppendSession) processInflightQueue() {
 }
 
 func (r *AppendSession) handleSessionStartError(err error) {
-	maxAttempts := r.streamClient.retry().MaxAttempts
+	maxAttempts := r.streamClient.retry().attempts()
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
@@ -1408,7 +1408,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 		return
 	}
 
-	maxAttempts := r.streamClient.retry().MaxAttempts
+	maxAttempts := r.streamClient.retry().attempts()
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}

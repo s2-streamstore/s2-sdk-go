@@ -113,7 +113,7 @@ func ExampleProducer() {
 
 	producer, err := stream.Producer(ctx, &s2.ProducerOptions{
 		Linger:          new(100 * time.Millisecond),
-		MaxBatchRecords: 500,
+		MaxBatchRecords: new(500),
 	})
 	if err != nil {
 		log.Fatalf("open producer: %v", err)

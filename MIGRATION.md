@@ -62,9 +62,10 @@ if errors.As(err, &closed) {
 - An endpoint without a scheme uses https, including `localhost`. Write `http://localhost:8080` for a local s2-lite.
 - `EndpointsFromEnv` replaces `LoadConfigFromEnv`. `Config` and `DefaultBaseURL` are removed.
 - `RetryConfig.MinBaseDelay` and `MaxBaseDelay` are `*time.Duration`, so 0 is a valid delay. Leave them nil for the defaults.
+- `RequestTimeout` and `ConnectionTimeout` are `*time.Duration`, and `RetryConfig.MaxAttempts` is an `*int`. Leave them nil for the defaults, or write `new(10 * time.Second)` or `new(5)`. Before, 0 meant the default; now it fails with `*ValidationError`.
 - A basin endpoint that starts with `{basin}.` no longer sends the `s2-basin` header. Any other basin endpoint does.
 - Endpoint values are no longer trimmed, so surrounding whitespace fails. These rules also apply to `S2_ACCOUNT_ENDPOINT` and `S2_BASIN_ENDPOINT`, including in s2-bentobox.
-- Invalid settings fail construction: negative timeouts or `MaxAttempts`, unknown `Compression` or `AppendRetryPolicy` values, and a min delay above the max. A delay you leave unset counts at its default, so `MaxBaseDelay` below 100ms fails unless you also set `MinBaseDelay`, and `MinBaseDelay` above 1s fails unless you also set `MaxBaseDelay`. A stream handle's retry settings, `StreamOptions.RetryConfig`, are checked the same way, against the client's, when `StreamWithOptions` is called.
+- Invalid settings fail construction: a timeout that isn't positive, `MaxAttempts` below 1, unknown `Compression` or `AppendRetryPolicy` values, and a min delay above the max. A delay you leave unset counts at its default, so `MaxBaseDelay` below 100ms fails unless you also set `MinBaseDelay`, and `MinBaseDelay` above 1s fails unless you also set `MaxBaseDelay`. A stream handle's retry settings, `StreamOptions.RetryConfig`, are checked the same way, against the client's, when `StreamWithOptions` is called.
 
 #### Before
 ```go
@@ -131,7 +132,7 @@ If a stop condition such as `Count` ends the session first, the loop ends with n
 
 - `Submit` takes a context and returns the ticket directly: `Submit(ctx, input) (*Ticket, error)`. It waits for capacity and accepts the batch before it returns. `SubmitFuture` is gone, and `BatchSubmitTicket` is now `Ticket`.
 - Canceling `ctx` while `Submit` waits accepts nothing and returns `*AbortedError`. If the session is closing or closed, `Submit` fails with `*SessionClosedError`.
-- `AppendSessionOptions.MaxInflightBytes` is now `MaxUnackedBytes`. `MaxInflightBatches` is removed; capacity is limited by bytes only.
+- `AppendSessionOptions.MaxInflightBytes` is now `MaxUnackedBytes`, a `*uint64`. Leave it nil for the default of 5 MiB; 0 fails with `*ValidationError`. `MaxInflightBatches` is removed; capacity is limited by bytes only.
 - `LastAckedPosition()` is now `LastAck()`. New accessors report the session's state: `IsOpen()`, `UnackedBytes()`, `UnackedBatches()`, and `AckedBatches()`.
 
 #### Before
@@ -159,7 +160,7 @@ ack, err := ticket.Ack(ctx)
 ### Producer
 
 - `stream.Producer(ctx, opts)` opens a Producer and the append session it owns. It replaces `NewProducer(ctx, batcher, session)`. `ProducerOptions` holds the batching options and `MaxUnackedBytes`, and invalid options fail with `*ValidationError`. Retries and stream config are set on the stream handle (see [Stream handles](#stream-handles)). `MaxUnackedBytes` must be at least twice `MaxBatchBytes`.
-- Batching options are renamed, in `ProducerOptions` and `BatchingOptions` alike: `MaxRecords` is now `MaxBatchRecords`, `MaxMeteredBytes` is now `MaxBatchBytes`, and `Linger` is a `*time.Duration`, so `new(time.Duration(0))` sends each batch without waiting, though records submitted together can still share a batch. Before, a `Linger` of 0 meant the default. `ChannelBuffer` is gone.
+- Batching options are renamed, in `ProducerOptions` and `BatchingOptions` alike: `MaxRecords` is now `MaxBatchRecords`, `MaxMeteredBytes` is now `MaxBatchBytes`, and `Linger` is a `*time.Duration`, so `new(time.Duration(0))` sends each batch without waiting, though records submitted together can still share a batch. Before, a `Linger` of 0 meant the default. `MaxBatchRecords` is an `*int`, and `MaxBatchBytes` and `ProducerOptions.MaxUnackedBytes` are `*uint64`; leave them nil for the defaults, since 0 fails with `*ValidationError`. `ChannelBuffer` is gone.
 - `Close` closes the session too. Canceling `ctx` aborts both.
 - `Submit` takes a context and returns the ticket directly: `Submit(ctx, record) (*RecordTicket, error)`. `RecordSubmitFuture` is gone, and `RecordSubmitTicket` is now `RecordTicket`.
 - `IndexedAppendAck` is now `RecordAck`, with `SeqNum` and `Batch` fields in place of the `SeqNum()` and `BatchAppendAck()` methods.
@@ -190,7 +191,7 @@ seqNum := ack.SeqNum()
 
 #### After
 ```go
-producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: 500})
+producer, err := stream.Producer(ctx, &s2.ProducerOptions{MaxBatchRecords: new(500)})
 if err != nil {
     return err
 }
@@ -244,7 +245,7 @@ go func() {
         }
     }
 }()
-batches, err := s2.Batch(ctx, ch, &s2.BatchingOptions{MaxBatchRecords: 500})
+batches, err := s2.Batch(ctx, ch, &s2.BatchingOptions{MaxBatchRecords: new(500)})
 if err != nil {
     return err
 }
@@ -343,7 +344,7 @@ session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
 ```go
 stream, err := basin.StreamWithOptions("events", &s2.StreamOptions{
     EncryptionKey: &key,
-    RetryConfig:   &s2.RetryConfig{MaxAttempts: 5},
+    RetryConfig:   &s2.RetryConfig{MaxAttempts: new(5)},
     StreamConfig:  &s2.StreamConfig{RetentionPolicy: &s2.RetentionPolicy{Age: new(uint64(3600))}},
 })
 if err != nil {
@@ -416,9 +417,9 @@ client, err := s2.NewClient(
 import "github.com/s2-streamstore/s2-sdk-go/s2"
 
 client, err := s2.New(authToken, &s2.ClientOptions{
-    ConnectionTimeout: 3 * time.Second,
+    ConnectionTimeout: new(3 * time.Second),
     RetryConfig: &s2.RetryConfig{
-        MaxAttempts: 3,
+        MaxAttempts: new(3),
     },
 })
 

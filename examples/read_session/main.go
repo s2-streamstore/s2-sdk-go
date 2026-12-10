@@ -18,9 +18,9 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	client, err := s2.FromEnv(&s2.ClientOptions{
 		Logger:         logger,
-		RequestTimeout: 12 * time.Second,
+		RequestTimeout: new(12 * time.Second),
 		RetryConfig: &s2.RetryConfig{
-			MaxAttempts:       math.MaxInt,
+			MaxAttempts:       new(math.MaxInt),
 			AppendRetryPolicy: s2.AppendRetryPolicyAll,
 		},
 	})
