@@ -51,7 +51,7 @@ func (n *NetworkPoliciesClient) list(ctx context.Context, op opScope, args ListN
 		if err := n.http().request(ctx, "GET", path, nil, &result); err != nil {
 			return nil, err
 		}
-		if err := checkPage(result.NetworkPolicies, result.HasMore, args.StartAfter, networkPolicyKey, checkOrder); err != nil {
+		if err := checkPage(result.NetworkPolicies, result.HasMore, args.StartAfter, networkPolicyKey, networkPolicySlugFilterProblem, checkOrder); err != nil {
 			return nil, err
 		}
 		return &result, nil

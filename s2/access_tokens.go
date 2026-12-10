@@ -51,7 +51,7 @@ func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAcce
 		if err != nil {
 			return nil, err
 		}
-		if err := checkPage(result.AccessTokens, result.HasMore, args.StartAfter, accessTokenKey, checkOrder); err != nil {
+		if err := checkPage(result.AccessTokens, result.HasMore, args.StartAfter, accessTokenKey, accessTokenIDFilterProblem, checkOrder); err != nil {
 			return nil, err
 		}
 

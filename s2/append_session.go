@@ -267,7 +267,16 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *subm
 		defer close(done)
 		defer cancelWait()
 		if prev != nil {
-			<-prev
+			select {
+			case <-prev:
+			case <-waitCtx.Done():
+				// Withdrawn, or the session ended: drop the batch now rather
+				// than holding it until the submissions ahead finish, but keep
+				// this place in line so the next one still waits for them
+				// (spec A4a). reserve then fails, since waitCtx is done.
+				input = nil
+				<-prev
+			}
 		}
 		err := r.capacity.reserve(waitCtx, size)
 		if err != nil && r.pumpCtx.Err() != nil {
@@ -321,11 +330,16 @@ func (r *AppendSession) Flush(ctx context.Context) error {
 		return nil
 	}
 	// Acks arrive in order, so once the last accepted batch is acknowledged,
-	// every batch before it is too.
+	// every batch before it is too. An outcome that is already in wins over
+	// a canceled ctx, as for Ack (spec A6, A7).
 	select {
 	case <-last.settled:
-	case <-ctx.Done():
-		return r.op.fail(newAbortedError(ctx.Err()), 0)
+	default:
+		select {
+		case <-last.settled:
+		case <-ctx.Done():
+			return r.op.fail(newAbortedError(ctx.Err()), 0)
+		}
 	}
 	if last.result.err == nil {
 		return nil

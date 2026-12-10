@@ -223,6 +223,11 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 			}
 			return nil, apiErr
 		}
+		// Checked before reading, like every other call, so a bad encoding
+		// fails at once instead of after a body that may stall.
+		if err := checkResponseEncoding(resp.Header, m.client.compression); err != nil {
+			return nil, err
+		}
 
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {

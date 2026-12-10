@@ -57,7 +57,7 @@ func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs
 		if err != nil {
 			return nil, err
 		}
-		if err := checkPage(result.Basins, result.HasMore, args.StartAfter, basinKey, checkOrder); err != nil {
+		if err := checkPage(result.Basins, result.HasMore, args.StartAfter, basinKey, basinNameFilterProblem, checkOrder); err != nil {
 			return nil, err
 		}
 

@@ -55,7 +55,7 @@ func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsAr
 		if err != nil {
 			return nil, err
 		}
-		if err := checkPage(result.Streams, result.HasMore, args.StartAfter, streamKey, checkOrder); err != nil {
+		if err := checkPage(result.Streams, result.HasMore, args.StartAfter, streamKey, streamNameFilterProblem, checkOrder); err != nil {
 			return nil, err
 		}
 
