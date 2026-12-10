@@ -891,19 +891,31 @@ func TestAppendSessionState(t *testing.T) {
 	check("aborted", state{acked: 1, lastAckEnd: 1})
 }
 
-// The final ack of a closing session closes it before the batch's ticket
-// settles, so a caller who awaits the ticket sees the session closed. Close
+// The final ack of a closing session or Producer closes it before the
+// ticket settles, so a caller who awaits the ticket sees it closed, and Close
+// then returns promptly, even when that ack also advised a reconnect. Close
 // marks the session closed soon after anyway, so the window is narrow; the
 // test repeats so that losing the rule fails it reliably.
 //
 // spec: r1 A8a, A9
 func TestAppendSessionClosesOnFinalAck(t *testing.T) {
-	for range 200 {
-		closesOnFinalAck(t)
+	for _, tc := range []struct {
+		name             string
+		producer, advise bool
+	}{
+		{"session", false, false},
+		{"session with reconnect advice", false, true},
+		{"producer", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 200 {
+				closesOnFinalAck(t, tc.producer, tc.advise)
+			}
+		})
 	}
 }
 
-func closesOnFinalAck(t *testing.T) {
+func closesOnFinalAck(t *testing.T, producer, advise bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -916,36 +928,126 @@ func closesOnFinalAck(t *testing.T) {
 		transports <- transport
 		return transport, nil
 	}
-	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
-	if err != nil {
-		t.Fatal(err)
+	ack := AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+	record := AppendRecord{Body: []byte("x")}
+
+	var (
+		status   func() AppendSessionStatus
+		closeFn  func() error
+		awaitAck func() error
+		check    func() string
+		// torn reports a snapshot that reads closed before the ack is in.
+		torn func() string
+	)
+	if producer {
+		p, err := withRetry(t, stream, retryCfg).Producer(ctx, &ProducerOptions{Linger: new(time.Duration(0))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket, err := p.Submit(ctx, record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, closeFn = func() AppendSessionStatus { return p.State().Status }, p.Close
+		awaitAck = func() error { _, err := ticket.Ack(ctx); return err }
+		check = func() string {
+			if s := p.State(); s.Status != AppendSessionStatusClosed || s.Failure != nil || s.UnackedBytes != 0 || s.UnackedRecords != 0 || s.AckedRecords != 1 || s.LastAck == nil || *s.LastAck != ack {
+				return fmt.Sprintf("%+v", s)
+			}
+			return ""
+		}
+		torn = func() string {
+			if s := p.State(); s.Status == AppendSessionStatusClosed && (s.AckedRecords != 1 || s.LastAck == nil) {
+				return fmt.Sprintf("%+v", s)
+			}
+			return ""
+		}
+	} else {
+		session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{record}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, closeFn = func() AppendSessionStatus { return session.State().Status }, session.Close
+		awaitAck = func() error { _, err := ticket.Ack(ctx); return err }
+		check = func() string {
+			if s := session.State(); s.Status != AppendSessionStatusClosed || s.Failure != nil || s.UnackedBytes != 0 || s.UnackedBatches != 0 || s.AckedBatches != 1 || s.LastAck == nil || *s.LastAck != ack {
+				return fmt.Sprintf("%+v", s)
+			}
+			return ""
+		}
+		torn = func() string {
+			if s := session.State(); s.Status == AppendSessionStatusClosed && (s.AckedBatches != 1 || s.LastAck == nil) {
+				return fmt.Sprintf("%+v", s)
+			}
+			return ""
+		}
 	}
 	<-written
 	transport := <-transports
 
 	closed := make(chan error, 1)
-	go func() { closed <- session.Close() }()
-	for session.State().Status != AppendSessionStatusClosing {
+	go func() { closed <- closeFn() }()
+	for status() != AppendSessionStatusClosing {
 		select {
 		case <-ctx.Done():
-			t.Fatalf("session never started closing: %+v", session.State())
+			t.Fatalf("never started closing: %s", status())
 		case <-time.After(100 * time.Microsecond):
 		}
 	}
-	ack := AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+	if advise {
+		transport.reconnectAdvised.Store(true)
+	}
+	// Watch every snapshot while the ack is handled: none may read closed
+	// before the ack is counted.
+	stop := make(chan struct{})
+	tornSeen := make(chan string, 1)
+	var watcher sync.WaitGroup
+	watcher.Go(func() {
+		for {
+			if got := torn(); got != "" {
+				tornSeen <- got
+				return
+			}
+			select {
+			case <-stop:
+				return
+			default:
+			}
+		}
+	})
 	transport.acksCh <- &ack
-	if _, err := ticket.Ack(ctx); err != nil {
-		t.Fatal(err)
+	ackErr := awaitAck()
+	// The state right after the ticket settles must already be closed.
+	afterAck := check()
+	// Snapshots taken while Close finishes must hold too.
+	var closeErr error
+	closeReturned := false
+	select {
+	case closeErr = <-closed:
+		closeReturned = true
+	case <-time.After(2 * time.Second):
 	}
-	got := session.State()
-	if got.Status != AppendSessionStatusClosed || got.Failure != nil || got.UnackedBytes != 0 || got.UnackedBatches != 0 || got.AckedBatches != 1 || got.LastAck == nil || *got.LastAck != ack {
-		t.Fatalf("after the final ack: got %+v, want closed with the ack", got)
+	close(stop)
+	watcher.Wait()
+	if ackErr != nil {
+		t.Fatal(ackErr)
 	}
-	if err := <-closed; err != nil {
-		t.Fatalf("Close: %v", err)
+	select {
+	case got := <-tornSeen:
+		t.Fatalf("read closed before the ack was counted: %s", got)
+	default:
+	}
+	if afterAck != "" {
+		t.Fatalf("after the final ack: got %s, want closed with the ack", afterAck)
+	}
+	if !closeReturned {
+		t.Fatal("Close did not return after the final ack")
+	}
+	if closeErr != nil {
+		t.Fatalf("Close: %v", closeErr)
 	}
 }

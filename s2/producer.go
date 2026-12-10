@@ -48,6 +48,7 @@ type Producer struct {
 	// The Producer keeps its own counts and last ack, all under mu, so State
 	// reads one consistent snapshot (spec A9).
 	sentBytes      uint64
+	lastSent       *producerBatch
 	unackedRecords uint64
 	ackedRecords   uint64
 	lastAck        *AppendAck
@@ -105,8 +106,16 @@ func (s *StreamClient) Producer(ctx context.Context, opts *ProducerOptions) (*Pr
 	}
 	p.stop, p.cancelStop = context.WithCancel(context.Background())
 	// Close the Producer as soon as its session closes, so a failure or
-	// abort reaches the Producer at once (spec A8b, A8c).
+	// abort reaches the Producer at once (spec A8b, A8c). The batches already
+	// sent settle first, so their acks are counted before State reads closed
+	// or failed (spec A9).
 	session.afterClose(func() {
+		p.mu.Lock()
+		lastSent := p.lastSent
+		p.mu.Unlock()
+		if lastSent != nil {
+			<-lastSent.done
+		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.endLocked()
@@ -369,6 +378,7 @@ func (p *Producer) sendLocked() {
 		return
 	}
 	p.partial = nil
+	p.lastSent = b
 	p.lingeringBytes -= b.bytes
 	p.sentBytes += b.bytes
 	if p.nextMatchSeqNum != nil {
@@ -506,6 +516,11 @@ func (p *Producer) Close() error {
 		p.closing = true
 		if !p.closed {
 			p.sendLocked()
+		}
+		if !p.closed && p.unackedRecords == 0 && p.session.failureSoFar() == nil {
+			// With nothing pending the Producer is closed at once, never
+			// closing (spec A8a, A9).
+			p.closed = true
 		}
 		last := p.last
 		p.mu.Unlock()

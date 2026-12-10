@@ -64,7 +64,8 @@ type AppendSession struct {
 	// failure is the session's failure, returned by Close (spec A8a, A9).
 	failure error
 
-	// stateMu guards the A9 state the accessors read.
+	// stateMu guards the A9 state that State reads, including closed and
+	// failure, which are written while holding it.
 	stateMu           sync.RWMutex
 	lastAckedPosition *AppendAck
 	unackedBytes      uint64
@@ -346,6 +347,18 @@ func (r *AppendSession) Close() error {
 	r.closeOnce.Do(func() {
 		r.closing.Store(true)
 		r.capacity.Close()
+		// With nothing pending the session is closed at once, never closing
+		// (spec A8a, A9). Enqueues check closing under inflightMu, so none can
+		// slip in after this check.
+		r.inflightMu.Lock()
+		if len(r.inflightQueue) == 0 {
+			r.stateMu.Lock()
+			r.closedMu.Lock()
+			r.closed = true
+			r.closedMu.Unlock()
+			r.stateMu.Unlock()
+		}
+		r.inflightMu.Unlock()
 
 		// A session that accepted nothing never started its pump.
 		neverStarted := false
@@ -452,9 +465,8 @@ func (r *AppendSession) State() AppendSessionState {
 	if r.lastAckedPosition != nil {
 		state.LastAck = new(*r.lastAckedPosition)
 	}
-	// Close and failAllInflight set closed and failure while holding stateMu,
-	// together with zeroing the unacked counts, so they are read here with
-	// them (spec A9).
+	// Every write of closed and failure holds stateMu, together with zeroing
+	// the unacked counts, so they are read here with them (spec A9).
 	switch {
 	case r.closed && r.failure != nil:
 		state.Status, state.Failure = AppendSessionStatusFailed, r.failure
@@ -1247,6 +1259,9 @@ func (r *AppendSession) handOverOnAdvice(session *transportAppendSession) {
 	closed := r.closed
 	r.closedMu.RUnlock()
 	if closed {
+		// A final ack can close a closing session; the pump still has to
+		// notice so Close can finish.
+		r.wakeupPump()
 		return
 	}
 
