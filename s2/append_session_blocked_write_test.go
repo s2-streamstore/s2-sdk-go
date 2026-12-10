@@ -35,8 +35,8 @@ func newStalledAppendStream(t *testing.T) (*StreamClient, <-chan struct{}) {
 	t.Cleanup(func() { close(release) })
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:      &Endpoints{Account: server.URL, Basin: server.URL},
-		RequestTimeout: time.Minute,
-		RetryConfig:    &RetryConfig{MaxAttempts: 1},
+		RequestTimeout: new(time.Minute),
+		RetryConfig:    &RetryConfig{MaxAttempts: new(1)},
 	})
 	t.Cleanup(func() { _ = client.Close() })
 	return client.Basin("my-basin").Stream("s"), received

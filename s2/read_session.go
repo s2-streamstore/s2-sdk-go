@@ -278,7 +278,7 @@ func (r *streamReader) closeAttempt() {
 }
 
 func (r *streamReader) maxAttempts() int {
-	return max(r.retryConfig.MaxAttempts, 1)
+	return max(r.retryConfig.attempts(), 1)
 }
 
 // attemptLimit is the retry budget for logs.

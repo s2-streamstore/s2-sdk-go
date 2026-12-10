@@ -63,12 +63,11 @@ func TestSpecVectorsBatcher(t *testing.T) {
 		}
 		want := c.expect(t)
 
-		opts := &BatchingOptions{Linger: &linger, FencingToken: c.Options.FencingToken}
-		if c.Options.MaxBatchRecords != nil {
-			opts.MaxBatchRecords = *c.Options.MaxBatchRecords
-		}
-		if c.Options.MaxBatchBytes != nil {
-			opts.MaxBatchBytes = *c.Options.MaxBatchBytes
+		opts := &BatchingOptions{
+			Linger:          &linger,
+			FencingToken:    c.Options.FencingToken,
+			MaxBatchRecords: c.Options.MaxBatchRecords,
+			MaxBatchBytes:   c.Options.MaxBatchBytes,
 		}
 		opts.MatchSeqNum = c.Options.MatchSeqNum.optionalUint64(t)
 		// Distinct body bytes let the checks below tell records apart

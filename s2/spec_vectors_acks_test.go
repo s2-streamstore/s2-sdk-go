@@ -81,7 +81,7 @@ func sessionAckOutcome(t *testing.T, c ackVector) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	retry := &RetryConfig{MaxAttempts: 1}
+	retry := &RetryConfig{MaxAttempts: new(1)}
 	stream := newTestStreamClientForAppend(retry)
 	written := make(chan struct{}, 1)
 	transports := make(chan *transportAppendSession, 1)

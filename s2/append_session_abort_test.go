@@ -11,7 +11,7 @@ import (
 // A batch sent only on an attempt that failed definitely was not appended,
 // so an abort during the backoff closes the session on it (spec A6a).
 func TestAppendSession_AbortAfterDefiniteFailureClosesOnSentBatch(t *testing.T) {
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: new(10 * time.Second), MaxBaseDelay: new(10 * time.Second)})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(10 * time.Second), MaxBaseDelay: new(10 * time.Second)})
 	requests := 0
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		requests++
@@ -63,7 +63,7 @@ func TestAppendSession_AbortAfterDefiniteFailureClosesOnSentBatch(t *testing.T) 
 // the batch still fails with the abort, not that error (spec A8c).
 func TestAppendSession_AbortIsNotReportedAsTransportError(t *testing.T) {
 	for range 50 {
-		stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
+		stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: new(1)})
 		writes := make(chan struct{}, 1)
 		stream.appendSessionFactory = func(ctx context.Context) (*transportAppendSession, error) {
 			transport := newTransportSession(stream, &signalWriteCloser{signal: writes})
@@ -92,7 +92,7 @@ func TestAppendSession_AbortIsNotReportedAsTransportError(t *testing.T) {
 func TestAppendSession_TLSErrorAfterWriteMarksUncertainty(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)})
 	requests := 0
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		requests++
@@ -124,7 +124,7 @@ func TestAppendSession_TLSErrorAfterWriteMarksUncertainty(t *testing.T) {
 func TestAppendSession_WriteToEndedRequestFailsWithConnectionLost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: new(1)})
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		transport := newTransportSession(stream, &signalWriteCloser{})
 		transport.Close() // response ended cleanly before the first write

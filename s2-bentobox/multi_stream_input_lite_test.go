@@ -36,7 +36,7 @@ func TestStreamsManagerPagedDiscovery(t *testing.T) {
 	client, err := s2.New(token, &s2.ClientOptions{
 		Endpoints:   endpoints,
 		HTTPClient:  &http.Client{Timeout: 10 * time.Second, Transport: lists},
-		RetryConfig: &s2.RetryConfig{MaxAttempts: 1},
+		RetryConfig: &s2.RetryConfig{MaxAttempts: new(1)},
 	})
 	if err != nil {
 		t.Fatalf("new client: %v", err)

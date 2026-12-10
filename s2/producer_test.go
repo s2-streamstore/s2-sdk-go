@@ -23,7 +23,7 @@ var producerRecord = AppendRecord{Body: []byte("x")}
 // unless opts sets Linger.
 func newTestProducer(t *testing.T, ctx context.Context, opts *ProducerOptions) (*Producer, func() *transportAppendSession) {
 	t.Helper()
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: new(1)})
 	transports := make(chan *transportAppendSession, 4)
 	written := make(chan struct{}, 64)
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
@@ -121,7 +121,7 @@ func submitRecords(t *testing.T, ctx context.Context, producer *Producer, n int)
 func TestProducerRecordAcks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: 2})
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: new(2)})
 	tickets := submitRecords(t, ctx, producer, 3)
 	flushed := make(chan error, 1)
 	go func() { flushed <- producer.Flush(ctx) }()
@@ -225,7 +225,7 @@ func (w *wireRecorder) sent(t *testing.T, ctx context.Context, n int) []string {
 // newRecordedStream returns a stream whose append session writes to w and
 // reads acks from the returned channel.
 func newRecordedStream(w *wireRecorder) (*StreamClient, chan *AppendAck) {
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: new(1)})
 	transport := newTransportSession(stream, w)
 	transport.acksCh = make(chan *AppendAck, 16)
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
@@ -244,7 +244,7 @@ func TestAppendsAreSentInAcceptanceOrder(t *testing.T) {
 		defer cancel()
 		w := newWireRecorder(t)
 		stream, acks := newRecordedStream(w)
-		session, err := withRetry(t, stream, &RetryConfig{MaxAttempts: 1}).AppendSession(ctx, nil)
+		session, err := withRetry(t, stream, &RetryConfig{MaxAttempts: new(1)}).AppendSession(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,9 +268,9 @@ func TestAppendsAreSentInAcceptanceOrder(t *testing.T) {
 		defer cancel()
 		w := newWireRecorder(t)
 		stream, acks := newRecordedStream(w)
-		producer, err := withRetry(t, stream, &RetryConfig{MaxAttempts: 1}).Producer(ctx, &ProducerOptions{
+		producer, err := withRetry(t, stream, &RetryConfig{MaxAttempts: new(1)}).Producer(ctx, &ProducerOptions{
 			Linger:          new(time.Hour),
-			MaxBatchRecords: 2,
+			MaxBatchRecords: new(2),
 			FencingToken:    new("f"),
 			MatchSeqNum:     new(uint64(5)),
 		})
@@ -303,7 +303,7 @@ func TestAppendsAreSentInAcceptanceOrder(t *testing.T) {
 func TestProducerConcurrentSubmitsAreGapless(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: 1})
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: new(1)})
 	const total = 20
 	tickets := make(chan *RecordTicket, total)
 	var wg sync.WaitGroup
@@ -366,9 +366,9 @@ func TestProducerCanceledSubmitWhileWaiting(t *testing.T) {
 	defer cancel()
 	const half = 512 * 1024
 	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{
-		MaxBatchRecords: 1,
-		MaxBatchBytes:   half,
-		MaxUnackedBytes: 2 * half,
+		MaxBatchRecords: new(1),
+		MaxBatchBytes:   new(uint64(half)),
+		MaxUnackedBytes: new(uint64(2 * half)),
 	})
 	// Leave 1000 bytes free: too few for big, enough for small.
 	for range 2 {
@@ -429,9 +429,9 @@ func TestProducerCloseFailsWaitingSubmit(t *testing.T) {
 	defer cancel()
 	const half = 512 * 1024
 	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{
-		MaxBatchRecords: 1,
-		MaxBatchBytes:   half,
-		MaxUnackedBytes: 2 * half,
+		MaxBatchRecords: new(1),
+		MaxBatchBytes:   new(uint64(half)),
+		MaxUnackedBytes: new(uint64(2 * half)),
 	})
 	big := AppendRecord{Body: make([]byte, half-8)}
 	submitted := make([]*RecordTicket, 0, 2)
@@ -567,7 +567,7 @@ func TestProducerCanceledFlush(t *testing.T) {
 func TestProducerErrorsNameTheProducer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: 1})
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: new(1)})
 	_, err := producer.Submit(ctx, AppendRecord{Body: make([]byte, 2*1024*1024)})
 	if want := "producer (stream=test): "; err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("expected the message to start with %q, got %v", want, err)
@@ -615,7 +615,7 @@ func TestProducerZeroLingerGroupsRecordsSubmittedBeforeItsTimer(t *testing.T) {
 func TestProducerSendsAFullBatchWithoutATimer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: 1, Linger: new(time.Duration(0))})
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: new(1), Linger: new(time.Duration(0))})
 	producer.mu.Lock()
 	producer.afterFunc = func(time.Duration, func()) *time.Timer {
 		t.Error("started a linger timer for a full batch")

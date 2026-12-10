@@ -51,8 +51,8 @@ func TestClient_CustomHTTPClientPreserved(t *testing.T) {
 
 	client := newTestClient(t, &ClientOptions{
 		HTTPClient:        customClient,
-		RequestTimeout:    time.Second,
-		ConnectionTimeout: time.Second,
+		RequestTimeout:    new(time.Second),
+		ConnectionTimeout: new(time.Second),
 	})
 	if client.httpClient.Timeout != 23*time.Second {
 		t.Fatalf("expected caller-provided timeout to be retained, got %s", client.httpClient.Timeout)
@@ -111,10 +111,10 @@ func TestInvalidSettingsFailConstruction(t *testing.T) {
 		name string
 		opts ClientOptions
 	}{
-		{"negative request timeout", ClientOptions{RequestTimeout: -time.Second}},
-		{"negative connection timeout", ClientOptions{ConnectionTimeout: -time.Second}},
+		{"zero request timeout", ClientOptions{RequestTimeout: new(time.Duration(0))}},
+		{"negative connection timeout", ClientOptions{ConnectionTimeout: new(-time.Second)}},
 		{"unknown compression", ClientOptions{Compression: CompressionType(9)}},
-		{"negative max attempts", ClientOptions{RetryConfig: &RetryConfig{MaxAttempts: -1}}},
+		{"zero max attempts", ClientOptions{RetryConfig: &RetryConfig{MaxAttempts: new(0)}}},
 		{"min delay above the default max", ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: new(2 * time.Second)}}},
 		{"unknown append retry policy", ClientOptions{RetryConfig: &RetryConfig{AppendRetryPolicy: "sometimes"}}},
 	}
@@ -143,6 +143,41 @@ func TestInvalidSettingsFailConstruction(t *testing.T) {
 	if stream != nil || !errors.As(err, &validationErr) {
 		t.Fatalf("stream with min delay above the client's max: expected ValidationError, got %v, %v", stream, err)
 	}
+
+	// An explicit 0 is out of range, not a request for the default.
+	ctx := context.Background()
+	stream = client.Basin("my-basin").Stream("s")
+	for name, open := range map[string]func() error{
+		"session MaxUnackedBytes": func() error {
+			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: new(uint64(0))})
+			if err == nil {
+				_ = session.Close()
+			}
+			return err
+		},
+		"Producer MaxUnackedBytes": func() error {
+			producer, err := stream.Producer(ctx, &ProducerOptions{MaxUnackedBytes: new(uint64(0))})
+			if err == nil {
+				_ = producer.Close()
+			}
+			return err
+		},
+		"Producer MaxBatchBytes": func() error {
+			producer, err := stream.Producer(ctx, &ProducerOptions{MaxBatchBytes: new(uint64(0))})
+			if err == nil {
+				_ = producer.Close()
+			}
+			return err
+		},
+		"BatchAccumulator MaxBatchBytes": func() error {
+			_, err := NewBatchAccumulator(&BatchingOptions{MaxBatchBytes: new(uint64(0))})
+			return err
+		},
+	} {
+		if err := open(); !errors.As(err, &validationErr) {
+			t.Fatalf("zero %s: expected ValidationError, got %v", name, err)
+		}
+	}
 }
 
 func TestZeroBaseDelayRetriesWithoutWaiting(t *testing.T) {
@@ -154,7 +189,7 @@ func TestZeroBaseDelayRetriesWithoutWaiting(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: rt},
-		RetryConfig: &RetryConfig{MaxAttempts: 5, MinBaseDelay: new(time.Duration(0)), MaxBaseDelay: new(time.Duration(0))},
+		RetryConfig: &RetryConfig{MaxAttempts: new(5), MinBaseDelay: new(time.Duration(0)), MaxBaseDelay: new(time.Duration(0))},
 	})
 	start := time.Now()
 	_, _ = client.Basins.List(context.Background(), nil)
@@ -242,7 +277,7 @@ func TestClient_InvalidBasinNameSendsNothing(t *testing.T) {
 	t.Setenv(envBasinEndpoint, "https://{basin}.b.example.com")
 	client, err := FromEnv(&ClientOptions{
 		HTTPClient:  &http.Client{Transport: transport},
-		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+		RetryConfig: &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	if err != nil {
 		t.Fatalf("from env: %v", err)
@@ -310,13 +345,13 @@ func TestCallerInputsAreReadOnce(t *testing.T) {
 		return jsonResponse(http.StatusCreated, "", `{"name":"s","created_at":"2026-01-01T00:00:00Z"}`), nil
 	})
 	hc := &http.Client{Transport: rt, Timeout: time.Second}
-	delay := time.Millisecond
+	delay, attempts := time.Millisecond, 2
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  hc,
-		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: &delay, MaxBaseDelay: &delay},
+		RetryConfig: &RetryConfig{MaxAttempts: &attempts, MinBaseDelay: &delay, MaxBaseDelay: &delay},
 	})
-	delay = time.Hour
+	delay, attempts = time.Hour, 1
 	if minDelay, maxDelay := client.retryConfig.delays(); minDelay != time.Millisecond || maxDelay != time.Millisecond {
 		t.Fatalf("changing the caller's delay after New changed the client's to %v, %v", minDelay, maxDelay)
 	}
@@ -375,8 +410,8 @@ func TestRequestTimeoutAppliesToUnaryCalls(t *testing.T) {
 			client := newTestClient(t, &ClientOptions{
 				Endpoints:      &Endpoints{Account: srv.URL, Basin: srv.URL},
 				HTTPClient:     httpClient,
-				RequestTimeout: 100 * time.Millisecond,
-				RetryConfig:    &RetryConfig{MaxAttempts: 1},
+				RequestTimeout: new(100 * time.Millisecond),
+				RetryConfig:    &RetryConfig{MaxAttempts: new(1)},
 			})
 			defer client.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -401,17 +436,17 @@ func TestRetryOverridesKeepUnsetSettingsFromTheParentHandle(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: rt},
-		RetryConfig: &RetryConfig{MaxAttempts: 4, MinBaseDelay: zero, MaxBaseDelay: zero},
+		RetryConfig: &RetryConfig{MaxAttempts: new(4), MinBaseDelay: zero, MaxBaseDelay: zero},
 	})
-	derived, err := client.WithRetryConfig(&RetryConfig{MaxAttempts: 2})
+	derived, err := client.WithRetryConfig(&RetryConfig{MaxAttempts: new(2)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	basin, err := derived.Basin("my-basin").WithRetryConfig(&RetryConfig{MaxAttempts: 3})
+	basin, err := derived.Basin("my-basin").WithRetryConfig(&RetryConfig{MaxAttempts: new(3)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := basin.Stream("s").WithRetryConfig(&RetryConfig{MaxAttempts: 1})
+	stream, err := basin.Stream("s").WithRetryConfig(&RetryConfig{MaxAttempts: new(1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +482,7 @@ func TestRetryOverridesKeepUnsetSettingsFromTheParentHandle(t *testing.T) {
 // spec: r1 C13
 func TestDerivedClientSharesClose(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{Endpoints: testEndpoints})
-	derived, err := client.WithRetryConfig(&RetryConfig{MaxAttempts: 1})
+	derived, err := client.WithRetryConfig(&RetryConfig{MaxAttempts: new(1)})
 	if err != nil {
 		t.Fatal(err)
 	}

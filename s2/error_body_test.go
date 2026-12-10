@@ -56,9 +56,9 @@ func TestOversizedCompressedErrorBodyFailsWithItsStatus(t *testing.T) {
 			if tc.redirect {
 				rt = userAgentRoundTripper{base: rt}
 			}
-			opts := &ClientOptions{Endpoints: testEndpoints, RetryConfig: &RetryConfig{MaxAttempts: 1}}
+			opts := &ClientOptions{Endpoints: testEndpoints, RetryConfig: &RetryConfig{MaxAttempts: new(1)}}
 			if tc.afterTimeout {
-				opts.RequestTimeout = 10 * time.Millisecond
+				opts.RequestTimeout = new(10 * time.Millisecond)
 			}
 			client := newTestClient(t, opts)
 			client.httpClient = &http.Client{Transport: rt}

@@ -86,7 +86,7 @@ func (s *scriptedAppendServer) requests() []time.Time {
 }
 
 func newScriptedStreamClient(rt http.RoundTripper) *StreamClient {
-	retryConfig := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+	retryConfig := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 	basin := &BasinClient{baseURL: "http://example.com/v1", accessToken: "token", retryConfig: retryConfig}
 	basin.client = &Client{streamingClient: &http.Client{Transport: rt}}
 	return &StreamClient{name: StreamName("test"), basinClient: basin}

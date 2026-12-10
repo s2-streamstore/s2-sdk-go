@@ -20,7 +20,7 @@ func TestAppendSession_ReadAcksCleanEnd(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			const count = appendAckChannelBuffer
 			session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
-				MaxAttempts:       1,
+				MaxAttempts:       new(1),
 				AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
 			}, count)
 			done := make(chan struct{})
@@ -86,7 +86,7 @@ func TestAppendSession_ReadAcksAcceptedReconnect(t *testing.T) {
 				count++
 			}
 			session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
-				MaxAttempts:       3,
+				MaxAttempts:       new(3),
 				AppendRetryPolicy: AppendRetryPolicyAll,
 			}, count)
 			writer := &blockingClosedPipeWriter{closed: make(chan struct{})}
@@ -153,7 +153,7 @@ func TestAppendSession_ReadAcksBufferedReconnect(t *testing.T) {
 			for range 32 {
 				const count = appendAckChannelBuffer
 				session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
-					MaxAttempts:       3,
+					MaxAttempts:       new(3),
 					AppendRetryPolicy: AppendRetryPolicyAll,
 				}, count)
 				if tc.decline {
@@ -210,7 +210,7 @@ func TestAppendSession_SubmitOrderSurvivesBackpressure(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: minInflightBytes})
+	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: new(uint64(minInflightBytes))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestAppendSession_AbortClosesOnSubmitWaitingForCapacity(t *testing.T) {
 		return transport, nil
 	}
 	sessionCtx, abort := context.WithCancel(ctx)
-	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{MaxUnackedBytes: minInflightBytes})
+	session, err := stream.AppendSession(sessionCtx, &AppendSessionOptions{MaxUnackedBytes: new(uint64(minInflightBytes))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return transport, nil
 	}
-	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: minInflightBytes})
+	session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: new(uint64(minInflightBytes))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +510,7 @@ func TestAppendSession_IdleRequestEndUsesNoBudget(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			session, appendOne := newFreshRequestSession(t, ctx, &RetryConfig{
-				MaxAttempts:       1,
+				MaxAttempts:       new(1),
 				AppendRetryPolicy: AppendRetryPolicyAll,
 			})
 
@@ -538,7 +538,7 @@ func TestAppendSession_IdleRequestEndUsesNoBudget(t *testing.T) {
 
 func TestAppendSession_ProductiveRequestEndSparesQueuedBatch(t *testing.T) {
 	session, transport, _ := newAppendAckDrainSession(t, &RetryConfig{
-		MaxAttempts:       1,
+		MaxAttempts:       new(1),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}, 0)
 	transport.ackReceived.Store(true)
@@ -585,7 +585,7 @@ func (w *gatedWriter) Close() error {
 
 func TestAppendSession_AdviceDuringWriteIsNotAFailure(t *testing.T) {
 	session, transport, _ := newAppendAckDrainSession(t, &RetryConfig{
-		MaxAttempts:       1,
+		MaxAttempts:       new(1),
 		AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
 	}, 0)
 	writer := &gatedWriter{started: make(chan struct{}), release: make(chan struct{})}
@@ -622,7 +622,7 @@ func TestAppendSession_AdviceDuringWriteIsNotAFailure(t *testing.T) {
 
 func TestAppendSession_CleanEndWithUnackedIsConnectionLost(t *testing.T) {
 	session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
-		MaxAttempts:       2,
+		MaxAttempts:       new(2),
 		AppendRetryPolicy: AppendRetryPolicyAll,
 	}, 1)
 	close(transport.errorsCh)
@@ -686,7 +686,7 @@ func (w *adviceServerWriter) Close() error {
 
 func TestAppendSession_AdviceCleanEndDuringMarshalDoesNotFailQueuedBatch(t *testing.T) {
 	session, transport, _ := newAppendAckDrainSession(t, &RetryConfig{
-		MaxAttempts:       1,
+		MaxAttempts:       new(1),
 		AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
 	}, 0)
 	// Compress a large incompressible body on the second batch so marshaling
@@ -828,7 +828,7 @@ func TestTicketCanceledAwaitLeavesOutcomeForLaterAwaits(t *testing.T) {
 func TestAppendSessionState(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	retryCfg := &RetryConfig{MaxAttempts: 1}
+	retryCfg := &RetryConfig{MaxAttempts: new(1)}
 	stream := newTestStreamClientForAppend(retryCfg)
 	written := make(chan struct{}, 4)
 	transports := make(chan *transportAppendSession, 1)

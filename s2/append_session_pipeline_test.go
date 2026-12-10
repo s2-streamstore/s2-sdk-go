@@ -118,7 +118,7 @@ func runPipeline(t *testing.T, server *pipelineStream, policy AppendRetryPolicy,
 
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   &Endpoints{Account: url, Basin: url},
-		RetryConfig: &RetryConfig{MaxAttempts: 3, AppendRetryPolicy: policy},
+		RetryConfig: &RetryConfig{MaxAttempts: new(3), AppendRetryPolicy: policy},
 	})
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -259,7 +259,7 @@ func (w *ackThenFailWriter) Close() error { return nil }
 func TestAppendSessionAckBeforeFailedWriteSettlesItsBatch(t *testing.T) {
 	for range 20 {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		retryConfig := &RetryConfig{MaxAttempts: 1}
+		retryConfig := &RetryConfig{MaxAttempts: new(1)}
 		stream := newTestStreamClientForAppend(retryConfig)
 		writer := &ackThenFailWriter{terminal: decodeAPIError(http.StatusPreconditionFailed, []byte(`{"fencing_token_mismatch":"other"}`))}
 		firstWrite := make(chan struct{}, 1)

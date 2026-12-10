@@ -23,7 +23,7 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 				client := testClient(t, lite.endpoint, compression.typ)
 				stream, err := client.Basin(basin).StreamWithOptions(s2.StreamName(name), &s2.StreamOptions{
 					RetryConfig: &s2.RetryConfig{
-						MaxAttempts:       1,
+						MaxAttempts:       new(1),
 						AppendRetryPolicy: policy,
 					},
 				})
@@ -33,7 +33,7 @@ func TestLiteAppendSessionNormalLifecycle(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
-					MaxUnackedBytes: 1 << 20,
+					MaxUnackedBytes: new(uint64(1 << 20)),
 				})
 				if err != nil {
 					t.Fatal(err)

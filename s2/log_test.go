@@ -41,7 +41,7 @@ func TestSDKLogsAtDebugOnly(t *testing.T) {
 	unavailable := roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"try later"}`), nil
 	})
-	retryCfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+	retryCfg := &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 
 	// A unary call that retries, then fails.
 	client := newTestClient(t, &ClientOptions{
@@ -66,7 +66,7 @@ func TestSDKLogsAtDebugOnly(t *testing.T) {
 	session.Close()
 
 	// An append session whose request fails.
-	appender := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
+	appender := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: new(1)})
 	appender.logger = logger
 	appender.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
 		return newTransportSession(appender, &signalWriteCloser{err: errors.New("boom")}), nil
@@ -125,7 +125,7 @@ func TestSDKLogsNothingWithoutLogger(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: unavailable},
-		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+		RetryConfig: &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	client.streamingClient = &http.Client{Transport: unavailable}
 	stream := client.Basin("my-basin").Stream("s")
@@ -169,7 +169,7 @@ func TestSecretsStayOutOfLogsAndErrors(t *testing.T) {
 	client, err := New(token, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: unavailable},
-		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+		RetryConfig: &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 		Logger:      logger,
 	})
 	if err != nil {

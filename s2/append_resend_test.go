@@ -74,7 +74,7 @@ func TestAppendIsNotResentAfterItsBodyWasSent(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints: &Endpoints{Account: endpoint, Basin: endpoint},
 		RetryConfig: &RetryConfig{
-			MaxAttempts:       3,
+			MaxAttempts:       new(3),
 			MinBaseDelay:      new(time.Millisecond),
 			MaxBaseDelay:      new(time.Millisecond),
 			AppendRetryPolicy: AppendRetryPolicyNoSideEffects,

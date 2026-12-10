@@ -164,7 +164,7 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 			Endpoints:  &Endpoints{Account: origin.URL, Basin: origin.URL},
 			HTTPClient: &http.Client{Transport: trustingTransport(origin, target)},
 			RetryConfig: &RetryConfig{
-				MaxAttempts:       3,
+				MaxAttempts:       new(3),
 				MinBaseDelay:      new(time.Millisecond),
 				MaxBaseDelay:      new(time.Millisecond),
 				AppendRetryPolicy: policy,

@@ -21,7 +21,7 @@ func (fakeNetErr) Temporary() bool { return true }
 
 func TestWithRetries_RetryableStatusRetries(t *testing.T) {
 	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+	cfg := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 
 	attempts := 0
 	result, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
@@ -45,7 +45,7 @@ func TestWithRetries_RetryableStatusRetries(t *testing.T) {
 // spec: r1 T1
 func TestWithRetries_NonRetryableStatusStops(t *testing.T) {
 	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+	cfg := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 
 	// A typed error must come back as is, so callers keep its type and
 	// payload (spec T1: the final error is the last attempt's own error).
@@ -66,7 +66,7 @@ func TestWithRetries_NonRetryableStatusStops(t *testing.T) {
 // spec: r1 T1
 func TestWithRetries_MaxAttemptsRespected(t *testing.T) {
 	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+	cfg := &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 
 	var attemptErrs []error
 	_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
@@ -114,7 +114,7 @@ func TestWithAppendRetries_PreservesUncertaintyAcrossAttempts(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyAll}
+			cfg := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyAll}
 			attempts := 0
 			_, err := withAppendRetries(context.Background(), opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 				resp := tc.responses[attempts]
@@ -143,7 +143,7 @@ func TestWithAppendRetries_PreservesUncertaintyAcrossAttempts(t *testing.T) {
 }
 
 func TestWithAppendRetries_SuccessAfterIndefiniteFailure(t *testing.T) {
-	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyAll}
+	cfg := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyAll}
 	attempts := 0
 	ack, err := withAppendRetries(context.Background(), opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
 		attempts++
@@ -163,7 +163,7 @@ func serverError(status int, code string) *ServerError {
 
 func TestWithAppendRetries_NoSideEffectsWithoutMatchSeqNum(t *testing.T) {
 	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
+	cfg := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
 	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
@@ -180,7 +180,7 @@ func TestWithAppendRetries_NoSideEffectsWithoutMatchSeqNum(t *testing.T) {
 
 func TestWithAppendRetries_NoSideEffectsDoesNotRetryCodelessServerError(t *testing.T) {
 	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
+	cfg := &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
 	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
@@ -197,7 +197,7 @@ func TestWithAppendRetries_NoSideEffectsDoesNotRetryCodelessServerError(t *testi
 
 func TestWithAppendRetries_NoSideEffectsRetriesNoSideEffectServerError(t *testing.T) {
 	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
+	cfg := &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
 	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
@@ -217,7 +217,7 @@ func TestWithAppendRetries_NoSideEffectsRetriesNoSideEffectServerError(t *testin
 
 func TestWithAppendRetries_NoSideEffectsRetriesTransactionConflict(t *testing.T) {
 	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
+	cfg := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
 	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
@@ -237,7 +237,7 @@ func TestWithAppendRetries_NoSideEffectsRetriesTransactionConflict(t *testing.T)
 
 func TestWithAppendRetries_NoSideEffectsDoesNotRetryUnavailable(t *testing.T) {
 	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
+	cfg := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
 	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
@@ -254,7 +254,7 @@ func TestWithAppendRetries_NoSideEffectsDoesNotRetryUnavailable(t *testing.T) {
 
 func TestWithAppendRetries_NoSideEffectsNetworkError(t *testing.T) {
 	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
+	cfg := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
 	_, err := withAppendRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
@@ -274,7 +274,7 @@ func dialRefusedError() error {
 }
 
 func TestWithAppendRetries_NoSideEffectsRetriesDialError(t *testing.T) {
-	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
+	cfg := &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond), AppendRetryPolicy: AppendRetryPolicyNoSideEffects}
 
 	attempts := 0
 	_, err := withAppendRetries(context.Background(), opScope{}, cfg, nil, func(ctx context.Context) (*AppendAck, error) {
@@ -305,7 +305,7 @@ func TestWithRetries_ContextCancellationStopsRetryLoop(t *testing.T) {
 	t.Cleanup(cancel)
 	time.AfterFunc(50*time.Millisecond, cancel)
 
-	cfg := &RetryConfig{MaxAttempts: 5, MinBaseDelay: new(200 * time.Millisecond), MaxBaseDelay: new(200 * time.Millisecond)}
+	cfg := &RetryConfig{MaxAttempts: new(5), MinBaseDelay: new(200 * time.Millisecond), MaxBaseDelay: new(200 * time.Millisecond)}
 
 	attempts := 0
 	start := time.Now()
@@ -332,7 +332,7 @@ func TestWithAppendRetries_ContextCancellationStopsRetryLoop(t *testing.T) {
 	time.AfterFunc(50*time.Millisecond, cancel)
 
 	cfg := &RetryConfig{
-		MaxAttempts:       5,
+		MaxAttempts:       new(5),
 		MinBaseDelay:      new(200 * time.Millisecond),
 		MaxBaseDelay:      new(200 * time.Millisecond),
 		AppendRetryPolicy: AppendRetryPolicyAll,
@@ -359,7 +359,7 @@ func TestWithAppendRetries_ContextCancellationStopsRetryLoop(t *testing.T) {
 
 func TestWithRetries_NonS2ErrorPropagates(t *testing.T) {
 	ctx := context.Background()
-	cfg := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+	cfg := &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 
 	sentinel := errors.New("boom")
 	_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) {
@@ -421,7 +421,7 @@ func TestNonIdempotentCallsRetryOnlyDefiniteErrors(t *testing.T) {
 						}
 						return jsonResponse(http.StatusCreated, "", `{}`), nil
 					})},
-					RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+					RetryConfig: &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 				})
 				err := call.call(client)
 				if attempts != failure.wantAttempts {
@@ -506,7 +506,7 @@ func TestIdempotentCallsRetryIndefiniteErrors(t *testing.T) {
 					}
 					return jsonResponse(http.StatusOK, "", call.body), nil
 				})},
-				RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+				RetryConfig: &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 			})
 			for range 2 {
 				if err := call.call(client); err != nil {
@@ -544,8 +544,8 @@ func TestIssueRetriesTLSHandshakeTimeout(t *testing.T) {
 	endpoint := "https://" + ln.Addr().String()
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:         &Endpoints{Account: endpoint, Basin: endpoint},
-		ConnectionTimeout: 100 * time.Millisecond,
-		RetryConfig:       &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+		ConnectionTimeout: new(100 * time.Millisecond),
+		RetryConfig:       &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	_, err = client.AccessTokens.Issue(context.Background(), IssueAccessTokenArgs{ID: "token-1"})
 	if err == nil {
@@ -575,7 +575,7 @@ func TestRetryHonorsRetryAfterMs(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: rt, Timeout: time.Second},
-		RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+		RetryConfig: &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -639,7 +639,7 @@ func TestPartialRetryConfigKeepsDefaultMaxAttempts(t *testing.T) {
 
 // spec: r1 T8
 func TestRetryLoopsReturnAbortedWhenCanceledDuringAttempt(t *testing.T) {
-	cfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+	cfg := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 	loops := map[string]func(context.Context, func(context.Context) error) error{
 		"unary": func(ctx context.Context, attempt func(context.Context) error) error {
 			_, err := withRetries(ctx, opScope{}, cfg, nil, func(ctx context.Context) (int, error) { return 0, attempt(ctx) })
@@ -696,8 +696,8 @@ func TestIssueRetriesCallerTransportTLSHandshakeTimeout(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:         &Endpoints{Account: endpoint, Basin: endpoint},
 		HTTPClient:        &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: 100 * time.Millisecond}},
-		ConnectionTimeout: time.Minute,
-		RetryConfig:       &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+		ConnectionTimeout: new(time.Minute),
+		RetryConfig:       &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	})
 	_, err = client.AccessTokens.Issue(context.Background(), IssueAccessTokenArgs{ID: "token-1"})
 	var connectErr *ConnectError

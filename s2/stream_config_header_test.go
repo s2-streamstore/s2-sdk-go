@@ -152,7 +152,7 @@ func TestStreamConfigSnapshotAcrossRetries(t *testing.T) {
 				t.Fatalf("stream: %v", err)
 			}
 			stream.basinClient.retryConfig = &RetryConfig{
-				MaxAttempts:       2,
+				MaxAttempts:       new(2),
 				MinBaseDelay:      new(time.Millisecond),
 				MaxBaseDelay:      new(time.Millisecond),
 				AppendRetryPolicy: AppendRetryPolicyAll,

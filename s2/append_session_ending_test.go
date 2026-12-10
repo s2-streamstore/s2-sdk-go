@@ -116,9 +116,9 @@ func TestAppendSessionsWaitingOnOneDialFailTogether(t *testing.T) {
 	url := "https://" + listener.Addr().String()
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:         &Endpoints{Account: url, Basin: url},
-		ConnectionTimeout: connectionTimeout,
-		RequestTimeout:    50 * time.Millisecond,
-		RetryConfig:       &RetryConfig{MaxAttempts: 1},
+		ConnectionTimeout: new(connectionTimeout),
+		RequestTimeout:    new(50 * time.Millisecond),
+		RetryConfig:       &RetryConfig{MaxAttempts: new(1)},
 	})
 	defer client.Close()
 
@@ -154,7 +154,7 @@ func TestAppendSessionsWaitingOnOneDialFailTogether(t *testing.T) {
 // spec: r1 T10
 func TestAppendSessionIgnoresLateAckFromEndedRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		retryConfig := &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+		retryConfig := &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 		stream := newTestStreamClientForAppend(retryConfig)
 		stream.basinClient.requestTimeout = 400 * time.Millisecond
 		var transports []*transportAppendSession
@@ -199,7 +199,7 @@ func TestAppendSessionIgnoresLateAckFromEndedRequest(t *testing.T) {
 // spec: r1 T10
 func TestAppendSessionAckReceivedBeforeAckTimeoutSettlesItsBatch(t *testing.T) {
 	for range 50 {
-		session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{MaxAttempts: 1}, 1)
+		session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{MaxAttempts: new(1)}, 1)
 		session.inflightMu.Lock()
 		entries[0].requestTimeout = time.Millisecond
 		entries[0].attemptStart = time.Now().Add(-time.Hour)
@@ -256,7 +256,7 @@ func TestAppendSessionTimesEveryBatchSentBeforeResponse(t *testing.T) {
 		pool := newSpreadTransport(func() http.RoundTripper { return server })
 		stream := newScriptedStreamClient(pool)
 		stream.basinClient.requestTimeout = requestTimeout
-		retryConfig := &RetryConfig{MaxAttempts: 1}
+		retryConfig := &RetryConfig{MaxAttempts: new(1)}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
 		if err != nil {
@@ -320,7 +320,7 @@ func TestAppendSessionResponseAfterRequestTimeoutIsATimeout(t *testing.T) {
 		})
 		stream := newFrameServedStreamClient(rt)
 		stream.basinClient.requestTimeout = requestTimeout
-		retryConfig := &RetryConfig{MaxAttempts: 1}
+		retryConfig := &RetryConfig{MaxAttempts: new(1)}
 		ctx, cancel := context.WithCancel(context.Background())
 		session, err := withRetry(t, stream, retryConfig).AppendSession(ctx, nil)
 		if err != nil {
@@ -395,7 +395,7 @@ func TestAppendSessionReadAcksDeliversProtocolErrorWhenSendFails(t *testing.T) {
 
 		stream := newFrameServedStreamClient(rt)
 		stream.basinClient.requestTimeout = 5 * time.Second
-		retryConfig := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+		retryConfig := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 

@@ -21,7 +21,7 @@ func TestDeleteSucceedsOnOwnNotFoundAfterRetry(t *testing.T) {
 		return newTestClient(t, &ClientOptions{
 			Endpoints:   testEndpoints,
 			HTTPClient:  &http.Client{Transport: rt, Timeout: time.Second},
-			RetryConfig: &RetryConfig{MaxAttempts: 2, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
+			RetryConfig: &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 		})
 	}
 	notFound := func(code string) *http.Response {

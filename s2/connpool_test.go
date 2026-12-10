@@ -964,7 +964,7 @@ func TestRefusedStreamIsDefiniteAndRetried(t *testing.T) {
 				Basin:   "http://pipe",
 			},
 			RetryConfig: &RetryConfig{
-				MaxAttempts:       2,
+				MaxAttempts:       new(2),
 				MinBaseDelay:      new(time.Millisecond),
 				MaxBaseDelay:      new(time.Millisecond),
 				AppendRetryPolicy: AppendRetryPolicyNoSideEffects,
@@ -1146,9 +1146,9 @@ func TestStreamingTransportDoesNotWaitOnStalledWrite(t *testing.T) {
 			Account: "http://pipe",
 			Basin:   "http://pipe",
 		},
-		RequestTimeout: 100 * time.Millisecond,
+		RequestTimeout: new(100 * time.Millisecond),
 		RetryConfig: &RetryConfig{
-			MaxAttempts:  2,
+			MaxAttempts:  new(2),
 			MinBaseDelay: new(time.Millisecond),
 			MaxBaseDelay: new(time.Millisecond),
 		},
@@ -1352,9 +1352,9 @@ func TestStreamingTransportGivesAStalledNewConnectionTheRequestTimeout(t *testin
 			endpoint := "http://" + inner.Addr().String()
 			client, err := New("test-token", &ClientOptions{
 				Endpoints:         &Endpoints{Account: endpoint, Basin: endpoint},
-				ConnectionTimeout: connectionTimeout,
-				RequestTimeout:    requestTimeout,
-				RetryConfig:       &RetryConfig{MaxAttempts: 1},
+				ConnectionTimeout: new(connectionTimeout),
+				RequestTimeout:    new(requestTimeout),
+				RetryConfig:       &RetryConfig{MaxAttempts: new(1)},
 			})
 			if err != nil {
 				t.Fatal(err)

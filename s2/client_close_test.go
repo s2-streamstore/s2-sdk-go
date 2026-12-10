@@ -74,7 +74,7 @@ func TestClientCloseAbortsWhatIsRunning(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
 		HTTPClient:  &http.Client{Transport: rt},
-		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Hour), MaxBaseDelay: new(time.Hour)},
+		RetryConfig: &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Hour), MaxBaseDelay: new(time.Hour)},
 	})
 	client.streamingClient = &http.Client{Transport: rt}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -217,7 +217,7 @@ func TestClientCloseClosesConnectionsAndCancelsConnects(t *testing.T) {
 	}()
 	stalledClient := newTestClient(t, &ClientOptions{
 		Endpoints:         &Endpoints{Account: stalled.Addr().String(), Basin: stalled.Addr().String()},
-		ConnectionTimeout: time.Minute,
+		ConnectionTimeout: new(time.Minute),
 	})
 	session, err := stalledClient.Basin("my-basin").Stream("s").ReadSession(context.Background(), nil)
 	if err != nil {

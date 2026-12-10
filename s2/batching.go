@@ -19,7 +19,7 @@ type batchingConfig struct {
 	fencingToken    *string
 }
 
-func newBatchingConfig(linger *time.Duration, maxBatchRecords int, maxBatchBytes uint64, fencingToken *string) (batchingConfig, error) {
+func newBatchingConfig(linger *time.Duration, maxBatchRecords *int, maxBatchBytes *uint64, fencingToken *string) (batchingConfig, error) {
 	config := batchingConfig{
 		linger:          defaultLinger,
 		maxBatchRecords: MaxBatchRecords,
@@ -32,17 +32,17 @@ func newBatchingConfig(linger *time.Duration, maxBatchRecords int, maxBatchBytes
 		}
 		config.linger = *linger
 	}
-	if maxBatchRecords < 0 || maxBatchRecords > MaxBatchRecords {
-		return config, newValidationError(fmt.Sprintf("MaxBatchRecords must be 1 to %d", MaxBatchRecords))
-	}
-	if maxBatchRecords > 0 {
-		config.maxBatchRecords = maxBatchRecords
-	}
-	if maxBatchBytes != 0 {
-		if maxBatchBytes < MinRecordMeteredBytes || maxBatchBytes > MaxBatchMeteredBytes {
-			return config, newValidationError(fmt.Sprintf("MaxBatchBytes must be %d to %d", MinRecordMeteredBytes, MaxBatchMeteredBytes))
+	if maxBatchRecords != nil {
+		if *maxBatchRecords < 1 || *maxBatchRecords > MaxBatchRecords {
+			return config, newValidationError(fmt.Sprintf("MaxBatchRecords must be 1 to %d, got %d", MaxBatchRecords, *maxBatchRecords))
 		}
-		config.maxBatchBytes = maxBatchBytes
+		config.maxBatchRecords = *maxBatchRecords
+	}
+	if maxBatchBytes != nil {
+		if *maxBatchBytes < MinRecordMeteredBytes || *maxBatchBytes > MaxBatchMeteredBytes {
+			return config, newValidationError(fmt.Sprintf("MaxBatchBytes must be %d to %d, got %d", MinRecordMeteredBytes, MaxBatchMeteredBytes, *maxBatchBytes))
+		}
+		config.maxBatchBytes = *maxBatchBytes
 	}
 	if fencingToken != nil && len(*fencingToken) > MaxFencingTokenLength {
 		return config, newValidationError(fmt.Sprintf("fencing token exceeds %d bytes in length", MaxFencingTokenLength))

@@ -54,12 +54,12 @@ type ClientOptions struct {
 	// connection. On a unary call it covers the whole response, plus Wait on
 	// a read. On a session it lasts until the response begins, and on an
 	// append session it also bounds each acknowledgement. Each attempt gets
-	// its own timeout. Must not be negative. Defaults to 5 seconds.
-	RequestTimeout time.Duration
+	// its own timeout. Must be positive. Defaults to 5 seconds.
+	RequestTimeout *time.Duration
 	// Timeout for establishing a connection, including any proxy CONNECT
-	// and, for HTTPS, the TLS handshake. Must not be negative.
+	// and, for HTTPS, the TLS handshake. Must be positive.
 	// Defaults to 3 seconds.
-	ConnectionTimeout time.Duration
+	ConnectionTimeout *time.Duration
 	// Compression algorithm for request bodies.
 	// Defaults to CompressionNone (no compression).
 	Compression CompressionType
@@ -124,11 +124,19 @@ func newClient(accessToken string, opts *ClientOptions, op opScope) (*Client, er
 	if opts == nil {
 		opts = &ClientOptions{}
 	}
-	if opts.RequestTimeout < 0 {
-		return nil, op.fail(newValidationError("RequestTimeout must not be negative"), 0)
+	requestTimeout := defaultRequestTimeout
+	if opts.RequestTimeout != nil {
+		requestTimeout = *opts.RequestTimeout
 	}
-	if opts.ConnectionTimeout < 0 {
-		return nil, op.fail(newValidationError("ConnectionTimeout must not be negative"), 0)
+	if requestTimeout <= 0 {
+		return nil, op.fail(newValidationError(fmt.Sprintf("RequestTimeout must be positive, got %v", requestTimeout)), 0)
+	}
+	connectionTimeout := defaultConnectionTimeout
+	if opts.ConnectionTimeout != nil {
+		connectionTimeout = *opts.ConnectionTimeout
+	}
+	if connectionTimeout <= 0 {
+		return nil, op.fail(newValidationError(fmt.Sprintf("ConnectionTimeout must be positive, got %v", connectionTimeout)), 0)
 	}
 	switch opts.Compression {
 	case CompressionNone, CompressionGzip, CompressionZstd:
@@ -146,15 +154,6 @@ func newClient(accessToken string, opts *ClientOptions, op opScope) (*Client, er
 	resolved, err := endpoints.resolve()
 	if err != nil {
 		return nil, op.fail(err, 0)
-	}
-
-	connectionTimeout := opts.ConnectionTimeout
-	if connectionTimeout == 0 {
-		connectionTimeout = defaultConnectionTimeout
-	}
-	requestTimeout := opts.RequestTimeout
-	if requestTimeout == 0 {
-		requestTimeout = defaultRequestTimeout
 	}
 
 	life := newClientLifecycle()

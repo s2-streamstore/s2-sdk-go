@@ -50,9 +50,9 @@ func newSlowHandshakeClients(t *testing.T, handshake, connectionTimeout, request
 		return &ClientOptions{
 			Endpoints:         &Endpoints{Account: server.URL, Basin: server.URL},
 			HTTPClient:        httpClient,
-			ConnectionTimeout: connectionTimeout,
-			RequestTimeout:    requestTimeout,
-			RetryConfig:       &RetryConfig{MaxAttempts: 1},
+			ConnectionTimeout: new(connectionTimeout),
+			RequestTimeout:    new(requestTimeout),
+			RetryConfig:       &RetryConfig{MaxAttempts: new(1)},
 		}
 	}
 	callerClient := newTestClient(t, opts(server.Client()))
@@ -162,8 +162,8 @@ func TestUnaryReadWithWaitExtendsRequestTimeout(t *testing.T) {
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:      testEndpoints,
 		HTTPClient:     &http.Client{Transport: rt},
-		RequestTimeout: 100 * time.Millisecond,
-		RetryConfig:    &RetryConfig{MaxAttempts: 1},
+		RequestTimeout: new(100 * time.Millisecond),
+		RetryConfig:    &RetryConfig{MaxAttempts: new(1)},
 	})
 	_, err := client.Basin("my-basin").Stream("s").Read(context.Background(), &ReadOptions{Count: new(uint64(1)), Wait: new(uint32(1))})
 	if err != nil {
@@ -224,8 +224,8 @@ func TestRedirectWithStalledBodyKeepsItsStatus(t *testing.T) {
 			t.Run(clientName+"/"+callName, func(t *testing.T) {
 				opts := &ClientOptions{
 					Endpoints:      &Endpoints{Account: server.URL, Basin: server.URL},
-					RequestTimeout: 200 * time.Millisecond,
-					RetryConfig:    &RetryConfig{MaxAttempts: 1},
+					RequestTimeout: new(200 * time.Millisecond),
+					RetryConfig:    &RetryConfig{MaxAttempts: new(1)},
 				}
 				if clientName == "caller HTTPClient" {
 					opts.HTTPClient = &http.Client{}
@@ -389,7 +389,7 @@ func TestRequestTimerStaysStopped(t *testing.T) {
 //
 // spec: r1 T7b
 func TestAppendSessionReportsATimeoutThatFiredAsTheResponseBegan(t *testing.T) {
-	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: 1})
+	stream := newTestStreamClientForAppend(&RetryConfig{MaxAttempts: new(1)})
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header), Request: req}, nil
 	})

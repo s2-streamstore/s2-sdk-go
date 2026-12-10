@@ -37,7 +37,7 @@ func TestAppendSession_ReadAcksDrainsBeforeError(t *testing.T) {
 			const ackCount = appendAckChannelBuffer
 			session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
 				AppendRetryPolicy: tc.policy,
-				MaxAttempts:       tc.maxAttempts,
+				MaxAttempts:       new(tc.maxAttempts),
 			}, ackCount+tc.unacked)
 
 			// Decode an actual response before consuming it, as when the
@@ -132,7 +132,7 @@ func TestAppendSession_ReadAcksDrainsBeforeError(t *testing.T) {
 func TestAppendSession_PreservesUncertaintyForUnresolvedBatches(t *testing.T) {
 	session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
 		AppendRetryPolicy: AppendRetryPolicyAll,
-		MaxAttempts:       3,
+		MaxAttempts:       new(3),
 	}, 2)
 
 	// A late batch enqueued after the failure was never sent on the failed session.
@@ -188,7 +188,7 @@ func TestAppendSession_ReadAcksHandlesErrorAfterAckChannelCloses(t *testing.T) {
 	for range 32 {
 		session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
 			AppendRetryPolicy: AppendRetryPolicyAll,
-			MaxAttempts:       3,
+			MaxAttempts:       new(3),
 		}, 1)
 		terminalErr := &ServerError{Status: 400, Message: "bad request"}
 		transport.reportError(terminalErr)
@@ -211,7 +211,7 @@ func TestAppendSession_ReadAcksHandlesErrorAfterAckChannelCloses(t *testing.T) {
 func TestAppendSession_ReadAcksErrorDoesNotWaitForChannelClose(t *testing.T) {
 	session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
 		AppendRetryPolicy: AppendRetryPolicyAll,
-		MaxAttempts:       3,
+		MaxAttempts:       new(3),
 	}, 1)
 	terminalErr := &ServerError{Status: 400, Message: "connection rejected"}
 	transport.reportError(terminalErr)
@@ -299,7 +299,7 @@ func TestAppendSession_MaxAttemptsKeepsFinalErrorReachable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{
 				AppendRetryPolicy: AppendRetryPolicyAll,
-				MaxAttempts:       len(tc.errs),
+				MaxAttempts:       new(len(tc.errs)),
 			}, 2)
 			for _, err := range tc.errs {
 				session.sessionMu.Lock()

@@ -101,8 +101,8 @@ func TestRetryDefaults(t *testing.T) {
 	if defaultRetryConfig == nil {
 		t.Fatalf("expected defaultRetryConfig to be set")
 	}
-	if defaultRetryConfig.MaxAttempts != 3 {
-		t.Fatalf("expected max attempts 3, got %d", defaultRetryConfig.MaxAttempts)
+	if *defaultRetryConfig.MaxAttempts != 3 {
+		t.Fatalf("expected max attempts 3, got %d", *defaultRetryConfig.MaxAttempts)
 	}
 	if *defaultRetryConfig.MinBaseDelay != 100*time.Millisecond {
 		t.Fatalf("expected min base delay 100ms, got %v", *defaultRetryConfig.MinBaseDelay)

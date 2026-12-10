@@ -17,7 +17,7 @@ import (
 // s2-attempt is one more than the retries consumed from the current budget,
 // which resets on progress (spec T4).
 func TestAttemptHeaderCountsRetriesInBudget(t *testing.T) {
-	retryCfg := &RetryConfig{MaxAttempts: 3, MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
+	retryCfg := &RetryConfig{MaxAttempts: new(3), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)}
 	respond := func(req *http.Request, status int, body []byte) *http.Response {
 		if status == http.StatusOK && body == nil && strings.HasSuffix(req.URL.Path, "/records") {
 			body = oneRecordAckBody(t)

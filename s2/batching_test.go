@@ -114,7 +114,7 @@ func TestBatchCanceledWhileHandlingBatch(t *testing.T) {
 	records <- AppendRecord{Body: []byte("a")}
 	records <- AppendRecord{Body: make([]byte, 17)}
 	linger := time.Hour
-	batches, err := Batch(ctx, records, &BatchingOptions{Linger: &linger, MaxBatchBytes: 25})
+	batches, err := Batch(ctx, records, &BatchingOptions{Linger: &linger, MaxBatchBytes: new(uint64(25))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +133,11 @@ func TestBatchCanceledWhileHandlingBatch(t *testing.T) {
 
 // spec: r1 E7
 func TestBatchingErrorsNameTheOperation(t *testing.T) {
-	invalid := &BatchingOptions{MaxBatchBytes: 7}
+	invalid := &BatchingOptions{MaxBatchBytes: new(uint64(7))}
 	_, batchErr := Batch(context.Background(), nil, invalid)
 	_, iterErr := BatchIter(nil, invalid)
 	_, accErr := NewBatchAccumulator(invalid)
-	acc, err := NewBatchAccumulator(&BatchingOptions{MaxBatchBytes: 8})
+	acc, err := NewBatchAccumulator(&BatchingOptions{MaxBatchBytes: new(uint64(8))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestBatchingErrorsNameTheOperation(t *testing.T) {
 // spec: r1 A5c
 func TestBatchAccumulator(t *testing.T) {
 	// Two 9-byte records leave 7 bytes, too few for any record.
-	acc, err := NewBatchAccumulator(&BatchingOptions{MaxBatchBytes: 25, MatchSeqNum: new(uint64(5))})
+	acc, err := NewBatchAccumulator(&BatchingOptions{MaxBatchBytes: new(uint64(25)), MatchSeqNum: new(uint64(5))})
 	if err != nil {
 		t.Fatal(err)
 	}

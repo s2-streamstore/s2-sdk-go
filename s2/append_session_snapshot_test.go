@@ -28,7 +28,7 @@ func TestSubmitCopiesInputBeforeWaitingForCapacity(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			stream, transport := open(t)
 			ctx, cancel := context.WithCancel(context.Background())
-			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: minInflightBytes})
+			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: new(uint64(minInflightBytes))})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -68,7 +68,7 @@ func TestSubmitCopiesInputBeforeWaitingForCapacity(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			stream, transport := open(t)
 			ctx, cancel := context.WithCancel(context.Background())
-			producer, err := stream.Producer(ctx, &ProducerOptions{MaxUnackedBytes: 2 * minInflightBytes})
+			producer, err := stream.Producer(ctx, &ProducerOptions{MaxUnackedBytes: new(uint64(2 * minInflightBytes))})
 			if err != nil {
 				t.Fatal(err)
 			}

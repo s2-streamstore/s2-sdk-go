@@ -73,12 +73,12 @@ func TestStreamRetryConfigAppliesToEveryCallOnTheHandle(t *testing.T) {
 	noDelay := new(time.Duration(0))
 	client := newTestClient(t, &ClientOptions{
 		Endpoints:   testEndpoints,
-		RetryConfig: &RetryConfig{MaxAttempts: 3, MinBaseDelay: noDelay, MaxBaseDelay: noDelay},
+		RetryConfig: &RetryConfig{MaxAttempts: new(3), MinBaseDelay: noDelay, MaxBaseDelay: noDelay},
 	})
 	client.httpClient = &http.Client{Transport: rt}
 	client.streamingClient = &http.Client{Transport: rt}
 	basin := client.Basin("my-basin")
-	derived, err := basin.StreamWithOptions("s", &StreamOptions{RetryConfig: &RetryConfig{MaxAttempts: 1}})
+	derived, err := basin.StreamWithOptions("s", &StreamOptions{RetryConfig: &RetryConfig{MaxAttempts: new(1)}})
 	if err != nil {
 		t.Fatal(err)
 	}

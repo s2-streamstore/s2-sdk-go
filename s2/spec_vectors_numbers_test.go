@@ -49,14 +49,6 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			expectOutcome(t, "New", openOutcome(err), want)
 		}
 
-		zero := (c.Millis != nil && *c.Millis == "0") || (c.Value != nil && *c.Value == "0")
-		switch c.Field {
-		case "client.connection_timeout", "client.request_timeout", "client.max_attempts", "batching.max_batch_records", "batching.max_batch_bytes":
-			if zero {
-				t.Skip("a zero Go option leaves the setting at its default, so zero can't be passed")
-			}
-		}
-
 		switch c.Field {
 		case "record.timestamp":
 			v := c.Value.uint64Value(t)
@@ -111,25 +103,24 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			expectOutcome(t, "Streams.Create", sendOutcome(err, rec), want)
 
 		case "client.connection_timeout":
-			construct(&ClientOptions{ConnectionTimeout: c.Millis.millis(t)})
+			construct(&ClientOptions{ConnectionTimeout: new(c.Millis.millis(t))})
 		case "client.request_timeout":
-			construct(&ClientOptions{RequestTimeout: c.Millis.millis(t)})
+			construct(&ClientOptions{RequestTimeout: new(c.Millis.millis(t))})
 		case "client.max_attempts":
-			attempts := int(c.Value.intValue(t, "RetryConfig.MaxAttempts", 64, want == outcomeValid))
-			construct(&ClientOptions{RetryConfig: &RetryConfig{MaxAttempts: attempts}})
+			construct(&ClientOptions{RetryConfig: &RetryConfig{MaxAttempts: new(int(c.Value.intValue(t, "RetryConfig.MaxAttempts", 64, want == outcomeValid)))}})
 		case "client.min_base_delay":
 			construct(&ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: new(c.Millis.millis(t)), MaxBaseDelay: new(time.Second)}})
 		case "client.max_base_delay":
 			construct(&ClientOptions{RetryConfig: &RetryConfig{MinBaseDelay: new(time.Duration(0)), MaxBaseDelay: new(c.Millis.millis(t))}})
 
 		case "session.max_unacked_bytes":
-			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: c.Value.uint64Value(t)})
+			session, err := stream.AppendSession(ctx, &AppendSessionOptions{MaxUnackedBytes: new(c.Value.uint64Value(t))})
 			if session != nil {
 				_ = session.Close()
 			}
 			expectOutcome(t, "AppendSession", openOutcome(err), want)
 		case "producer.max_unacked_bytes":
-			producer, err := stream.Producer(ctx, &ProducerOptions{MaxUnackedBytes: c.Value.uint64Value(t)})
+			producer, err := stream.Producer(ctx, &ProducerOptions{MaxUnackedBytes: new(c.Value.uint64Value(t))})
 			if producer != nil {
 				_ = producer.Close()
 			}
@@ -139,9 +130,9 @@ func TestSpecVectorsNumbers(t *testing.T) {
 			linger := c.Millis.millis(t)
 			expectLingerOpens(t, linger, want)
 		case "batching.max_batch_records":
-			expectBatchingOpens(t, BatchingOptions{MaxBatchRecords: int(c.Value.intValue(t, "BatchingOptions.MaxBatchRecords", 64, want == outcomeValid))}, want)
+			expectBatchingOpens(t, BatchingOptions{MaxBatchRecords: new(int(c.Value.intValue(t, "BatchingOptions.MaxBatchRecords", 64, want == outcomeValid)))}, want)
 		case "batching.max_batch_bytes":
-			expectBatchingOpens(t, BatchingOptions{MaxBatchBytes: c.Value.uint64Value(t)}, want)
+			expectBatchingOpens(t, BatchingOptions{MaxBatchBytes: new(c.Value.uint64Value(t))}, want)
 		case "batching.match_seq_num":
 			v := c.Value.uint64Value(t)
 			expectBatchingOpens(t, BatchingOptions{MatchSeqNum: &v}, want)
