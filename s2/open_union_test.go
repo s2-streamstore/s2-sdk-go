@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -122,7 +123,7 @@ func TestUnknownUnionVariantsCannotBeSent(t *testing.T) {
 		"issue access token with two resource set kinds": func(c *Client) error {
 			_, err := c.AccessTokens.Issue(context.Background(), IssueAccessTokenArgs{
 				ID:    "token",
-				Scope: AccessTokenScope{Basins: &ResourceSet{Exact: new("a"), Prefix: new("b")}},
+				Scope: AccessTokenScope{Basins: &ResourceSet{Exact: new("my-basin"), Prefix: new("my-")}},
 			})
 			return err
 		},
@@ -155,6 +156,11 @@ func TestUnknownUnionVariantsCannotBeSent(t *testing.T) {
 			var validationErr *ValidationError
 			if !errors.As(err, &validationErr) {
 				t.Fatalf("got %v, want a ValidationError", err)
+			}
+			// The two-kind cases must fail on their own check, not another.
+			twoKinds := name == "create stream with two retention kinds" || name == "issue access token with two resource set kinds"
+			if twoKinds && !strings.Contains(validationErr.Message, "must set exactly one of") {
+				t.Fatalf("got %q, want the exactly-one-kind error", validationErr.Message)
 			}
 		})
 	}

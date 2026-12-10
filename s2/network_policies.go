@@ -36,7 +36,8 @@ func (n *NetworkPoliciesClient) List(ctx context.Context, args *ListNetworkPolic
 
 // list makes one list call. An empty page with has_more set fails with a
 // [ProtocolError]. With checkOrder, so does a page that does not advance past
-// args.StartAfter.
+// args.StartAfter, or one with more to come whose last key can't start the
+// next page.
 func (n *NetworkPoliciesClient) list(ctx context.Context, op opScope, args ListNetworkPoliciesArgs, checkOrder bool) (*ListNetworkPoliciesResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()

@@ -47,9 +47,10 @@ func listAll[T any](
 // checkPage fails an empty page with has_more set, so a listing cannot end
 // early without an error. With checkOrder, set when list-all fetches the page,
 // it also fails a page whose last key is not past the start_after sent for it,
-// so a server that repeats a page cannot loop list-all forever, and a page
-// with more to come whose last key isn't a valid name (check returns why), since
-// list-all starts the next page after it.
+// so a server that repeats a page cannot loop list-all forever. And since
+// list-all starts the next page after the last key, it fails a page with more
+// to come whose last key is empty or rejected by check, the key's own
+// validation.
 func checkPage[T any](items []T, hasMore bool, startAfter string, key func(T) string, check func(string) string, checkOrder bool) error {
 	if len(items) == 0 && hasMore {
 		return makeProtocolError(errors.New("empty page with has_more set"), "list page")
