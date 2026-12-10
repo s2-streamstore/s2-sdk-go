@@ -661,8 +661,8 @@ func (r *streamReader) nextBatch() (*ReadBatch, error) {
 		return nil, makeConnectionLostError(err, "read session")
 	}
 
-	if compression := r.streamClient.basinClient.compression; !compression.Accepts(frame.Compression) {
-		return nil, makeProtocolError(fmt.Errorf("unexpected frame compression %d with %q configured", frame.Compression, compression.AcceptEncoding()), "read session frame")
+	if err := checkFrameCompression(frame, r.streamClient.basinClient.compression, "read session frame"); err != nil {
+		return nil, err
 	}
 	body, err := frame.DecompressedBody()
 	if err != nil {

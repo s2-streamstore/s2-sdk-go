@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,6 +129,24 @@ func TestResponsesUseOnlyTheConfiguredEncoding(t *testing.T) {
 				}
 			})
 
+			t.Run("redirect", func(t *testing.T) {
+				// S2 never redirects, so userAgentRoundTripper fails a 3xx
+				// itself, knowing only the request's Accept-Encoding.
+				client := newClient(t, func(req *http.Request) *http.Response {
+					return gzipResponse(t, req, http.StatusTemporaryRedirect, `{"code":"permission_denied","message":"no"}`)
+				})
+				client.streamingClient = &http.Client{Transport: userAgentRoundTripper{base: client.streamingClient.Transport}}
+				err := readOne(ctx, client.Basin("my-basin").Stream("s"))
+				wantCode := ""
+				if tc.accepted {
+					wantCode = "permission_denied"
+				}
+				var serverErr *ServerError
+				if !errors.As(err, &serverErr) || serverErr.Status != http.StatusTemporaryRedirect || serverErr.Code != wantCode {
+					t.Fatalf("got %v, want a ServerError with status 307 and code %q", err, wantCode)
+				}
+			})
+
 			t.Run("read session", func(t *testing.T) {
 				batch, err := proto.Marshal(&pb.ReadBatch{
 					Records: []*pb.SequencedRecord{{SeqNum: 0, Body: []byte("x")}},
@@ -166,19 +185,22 @@ func TestResponsesUseOnlyTheConfiguredEncoding(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// Runs after the deferred session.Close, which ends the request.
+				var server sync.WaitGroup
+				t.Cleanup(server.Wait)
 				stream := newStream(t, func(req *http.Request) *http.Response {
 					body, writer := io.Pipe()
-					go func() {
+					server.Go(func() {
 						// Ack the batch once it arrives.
 						if _, err := internalframing.NewFrameReader(req.Body).ReadFrame(); err != nil {
 							_ = writer.CloseWithError(err)
 							return
 						}
 						_, _ = writer.Write(gzipFrame(t, ack))
-						go func() { _, _ = io.Copy(io.Discard, req.Body) }()
+						_, _ = io.Copy(io.Discard, req.Body)
 						<-req.Context().Done()
 						_ = writer.CloseWithError(req.Context().Err())
-					}()
+					})
 					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body, Request: req}
 				})
 				session, err := stream.AppendSession(ctx, nil)

@@ -298,6 +298,19 @@ func responseContentEncoding(header http.Header, compression CompressionType) (i
 	return comp, values[0], ok && compression.Accepts(comp)
 }
 
+// checkFrameCompression fails a session frame compressed with an algorithm
+// the session didn't ask for (spec C6, T9).
+func checkFrameCompression(frame *internalframing.S2SFrame, compression CompressionType, operation string) error {
+	if compression.Accepts(frame.Compression) {
+		return nil
+	}
+	got := frame.Compression.ContentEncoding()
+	if got == "" {
+		got = fmt.Sprintf("unknown compression %d", frame.Compression)
+	}
+	return makeProtocolError(fmt.Errorf("frame compressed with %s, but the session asked for %s", got, compression.AcceptEncoding()), operation)
+}
+
 func decompressResponseBody(resp *http.Response, data []byte, compression CompressionType) ([]byte, error) {
 	comp, raw, ok := responseContentEncoding(resp.Header, compression)
 	if !ok {

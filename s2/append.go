@@ -854,8 +854,8 @@ func (p *transportAppendSession) readAcksLoop(conn *http.Response) {
 }
 
 func (p *transportAppendSession) handleFrame(frame *framing.S2SFrame) error {
-	if compression := p.streamClient.basinClient.compression; !compression.Accepts(frame.Compression) {
-		return makeProtocolError(fmt.Errorf("unexpected frame compression %d with %q configured", frame.Compression, compression.AcceptEncoding()), "append session frame")
+	if err := checkFrameCompression(frame, p.streamClient.basinClient.compression, "append session frame"); err != nil {
+		return err
 	}
 	body, err := frame.DecompressedBody()
 	if err != nil {
