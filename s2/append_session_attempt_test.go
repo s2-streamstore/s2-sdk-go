@@ -124,7 +124,7 @@ func TestAppendSessionFlush(t *testing.T) {
 		if err := session.Flush(waitCtx); !isAborted(err, context.DeadlineExceeded) {
 			t.Fatalf("expected an AbortedError, got %v", err)
 		}
-		if !session.IsOpen() {
+		if session.State().Status != AppendSessionStatusOpen {
 			t.Fatal("canceling Flush closed the session")
 		}
 	})
@@ -199,7 +199,7 @@ func TestAppendSessionIdleAttemptEnding(t *testing.T) {
 			transport.errorsCh <- tc.err
 
 			if tc.fails {
-				for session.IsOpen() {
+				for session.State().Status == AppendSessionStatusOpen {
 					if ctx.Err() != nil {
 						t.Fatal("session did not fail")
 					}
@@ -248,7 +248,7 @@ func TestAppendSession_AbortWithNothingPendingClosesCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 	abort()
-	for session.IsOpen() {
+	for session.State().Status == AppendSessionStatusOpen {
 		if ctx.Err() != nil {
 			t.Fatal("the abort did not close the session")
 		}

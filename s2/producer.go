@@ -44,8 +44,14 @@ type Producer struct {
 	// failure is the Producer's failure, returned by Close (spec A8).
 	failure        error
 	lingeringBytes uint64
+	// sentBytes counts batches sent to the session that await an outcome.
+	// The Producer keeps its own counts and last ack, all under mu, so State
+	// reads one consistent snapshot.
+	sentBytes      uint64
+	lastSent       *producerBatch
 	unackedRecords uint64
 	ackedRecords   uint64
+	lastAck        *AppendAck
 
 	closeOnce sync.Once
 	closeErr  error
@@ -99,9 +105,16 @@ func (s *StreamClient) Producer(ctx context.Context, opts *ProducerOptions) (*Pr
 		nextMatchSeqNum: cloneUint64Ptr(opts.MatchSeqNum),
 	}
 	p.stop, p.cancelStop = context.WithCancel(context.Background())
-	// Close the Producer as soon as its session closes, so a failure or
-	// abort reaches the Producer at once (spec A8b, A8c).
+	// Close the Producer as soon as its session closes, so a failure or abort
+	// reaches it at once. The batches already sent settle first, so their
+	// acks are counted before State reads closed or failed.
 	session.afterClose(func() {
+		p.mu.Lock()
+		lastSent := p.lastSent
+		p.mu.Unlock()
+		if lastSent != nil {
+			<-lastSent.done
+		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.endLocked()
@@ -138,8 +151,16 @@ func (p *Producer) Submit(ctx context.Context, record AppendRecord) (*RecordTick
 	return ticket, p.op.fail(err, 0)
 }
 
+// accepting reports whether the Producer and its session still accept
+// records.
+func (p *Producer) accepting() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.closing && !p.closed && !p.session.closing.Load() && p.session.pumpCtx.Err() == nil
+}
+
 func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTicket, error) {
-	if !p.IsOpen() {
+	if !p.accepting() {
 		return nil, p.closedAfterSessionEnd()
 	}
 	// Checked before copying, so an oversized record is rejected without
@@ -195,17 +216,14 @@ func (p *Producer) submit(ctx context.Context, record AppendRecord) (*RecordTick
 	// runPump recorded its failure. Release p.mu before waiting for pumpDone
 	// so afterClose cannot deadlock and endLocked never runs before the
 	// session records its failure.
-	if !p.closing && !p.closed && p.session.pumpCtx.Err() != nil {
+	// A session that closed, failed or was aborted ends the Producer, which
+	// closedAfterSessionEnd does once the session has recorded its failure.
+	if !p.closing && !p.closed && (p.session.pumpCtx.Err() != nil || p.session.closing.Load()) {
 		p.mu.Unlock()
 		p.session.capacity.release(size)
 		return nil, p.closedAfterSessionEnd()
 	}
 	defer p.mu.Unlock()
-	// Only close from session.closing (never pumpCtx alone): failAllInflightLocked
-	// records session.failure before setting closing.
-	if !p.closing && p.session.closing.Load() {
-		p.endLocked()
-	}
 	if p.closing || p.closed {
 		p.session.capacity.release(size)
 		return nil, p.closedErrorLocked()
@@ -245,11 +263,29 @@ func (p *Producer) closedAfterSessionEnd() error {
 			continue
 		}
 		if p.session.closing.Load() && (!p.closing || pumpStopped || p.session.failureSoFar() != nil) {
+			if last := p.lastSent; last != nil && !chanClosed(last.done) {
+				// Let the batches already sent settle first, so their acks
+				// are counted before State reads closed or failed. The
+				// session has settled them, so this wait is short.
+				p.mu.Unlock()
+				<-last.done
+				continue
+			}
 			p.endLocked()
 		}
 		err := p.closedErrorLocked()
 		p.mu.Unlock()
 		return err
+	}
+}
+
+// chanClosed reports whether ch is closed, without blocking.
+func chanClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -356,7 +392,9 @@ func (p *Producer) sendLocked() {
 		return
 	}
 	p.partial = nil
+	p.lastSent = b
 	p.lingeringBytes -= b.bytes
+	p.sentBytes += b.bytes
 	if p.nextMatchSeqNum != nil {
 		*p.nextMatchSeqNum += uint64(len(b.records))
 	}
@@ -376,6 +414,15 @@ func (p *Producer) settleSent(b *producerBatch, entry *inflightEntry) {
 		p.ackedRecords += n
 		if !p.closed {
 			p.unackedRecords -= n
+			p.sentBytes -= b.bytes
+		}
+		if result.ack != nil {
+			p.lastAck = new(*result.ack)
+		}
+		if p.closing && p.unackedRecords == 0 && p.partial == nil {
+			// The final ack of a closing Producer closes it, before its
+			// records settle.
+			p.closed = true
 		}
 	}
 	p.mu.Unlock()
@@ -398,7 +445,7 @@ func (p *Producer) endLocked() {
 	}
 	p.failure = failure
 	// Zero the unacked counts before any record settles (spec A9).
-	p.unackedRecords, p.lingeringBytes = 0, 0
+	p.unackedRecords, p.lingeringBytes, p.sentBytes = 0, 0, 0
 	if b := p.partial; b != nil {
 		p.partial = nil
 		if b.timer != nil {
@@ -484,6 +531,11 @@ func (p *Producer) Close() error {
 		if !p.closed {
 			p.sendLocked()
 		}
+		if !p.closed && p.unackedRecords == 0 && p.session.failureSoFar() == nil {
+			// With nothing pending the Producer is closed at once, never
+			// closing.
+			p.closed = true
+		}
 		last := p.last
 		p.mu.Unlock()
 		p.cancelStop()
@@ -507,44 +559,49 @@ func (p *Producer) closedErrorLocked() error {
 	return p.op.fail(newSessionClosedError(p.failure), 0)
 }
 
-// IsOpen reports whether the Producer accepts new records: true until Close
-// is called or the Producer fails or is aborted.
-func (p *Producer) IsOpen() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return !p.closing && !p.closed && p.session.IsOpen()
+// Snapshot of a [Producer], returned by [Producer.State]. Every field is from
+// the same moment.
+type ProducerState struct {
+	// Lifecycle status.
+	Status AppendSessionStatus
+	// Error the Producer failed with, the same one Close returns. Set only
+	// when Status is AppendSessionStatusFailed.
+	Failure error
+	// Metered bytes of accepted records awaiting acknowledgement, including
+	// any partial batch, counted against MaxUnackedBytes. 0 once closed or
+	// failed.
+	UnackedBytes uint64
+	// Accepted records awaiting acknowledgement. 0 once closed or failed.
+	UnackedRecords uint64
+	// Records acknowledged so far.
+	AckedRecords uint64
+	// Most recent batch acknowledgement, or nil if there is none yet.
+	LastAck *AppendAck
 }
 
-// UnackedBytes returns the metered bytes of accepted records that await an
-// outcome, including records in the partial batch. They count against
-// MaxUnackedBytes. It is 0 once the Producer closes.
-func (p *Producer) UnackedBytes() uint64 {
+// State returns a snapshot of the Producer. It doesn't block, and it is safe
+// to call from any goroutine.
+func (p *Producer) State() ProducerState {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
-		return 0
+	state := ProducerState{
+		Status:         AppendSessionStatusOpen,
+		UnackedBytes:   p.lingeringBytes + p.sentBytes,
+		UnackedRecords: p.unackedRecords,
+		AckedRecords:   p.ackedRecords,
 	}
-	return p.lingeringBytes + p.session.UnackedBytes()
-}
-
-// UnackedRecords returns the number of accepted records that await an
-// outcome. It is 0 once the Producer closes.
-func (p *Producer) UnackedRecords() uint64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.unackedRecords
-}
-
-// AckedRecords returns the number of records acknowledged so far.
-func (p *Producer) AckedRecords() uint64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.ackedRecords
-}
-
-// LastAck returns the most recent batch ack, or nil before the first one.
-func (p *Producer) LastAck() *AppendAck {
-	return p.session.LastAck()
+	if p.lastAck != nil {
+		state.LastAck = new(*p.lastAck)
+	}
+	switch {
+	case p.closed && p.failure != nil:
+		state.Status, state.Failure = AppendSessionStatusFailed, p.failure
+	case p.closed:
+		state.Status = AppendSessionStatusClosed
+	case p.closing:
+		state.Status = AppendSessionStatusClosing
+	}
+	return state
 }
 
 // RecordTicket is an accepted record's handle. Its Ack method waits for the
