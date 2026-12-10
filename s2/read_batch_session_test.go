@@ -157,10 +157,11 @@ func TestReadBatchSessionUntilCaughtUp(t *testing.T) {
 	if !strings.HasPrefix(errs[0].Error(), "read_batch_session (") {
 		t.Fatalf("expected error message to name read_batch_session, got %q", errs[0].Error())
 	}
-	if got, errs := collect(); got != nil || errs != nil {
-		t.Fatalf("expected a later loop to yield nothing, got %v %v", got, errs)
+	// Every later pull fails with the same error (spec R9c).
+	if later, laterErrs := collect(); later != nil || len(laterErrs) != 1 || laterErrs[0] != errs[0] {
+		t.Fatalf("expected a later loop to yield the same error, got %v %v", later, laterErrs)
 	}
-	if session.Err() != errs[0] {
-		t.Fatalf("expected Err to return the yielded error, got %v", session.Err())
+	if session.Next() || session.Err() != errs[0] {
+		t.Fatalf("expected Next to fail with the yielded error, got %v", session.Err())
 	}
 }

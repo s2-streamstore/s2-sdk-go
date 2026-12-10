@@ -710,12 +710,11 @@ func (a *readAttempt) reconnectAdvised() bool {
 // Call those from one goroutine at a time. [ReadSession.Close] and canceling
 // the opening context work from any goroutine.
 type ReadSession struct {
-	reader      *streamReader
-	batch       *fetchedBatch
-	index       int
-	current     SequencedRecord
-	err         error
-	errObserved bool
+	reader  *streamReader
+	batch   *fetchedBatch
+	index   int
+	current SequencedRecord
+	err     error
 }
 
 // Opens a streaming read session. It sends no request until you call Next or
@@ -803,7 +802,6 @@ func (s *ReadSession) Next() bool {
 		case advancedItem:
 			return true
 		case advancedEnd:
-			s.errObserved = true
 			return false
 		}
 	}
@@ -813,11 +811,9 @@ func (s *ReadSession) Next() bool {
 // stream's tail. It ends with no records if the session is already
 // caught up. Ending, or breaking out of the loop, leaves the session open, so
 // later calls to Next continue from the next record. If the session ends with
-// an error, the loop yields it and stops, and Err returns it too. A loop
-// started after the session ended yields nothing, unless Close ended the
-// session before it caught up: then each such loop yields a
-// [SessionClosedError]. If a stop condition ends the session first, the loop
-// stops with no error and IsCaughtUp stays false.
+// an error while it isn't caught up, the loop yields that error and stops, and
+// so does every later loop; Err returns it too. If a stop condition ends the
+// session first, the loop stops with no error and IsCaughtUp stays false.
 func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 	return func(yield func(SequencedRecord, error) bool) {
 		if s == nil || s.reader == nil {
@@ -828,9 +824,7 @@ func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 			case advancedCaughtUp:
 				return
 			case advancedEnd:
-				shouldYield := untilCaughtUpYieldsEnd(s.err, s.errObserved)
-				s.errObserved = true
-				if shouldYield {
+				if s.err != nil {
 					yield(SequencedRecord{}, s.err)
 				}
 				return
@@ -840,15 +834,6 @@ func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 			}
 		}
 	}
-}
-
-// untilCaughtUpYieldsEnd reports whether an UntilCaughtUp loop that sees the
-// session end with err yields err. A failure or abort is yielded only by the
-// loop that ends the session, but a closed session fails every loop (spec
-// R9b, R9c, R9d).
-func untilCaughtUpYieldsEnd(err error, observed bool) bool {
-	var closed *SessionClosedError
-	return err != nil && (!observed || errors.As(err, &closed))
 }
 
 // Returns the record that Next last returned.

@@ -18,10 +18,9 @@ import (
 // from one goroutine at a time. [ReadBatchSession.Close] and canceling the
 // opening context work from any goroutine.
 type ReadBatchSession struct {
-	reader      *streamReader
-	current     *ReadBatch
-	err         error
-	errObserved bool
+	reader  *streamReader
+	current *ReadBatch
+	err     error
 }
 
 // Opens a streaming read session that returns records in batches. It sends no
@@ -75,7 +74,6 @@ func (s *ReadBatchSession) Next() bool {
 		case advancedItem:
 			return true
 		case advancedEnd:
-			s.errObserved = true
 			return false
 		}
 	}
@@ -84,12 +82,10 @@ func (s *ReadBatchSession) Next() bool {
 // UntilCaughtUp iterates the session's batches until it is caught up with the
 // stream's tail. It ends with no batches if the session is already caught up.
 // Ending, or breaking out of the loop, leaves the session open, so later calls
-// to Next continue from the next batch. If the session ends with an error,
-// the loop yields it and stops, and Err returns it too. A loop started after
-// the session ended yields nothing, unless Close ended the session before it
-// caught up: then each such loop yields a [SessionClosedError]. If a stop
-// condition ends the session first, the loop stops with no error and
-// IsCaughtUp stays false.
+// to Next continue from the next batch. If the session ends with an error
+// while it isn't caught up, the loop yields that error and stops, and so does
+// every later loop; Err returns it too. If a stop condition ends the session first,
+// the loop stops with no error and IsCaughtUp stays false.
 func (s *ReadBatchSession) UntilCaughtUp() iter.Seq2[*ReadBatch, error] {
 	return func(yield func(*ReadBatch, error) bool) {
 		if s == nil || s.reader == nil {
@@ -100,9 +96,7 @@ func (s *ReadBatchSession) UntilCaughtUp() iter.Seq2[*ReadBatch, error] {
 			case advancedCaughtUp:
 				return
 			case advancedEnd:
-				shouldYield := untilCaughtUpYieldsEnd(s.err, s.errObserved)
-				s.errObserved = true
-				if shouldYield {
+				if s.err != nil {
 					yield(nil, s.err)
 				}
 				return
