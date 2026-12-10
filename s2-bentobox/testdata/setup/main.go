@@ -104,9 +104,11 @@ func waitForBasinActive(ctx context.Context, client *s2.Client, name s2.BasinNam
 		}
 
 		var s2Err *s2.ServerError
-		if errors.As(err, &s2Err) && s2Err.Code == "unavailable" {
-			time.Sleep(500 * time.Millisecond)
-			continue
+		if errors.As(err, &s2Err) {
+			if code, _ := s2Err.KnownCode(); code == s2.ErrorCodeUnavailable {
+				time.Sleep(500 * time.Millisecond)
+				continue
+			}
 		}
 		// Non-unavailable error or success
 		return nil

@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -307,6 +311,67 @@ func TestS2Error_IsRetryable(t *testing.T) {
 	}
 }
 
+// spec: r1 E4b
+func TestKnownCodeNeedsItsListedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    *ServerError
+		want   ErrorCode
+		wantOK bool
+	}{
+		{"listed status", &ServerError{Status: 404, Code: "stream_not_found"}, ErrorCodeStreamNotFound, true},
+		{"other status", &ServerError{Status: 500, Code: "stream_not_found"}, "", false},
+		{"unknown code", &ServerError{Status: 404, Code: "newer_code"}, "", false},
+		{"no code", &ServerError{Status: 404}, "", false},
+		{"nil", nil, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := tc.err.KnownCode(); got != tc.want || ok != tc.wantOK {
+				t.Fatalf("got %q, %v, want %q, %v", got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
+// Every ErrorCode constant has a table entry, and its doc comment names the
+// entry's status.
+func TestErrorCodeConstantsMatchTable(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "error.go", nil, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	constants := 0
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			value := spec.(*ast.ValueSpec)
+			if ident, ok := value.Type.(*ast.Ident); !ok || ident.Name != "ErrorCode" {
+				continue
+			}
+			constants++
+			name := value.Names[0].Name
+			code, err := strconv.Unquote(value.Values[0].(*ast.BasicLit).Value)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			info, ok := errorCodes[ErrorCode(code)]
+			if !ok {
+				t.Errorf("%s = %q has no errorCodes entry", name, code)
+				continue
+			}
+			if want := fmt.Sprintf("(HTTP %d)", info.status); !strings.Contains(value.Doc.Text(), want) {
+				t.Errorf("%s: doc comment %q doesn't say %s", name, value.Doc.Text(), want)
+			}
+		}
+	}
+	if constants != len(errorCodes) {
+		t.Errorf("got %d ErrorCode constants, want one for each of the %d errorCodes entries", constants, len(errorCodes))
+	}
+}
+
 func TestErrorCodesMatchSpec(t *testing.T) {
 	specPath := filepath.Join("..", "s2-specs", "s2", "v1", "error-codes.json")
 	raw, err := os.ReadFile(specPath)
@@ -329,11 +394,11 @@ func TestErrorCodesMatchSpec(t *testing.T) {
 		t.Fatalf("unmarshal error-codes.json: %v", err)
 	}
 
-	seen := make(map[string]bool, len(spec.Codes))
+	seen := make(map[ErrorCode]bool, len(spec.Codes))
 	for _, want := range spec.Codes {
-		seen[want.Code] = true
+		seen[ErrorCode(want.Code)] = true
 		wantNoSideEffects := want.SideEffects == "none"
-		got, ok := errorCodes[want.Code]
+		got, ok := errorCodes[ErrorCode(want.Code)]
 		if !ok {
 			t.Errorf("missing error code %q from s2-specs/s2/v1/error-codes.json", want.Code)
 			continue

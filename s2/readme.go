@@ -298,6 +298,9 @@ the SDK raises. Match them with errors.As:
 	if errors.As(err, &serverErr) {
 		fmt.Printf("server error: %s (status %d, code %q)\n",
 			serverErr.Message, serverErr.Status, serverErr.Code)
+		if code, _ := serverErr.KnownCode(); code == s2.ErrorCodeStreamNotFound {
+			// The stream doesn't exist.
+		}
 	}
 	var s2Err s2.S2Error
 	if errors.As(err, &s2Err) && s2Err.IsRetryable() && s2Err.HasNoSideEffects() {

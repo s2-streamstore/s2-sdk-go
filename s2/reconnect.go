@@ -2,7 +2,6 @@ package s2
 
 import (
 	"errors"
-	"net/http"
 	"time"
 )
 
@@ -39,16 +38,20 @@ func (a *advisedReconnects) isRecent(now time.Time) bool {
 
 func isServerDraining(err error) bool {
 	var s2Err *ServerError
-	return errors.As(err, &s2Err) &&
-		s2Err.Status == http.StatusServiceUnavailable &&
-		s2Err.Code == "server_draining"
+	if !errors.As(err, &s2Err) {
+		return false
+	}
+	code, _ := s2Err.KnownCode()
+	return code == ErrorCodeServerDraining
 }
 
 func isHotServer(err error) bool {
 	var s2Err *ServerError
-	return errors.As(err, &s2Err) &&
-		s2Err.Status == http.StatusBadGateway &&
-		s2Err.Code == "hot_server"
+	if !errors.As(err, &s2Err) {
+		return false
+	}
+	code, _ := s2Err.KnownCode()
+	return code == ErrorCodeHotServer
 }
 
 // shouldRetireConnection reports whether err should retire the attempt's

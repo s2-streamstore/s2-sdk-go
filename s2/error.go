@@ -38,8 +38,8 @@ type S2Error interface {
 
 // ServerError is a non-2xx response, or a session's terminal error.
 // Status and Code are the programmatic contract: Code is empty unless the
-// body was the API's error object. Message is for people and must not be
-// parsed.
+// body was the API's error object. Compare codes with KnownCode and the
+// ErrorCode constants. Message is for people and must not be parsed.
 type ServerError struct {
 	Message string
 	Code    string
@@ -58,39 +58,111 @@ type errorCodeInfo struct {
 	noSideEffects bool
 }
 
-// Canonical server error codes; mirrors s2-specs/s2/v1/error-codes.json.
-var errorCodes = map[string]errorCodeInfo{
-	"access_token_not_found":   {404, false, true},
-	"authn":                    {401, false, true},
-	"bad_frame":                {400, false, true},
-	"bad_header":               {400, false, true},
-	"bad_json":                 {400, false, true},
-	"bad_path":                 {400, false, true},
-	"bad_proto":                {400, false, true},
-	"bad_query":                {400, false, true},
-	"basin_deletion_pending":   {409, false, true},
-	"basin_not_found":          {404, false, true},
-	"client_hangup":            {499, false, false},
-	"decryption_failed":        {400, false, true},
-	"hot_server":               {502, true, true},
-	"invalid":                  {422, false, true},
-	"network_policy_denied":    {403, false, true},
-	"network_policy_in_use":    {409, false, true},
-	"network_policy_not_found": {404, false, true},
-	"not_implemented":          {501, false, true},
-	"other":                    {500, true, false},
-	"permission_denied":        {403, false, true},
-	"quota_exhausted":          {403, false, true},
-	"rate_limited":             {429, true, true},
-	"request_timeout":          {408, true, false},
-	"resource_already_exists":  {409, false, true},
-	"server_draining":          {503, true, true},
-	"storage":                  {500, true, false},
-	"stream_deletion_pending":  {409, false, true},
-	"stream_not_found":         {404, false, true},
-	"transaction_conflict":     {409, true, true},
-	"unavailable":              {503, true, false},
-	"upstream_timeout":         {504, true, false},
+// ErrorCode is a server error code from the API's error object. KnownCode
+// returns a ServerError's code only when this SDK recognizes it and it arrived
+// with its listed HTTP status. Newer servers may send codes not listed here.
+type ErrorCode string
+
+// Server error codes, as listed in the API's error-codes.json.
+const (
+	// The referenced access token does not exist (HTTP 404).
+	ErrorCodeAccessTokenNotFound ErrorCode = "access_token_not_found"
+	// Authentication failed: access token is missing, invalid, expired, or revoked (HTTP 401).
+	ErrorCodeAuthn ErrorCode = "authn"
+	// An S2S session frame was malformed or exceeded wire limits (HTTP 400).
+	ErrorCodeBadFrame ErrorCode = "bad_frame"
+	// A request HTTP header was missing, malformed, or invalid for the request (HTTP 400).
+	ErrorCodeBadHeader ErrorCode = "bad_header"
+	// A JSON request body could not be parsed (HTTP 400).
+	ErrorCodeBadJSON ErrorCode = "bad_json"
+	// The request URL path was malformed (HTTP 400).
+	ErrorCodeBadPath ErrorCode = "bad_path"
+	// A Protobuf request body could not be decoded (HTTP 400).
+	ErrorCodeBadProto ErrorCode = "bad_proto"
+	// A query string parameter was malformed (HTTP 400).
+	ErrorCodeBadQuery ErrorCode = "bad_query"
+	// The basin is currently being deleted (HTTP 409).
+	ErrorCodeBasinDeletionPending ErrorCode = "basin_deletion_pending"
+	// The referenced basin does not exist or is not accessible to the caller's account (HTTP 404).
+	ErrorCodeBasinNotFound ErrorCode = "basin_not_found"
+	// The client disconnected or aborted the request before handling completed (HTTP 499).
+	ErrorCodeClientHangup ErrorCode = "client_hangup"
+	// The server could not decrypt records with the supplied encryption key (HTTP 400).
+	ErrorCodeDecryptionFailed ErrorCode = "decryption_failed"
+	// The server instance is overloaded and shedding load; retry on a new connection (HTTP 502).
+	ErrorCodeHotServer ErrorCode = "hot_server"
+	// The request had invalid arguments, configuration, or violated a constraint (HTTP 422).
+	ErrorCodeInvalid ErrorCode = "invalid"
+	// The request was blocked by the access token's network policy (HTTP 403).
+	ErrorCodeNetworkPolicyDenied ErrorCode = "network_policy_denied"
+	// The network policy cannot be deleted while still bound to access tokens (HTTP 409).
+	ErrorCodeNetworkPolicyInUse ErrorCode = "network_policy_in_use"
+	// The referenced network policy does not exist (HTTP 404).
+	ErrorCodeNetworkPolicyNotFound ErrorCode = "network_policy_not_found"
+	// The requested endpoint or capability is not implemented (HTTP 501).
+	ErrorCodeNotImplemented ErrorCode = "not_implemented"
+	// An unspecified internal server error occurred (HTTP 500).
+	ErrorCodeOther ErrorCode = "other"
+	// Not authorized for this operation or resource, or the account is restricted (HTTP 403).
+	ErrorCodePermissionDenied ErrorCode = "permission_denied"
+	// An account or resource quota has been exhausted (HTTP 403).
+	ErrorCodeQuotaExhausted ErrorCode = "quota_exhausted"
+	// The request was throttled due to rate limiting (HTTP 429).
+	ErrorCodeRateLimited ErrorCode = "rate_limited"
+	// The server timed out while receiving the request body from the client (HTTP 408).
+	ErrorCodeRequestTimeout ErrorCode = "request_timeout"
+	// A resource with the same identifier already exists (HTTP 409).
+	ErrorCodeResourceAlreadyExists ErrorCode = "resource_already_exists"
+	// The server instance is draining for shutdown; reconnect on a new connection (HTTP 503).
+	ErrorCodeServerDraining ErrorCode = "server_draining"
+	// An error occurred in the underlying storage backend (HTTP 500).
+	ErrorCodeStorage ErrorCode = "storage"
+	// The stream is currently being deleted (HTTP 409).
+	ErrorCodeStreamDeletionPending ErrorCode = "stream_deletion_pending"
+	// The referenced stream does not exist (HTTP 404).
+	ErrorCodeStreamNotFound ErrorCode = "stream_not_found"
+	// A concurrent operation conflicted with this request; retrying may succeed (HTTP 409).
+	ErrorCodeTransactionConflict ErrorCode = "transaction_conflict"
+	// The service is temporarily unavailable or busy (HTTP 503).
+	ErrorCodeUnavailable ErrorCode = "unavailable"
+	// The server timed out waiting for internal or upstream processing to complete (HTTP 504).
+	ErrorCodeUpstreamTimeout ErrorCode = "upstream_timeout"
+)
+
+// errorCodes holds what each code means; it mirrors
+// s2-specs/s2/v1/error-codes.json.
+var errorCodes = map[ErrorCode]errorCodeInfo{
+	ErrorCodeAccessTokenNotFound:   {404, false, true},
+	ErrorCodeAuthn:                 {401, false, true},
+	ErrorCodeBadFrame:              {400, false, true},
+	ErrorCodeBadHeader:             {400, false, true},
+	ErrorCodeBadJSON:               {400, false, true},
+	ErrorCodeBadPath:               {400, false, true},
+	ErrorCodeBadProto:              {400, false, true},
+	ErrorCodeBadQuery:              {400, false, true},
+	ErrorCodeBasinDeletionPending:  {409, false, true},
+	ErrorCodeBasinNotFound:         {404, false, true},
+	ErrorCodeClientHangup:          {499, false, false},
+	ErrorCodeDecryptionFailed:      {400, false, true},
+	ErrorCodeHotServer:             {502, true, true},
+	ErrorCodeInvalid:               {422, false, true},
+	ErrorCodeNetworkPolicyDenied:   {403, false, true},
+	ErrorCodeNetworkPolicyInUse:    {409, false, true},
+	ErrorCodeNetworkPolicyNotFound: {404, false, true},
+	ErrorCodeNotImplemented:        {501, false, true},
+	ErrorCodeOther:                 {500, true, false},
+	ErrorCodePermissionDenied:      {403, false, true},
+	ErrorCodeQuotaExhausted:        {403, false, true},
+	ErrorCodeRateLimited:           {429, true, true},
+	ErrorCodeRequestTimeout:        {408, true, false},
+	ErrorCodeResourceAlreadyExists: {409, false, true},
+	ErrorCodeServerDraining:        {503, true, true},
+	ErrorCodeStorage:               {500, true, false},
+	ErrorCodeStreamDeletionPending: {409, false, true},
+	ErrorCodeStreamNotFound:        {404, false, true},
+	ErrorCodeTransactionConflict:   {409, true, true},
+	ErrorCodeUnavailable:           {503, true, false},
+	ErrorCodeUpstreamTimeout:       {504, true, false},
 }
 
 func isRetryableStatus(status int) bool {
@@ -246,10 +318,23 @@ func (e *ServerError) HasNoSideEffects() bool {
 	return ok && info.noSideEffects
 }
 
+// KnownCode returns the error's code if this SDK recognizes it and it arrived
+// with the HTTP status listed for it. Otherwise it returns false, even if Code
+// is set.
+func (e *ServerError) KnownCode() (ErrorCode, bool) {
+	if e == nil {
+		return "", false
+	}
+	if _, ok := e.serverCode(); !ok {
+		return "", false
+	}
+	return ErrorCode(e.Code), true
+}
+
 // serverCode returns the table entry for a server error's code. A code that
 // arrives without its listed status does not apply (spec E4b).
 func (e *ServerError) serverCode() (errorCodeInfo, bool) {
-	info, ok := errorCodes[e.Code]
+	info, ok := errorCodes[ErrorCode(e.Code)]
 	return info, ok && info.status == e.Status
 }
 
@@ -364,10 +449,10 @@ func hasNoSideEffects(err error) bool {
 // after a retry, the SDK cannot tell whether an earlier attempt deleted it
 // (spec M4). Any other error, including another 404 or the code with another
 // status, fails as usual.
-func deleteResult(err error, notFoundCode string) error {
+func deleteResult(err error, notFoundCode ErrorCode) error {
 	var s2Err *ServerError
-	if errors.As(err, &s2Err) && s2Err.Code == notFoundCode {
-		if _, ok := s2Err.serverCode(); ok {
+	if errors.As(err, &s2Err) {
+		if code, ok := s2Err.KnownCode(); ok && code == notFoundCode {
 			return nil
 		}
 	}
