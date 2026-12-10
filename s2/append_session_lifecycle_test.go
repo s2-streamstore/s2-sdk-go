@@ -379,7 +379,7 @@ func TestAppendSession_CanceledSubmitWaitAcceptsNothing(t *testing.T) {
 	if _, err := session.Submit(waitCtx, input("b")); !isAborted(err, context.DeadlineExceeded) || !hasNoSideEffects(err) {
 		t.Fatalf("expected deadline exceeded, got %v", err)
 	}
-	if n := session.UnackedBatches(); n != 1 {
+	if n := session.State().UnackedBatches; n != 1 {
 		t.Fatalf("expected only a unacked, got %d batches", n)
 	}
 
@@ -853,8 +853,9 @@ func TestAppendSessionState(t *testing.T) {
 	}
 	check := func(label string, want state) {
 		t.Helper()
-		got := state{open: session.IsOpen(), unackedBytes: session.UnackedBytes(), unacked: session.UnackedBatches(), acked: session.AckedBatches()}
-		if ack := session.LastAck(); ack != nil {
+		s := session.State()
+		got := state{open: s.Status == AppendSessionStatusOpen, unackedBytes: s.UnackedBytes, unacked: s.UnackedBatches, acked: s.AckedBatches}
+		if ack := s.LastAck; ack != nil {
 			got.lastAckEnd = ack.End.SeqNum
 		}
 		if got != want {
@@ -888,4 +889,63 @@ func TestAppendSessionState(t *testing.T) {
 		t.Fatalf("expected AbortedError, got %v", err)
 	}
 	check("aborted", state{acked: 1, lastAckEnd: 1})
+}
+
+// The final ack of a closing session closes it before the batch's ticket
+// settles, so a caller who awaits the ticket sees the session closed. Close
+// marks the session closed soon after anyway, so the window is narrow; the
+// test repeats so that losing the rule fails it reliably.
+//
+// spec: r1 A8a, A9
+func TestAppendSessionClosesOnFinalAck(t *testing.T) {
+	for range 200 {
+		closesOnFinalAck(t)
+	}
+}
+
+func closesOnFinalAck(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	retryCfg := &RetryConfig{MaxAttempts: new(1)}
+	stream := newTestStreamClientForAppend(retryCfg)
+	written := make(chan struct{}, 4)
+	transports := make(chan *transportAppendSession, 1)
+	stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+		transport := newTransportSession(stream, &signalWriteCloser{signal: written})
+		transports <- transport
+		return transport, nil
+	}
+	session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-written
+	transport := <-transports
+
+	closed := make(chan error, 1)
+	go func() { closed <- session.Close() }()
+	for session.State().Status != AppendSessionStatusClosing {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("session never started closing: %+v", session.State())
+		case <-time.After(100 * time.Microsecond):
+		}
+	}
+	ack := AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+	transport.acksCh <- &ack
+	if _, err := ticket.Ack(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := session.State()
+	if got.Status != AppendSessionStatusClosed || got.Failure != nil || got.UnackedBytes != 0 || got.UnackedBatches != 0 || got.AckedBatches != 1 || got.LastAck == nil || *got.LastAck != ack {
+		t.Fatalf("after the final ack: got %+v, want closed with the ack", got)
+	}
+	if err := <-closed; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 }

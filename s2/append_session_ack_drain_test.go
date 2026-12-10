@@ -94,7 +94,7 @@ func TestAppendSession_ReadAcksDrainsBeforeError(t *testing.T) {
 					t.Fatalf("acknowledged batch %d was left pending", i)
 				}
 			}
-			if got := session.LastAck(); got == nil || got.End.SeqNum != ackCount {
+			if got := session.State().LastAck; got == nil || got.End.SeqNum != ackCount {
 				t.Fatalf("last acknowledged position = %+v, want end %d", got, ackCount)
 			}
 			if got := transport.pendingWrites; got != tc.unacked {
