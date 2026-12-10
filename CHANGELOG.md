@@ -71,10 +71,6 @@ The guide's [Other changes](https://github.com/s2-streamstore/s2-sdk-go/blob/v0.
 **Inputs**
 - A `ResourceSet` or `RetentionPolicy` with both kinds set now fails with `*ValidationError` instead of sending invalid JSON. ([#573](https://github.com/s2-streamstore/s2-sdk-go/pull/573))
 
-### Documentation
-
-- Every exported type now has a doc, and the docs describe behavior in Go terms instead of HTTP details. ([#565](https://github.com/s2-streamstore/s2-sdk-go/pull/565), [#576](https://github.com/s2-streamstore/s2-sdk-go/pull/576))
-
 ## [v0.29.0] - 2026-11-30
 
 ### Features
