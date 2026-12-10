@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -319,12 +323,52 @@ func TestKnownCodeNeedsItsListedStatus(t *testing.T) {
 		{"other status", &ServerError{Status: 500, Code: "stream_not_found"}, "", false},
 		{"unknown code", &ServerError{Status: 404, Code: "newer_code"}, "", false},
 		{"no code", &ServerError{Status: 404}, "", false},
+		{"nil", nil, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, ok := tc.err.KnownCode(); got != tc.want || ok != tc.wantOK {
 				t.Fatalf("got %q, %v, want %q, %v", got, ok, tc.want, tc.wantOK)
 			}
 		})
+	}
+}
+
+// Every ErrorCode constant has a table entry, and its doc comment names the
+// entry's status.
+func TestErrorCodeConstantsMatchTable(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "error.go", nil, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	constants := 0
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			value := spec.(*ast.ValueSpec)
+			if ident, ok := value.Type.(*ast.Ident); !ok || ident.Name != "ErrorCode" {
+				continue
+			}
+			constants++
+			name := value.Names[0].Name
+			code, err := strconv.Unquote(value.Values[0].(*ast.BasicLit).Value)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			info, ok := errorCodes[ErrorCode(code)]
+			if !ok {
+				t.Errorf("%s = %q has no errorCodes entry", name, code)
+				continue
+			}
+			if want := fmt.Sprintf("(HTTP %d)", info.status); !strings.Contains(value.Doc.Text(), want) {
+				t.Errorf("%s: doc comment %q doesn't say %s", name, value.Doc.Text(), want)
+			}
+		}
+	}
+	if constants != len(errorCodes) {
+		t.Errorf("got %d ErrorCode constants, want one for each of the %d errorCodes entries", constants, len(errorCodes))
 	}
 }
 

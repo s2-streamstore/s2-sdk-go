@@ -59,8 +59,8 @@ type errorCodeInfo struct {
 }
 
 // ErrorCode is a server error code from the API's error object. KnownCode
-// returns one only when this SDK recognizes it and it arrived with its listed
-// HTTP status. Newer servers may send codes not listed here.
+// returns a ServerError's code only when this SDK recognizes it and it arrived
+// with its listed HTTP status. Newer servers may send codes not listed here.
 type ErrorCode string
 
 // Server error codes, as listed in the API's error-codes.json.
@@ -319,9 +319,12 @@ func (e *ServerError) HasNoSideEffects() bool {
 }
 
 // KnownCode returns the error's code if this SDK recognizes it and it arrived
-// with the HTTP status listed for it. Otherwise the error has no code (spec
-// E4b), though Code still holds whatever the server sent.
+// with the HTTP status listed for it. Otherwise it returns false, even if Code
+// is set.
 func (e *ServerError) KnownCode() (ErrorCode, bool) {
+	if e == nil {
+		return "", false
+	}
 	if _, ok := e.serverCode(); !ok {
 		return "", false
 	}
