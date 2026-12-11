@@ -15,16 +15,12 @@ import (
 
 func main() {
 	ctx := context.Background()
-	accessToken := os.Getenv("S2_ACCESS_TOKEN")
-	if accessToken == "" {
-		log.Fatal("S2_ACCESS_TOKEN is required")
-	}
 	basinName := s2.BasinName(os.Getenv("S2_BASIN"))
 	if basinName == "" {
 		log.Fatal("S2_BASIN is required")
 	}
 
-	client, err := s2.New(accessToken, nil)
+	client, err := s2.FromEnv(nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
@@ -32,19 +28,25 @@ func main() {
 
 	{
 		// ANCHOR: basin-cipher
-		client.Basins.Create(ctx, s2.CreateBasinArgs{
+		_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 			Basin: basinName,
 			Config: &s2.BasinConfig{
 				StreamCipher: new(s2.EncryptionAlgorithmAegis256),
 			},
 		})
+		if err != nil {
+			log.Fatal(err)
+		}
 
-		client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
+		_, err = client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
 			Basin: basinName,
 			Config: s2.BasinReconfiguration{
 				StreamCipher: new(s2.EncryptionAlgorithmAes256Gcm),
 			},
 		})
+		if err != nil {
+			log.Fatal(err)
+		}
 		// ANCHOR_END: basin-cipher
 	}
 
@@ -82,6 +84,7 @@ func main() {
 
 	// Cleanup
 	basin.Streams.Delete(ctx, s2.StreamName(streamName))
+	client.Basins.Delete(ctx, basinName)
 
 	fmt.Println("Encryption examples completed")
 }

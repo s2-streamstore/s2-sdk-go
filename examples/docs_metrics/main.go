@@ -33,24 +33,20 @@ func main() {
 	})
 
 	// Basin-level: storage usage with hourly resolution
-	hourInterval := s2.TimeseriesIntervalHour
 	basinMetrics, _ := client.Metrics.Basin(ctx, &s2.BasinMetricsArgs{
-		Basin:    "events",
-		Set:      s2.BasinMetricSetStorage,
-		Start:    &sixHoursAgo,
-		End:      &now,
-		Interval: &hourInterval,
+		Basin: "my-events",
+		Set:   s2.BasinMetricSetStorage,
+		Start: &sixHoursAgo,
+		End:   &now,
 	})
 
 	// Stream-level: storage for a specific stream
-	minuteInterval := s2.TimeseriesIntervalMinute
 	streamMetrics, _ := client.Metrics.Stream(ctx, &s2.StreamMetricsArgs{
-		Basin:    "events",
-		Stream:   "user-actions",
-		Set:      s2.StreamMetricSetStorage,
-		Start:    &hourAgo,
-		End:      &now,
-		Interval: &minuteInterval,
+		Basin:  "my-events",
+		Stream: "user-actions",
+		Set:    s2.StreamMetricSetStorage,
+		Start:  &hourAgo,
+		End:    &now,
 	})
 	// ANCHOR_END: metrics
 
