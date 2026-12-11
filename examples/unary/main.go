@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/s2-streamstore/s2-sdk-go/s2"
@@ -17,12 +18,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
-	basin := client.Basin("<your-basin>")
-	if _, err := basin.Streams.Create(ctx, s2.CreateStreamArgs{Stream: "<your-stream>"}); err != nil {
-		log.Printf("create stream (may already exist): %v", err)
-	}
-
-	stream := basin.Stream("<your-stream>")
+	stream := client.Basin(os.Getenv("S2_BASIN")).Stream(s2.StreamName(os.Getenv("S2_STREAM")))
 	ack, err := stream.Append(ctx, &s2.AppendInput{
 		Records: []s2.AppendRecord{
 			{
@@ -47,6 +43,6 @@ func main() {
 	log.Printf("read: %d record(s)", len(batch.Records))
 
 	for _, rec := range batch.Records {
-		fmt.Printf("  seq=%d body=%q headers=%q", rec.SeqNum, string(rec.Body), rec.Headers)
+		fmt.Printf("  seq=%d body=%q headers=%q\n", rec.SeqNum, string(rec.Body), rec.Headers)
 	}
 }

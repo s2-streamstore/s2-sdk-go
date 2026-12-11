@@ -29,13 +29,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
-	basin := client.Basin("<your-basin>")
-
-	if _, err := basin.Streams.Create(ctx, s2.CreateStreamArgs{Stream: "<your-stream>"}); err != nil {
-		log.Printf("create stream (may already exist): %v", err)
-	}
-
-	stream := basin.Stream("<your-stream>")
+	stream := client.Basin(os.Getenv("S2_BASIN")).Stream(s2.StreamName(os.Getenv("S2_STREAM")))
 
 	session, err := stream.AppendSession(ctx, &s2.AppendSessionOptions{
 		MaxUnackedBytes: new(uint64(1 << 20)), // the minimum: 1 MiB

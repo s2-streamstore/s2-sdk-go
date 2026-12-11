@@ -57,7 +57,7 @@ tasks:
       - go run ./internal/specsync
 
   eg:
-    desc: "Run an example. Usage: task eg NAME=readsession"
+    desc: "Run an example. Usage: task eg NAME=consumer"
     requires:
       vars: [NAME]
     cmds:

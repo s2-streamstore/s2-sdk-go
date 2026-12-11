@@ -85,19 +85,31 @@ The [`examples/`](./examples) directory contains various examples:
 
 | Example | Description |
 |---------|-------------|
-| [`unary`](./examples/unary) | Simple append and read operations |
-| [`append_session`](./examples/append_session) | High-throughput streaming appends |
-| [`batched_append_session`](./examples/batched_append_session) | Batched appends |
-| [`read_session`](./examples/read_session) | Streaming reads with backpressure |
-| [`list_iter`](./examples/list_iter) | Iterating over basins, streams, and tokens |
-| [`access_tokens`](./examples/access_tokens) | Issuing and revoking access tokens |
+| [`create_basin`](./examples/create_basin) | Create a basin with a default retention policy |
+| [`reconfigure_basin`](./examples/reconfigure_basin) | Change a basin's configuration |
+| [`delete_basin`](./examples/delete_basin) | Delete a basin |
+| [`list_all_basins`](./examples/list_all_basins) | List basins across pages |
+| [`create_stream`](./examples/create_stream) | Create a stream with client-required timestamps |
+| [`reconfigure_stream`](./examples/reconfigure_stream) | Change a stream's retention policy |
+| [`delete_stream`](./examples/delete_stream) | Delete a stream |
+| [`list_streams`](./examples/list_streams) | List one page of streams by prefix |
+| [`unary`](./examples/unary) | Append and read with single requests |
+| [`get_latest_record`](./examples/get_latest_record) | Read the last record in a stream |
+| [`explicit_trim`](./examples/explicit_trim) | Trim a stream with a command record |
+| [`append_session`](./examples/append_session) | High-throughput appends with backpressure |
+| [`producer`](./examples/producer) | Submit single records and let the SDK batch them |
+| [`consumer`](./examples/consumer) | Follow a stream with a read session |
+| [`caught_up`](./examples/caught_up) | Read until caught up with the tail, then keep following |
+| [`issue_access_token`](./examples/issue_access_token) | Issue a scoped access token |
+| [`log_streamer`](./examples/log_streamer) | Stream log lines through S2 |
 | [`starwars`](./examples/starwars) | Stream Star Wars ASCII animation through S2 |
 
-Run any example:
+Most examples read the basin and stream from the environment:
 ```bash
-# edit the code to set an appropriate basin and stream
 export S2_ACCESS_TOKEN="<your auth token>"
-go run ./examples/unary
+export S2_BASIN="<basin name>"
+export S2_STREAM="<stream name>"
+go run ./examples/producer
 ```
 
 ### Starwars
