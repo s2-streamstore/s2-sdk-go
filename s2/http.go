@@ -26,7 +26,7 @@ var errUnaryResponseTooLarge = fmt.Errorf("response body exceeds %d bytes", maxU
 
 // readUnaryResponseBody reads at most maxUnaryResponseBytes from body so an
 // oversized unary response fails with ProtocolError instead of growing without
-// bound (spec T9).
+// bound (spec C6, T9).
 func readUnaryResponseBody(body io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(body, maxUnaryResponseBytes+1))
 	if err != nil {
@@ -37,6 +37,7 @@ func readUnaryResponseBody(body io.Reader) ([]byte, error) {
 	}
 	return data, nil
 }
+
 const (
 	provisionResultHeader = "s2-provision-result"
 	retryAfterMsHeader    = "retry-after-ms"

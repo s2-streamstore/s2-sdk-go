@@ -131,7 +131,8 @@ func unzstdStreamBounded(data []byte, maxBytes int) ([]byte, error) {
 
 // DecompressBounded decompresses a unary response body up to maxBytes,
 // enforcing the 8 MiB zstd window ceiling and rejecting empty compressed
-// payloads.
+// payloads. Unary zstd always uses the streaming decoder so both the window
+// ceiling and caller-chosen maxBytes apply without a separate pooled decoder.
 func DecompressBounded(data []byte, compression CompressionType, maxBytes int) ([]byte, error) {
 	if maxBytes < 0 {
 		return nil, fmt.Errorf("invalid max decompressed size: %d", maxBytes)

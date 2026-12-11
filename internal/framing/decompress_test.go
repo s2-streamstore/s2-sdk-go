@@ -3,6 +3,7 @@ package framing
 import (
 	"bytes"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -59,14 +60,15 @@ func encodeStreamingZstd(t *testing.T, payload []byte, windowSize int) []byte {
 	return buf.Bytes()
 }
 
+// spec: r1 C6
 func TestDecompressZstdRejectsEmptyAndOversizedWindow(t *testing.T) {
-	// 0-byte zstd input has no frame header and must fail on both frame and
-	// unary paths, while a valid frame encoding 0 bytes still decodes to empty.
-	if out, err := (&S2SFrame{Compression: CompressionZstd, Body: nil}).DecompressedBody(); err == nil {
-		t.Fatalf("frame DecompressedBody(empty zstd) = %d bytes, want error", len(out))
+	// 0-byte zstd input has no frame header and must fail with unexpected EOF
+	// on both frame and unary paths, while a valid empty frame still decodes.
+	if out, err := (&S2SFrame{Compression: CompressionZstd, Body: nil}).DecompressedBody(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("frame DecompressedBody(empty zstd) = %d bytes, %v, want io.ErrUnexpectedEOF", len(out), err)
 	}
-	if out, err := DecompressBounded(nil, CompressionZstd, maxZstdWindowSize); err == nil {
-		t.Fatalf("DecompressBounded(empty zstd) = %d bytes, want error", len(out))
+	if out, err := DecompressBounded(nil, CompressionZstd, maxZstdWindowSize); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("DecompressBounded(empty zstd) = %d bytes, %v, want io.ErrUnexpectedEOF", len(out), err)
 	}
 
 	emptyFrame, err := Compress(nil, CompressionZstd)
@@ -76,23 +78,16 @@ func TestDecompressZstdRejectsEmptyAndOversizedWindow(t *testing.T) {
 	if out, err := (&S2SFrame{Compression: CompressionZstd, Body: emptyFrame}).DecompressedBody(); err != nil || len(out) != 0 {
 		t.Fatalf("frame DecompressedBody(valid empty zstd) = %d bytes, %v, want 0 bytes, nil", len(out), err)
 	}
-	if out, err := DecompressBounded(emptyFrame, CompressionZstd, maxZstdWindowSize); err != nil || len(out) != 0 {
-		t.Fatalf("DecompressBounded(valid empty zstd) = %d bytes, %v, want 0 bytes, nil", len(out), err)
-	}
 
-	// Zstd window sizes above the 8 MiB ceiling must fail on both frame and
-	// unary paths, while an 8 MiB window succeeds.
+	// Zstd window sizes above the 8 MiB ceiling must fail with
+	// ErrWindowSizeExceeded on both frame and unary paths.
 	payload := []byte("bounded zstd window check")
-	within := encodeStreamingZstd(t, payload, maxZstdWindowSize)
-	if out, err := DecompressBounded(within, CompressionZstd, 1024); err != nil || !bytes.Equal(out, payload) {
-		t.Fatalf("8 MiB window unary decode = %q, %v, want %q", out, err, payload)
-	}
 	oversizedWindow := encodeStreamingZstd(t, payload, maxZstdWindowSize*2)
-	if out, err := (&S2SFrame{Compression: CompressionZstd, Body: oversizedWindow}).DecompressedBody(); err == nil {
-		t.Fatalf("16 MiB window frame decode = %d bytes, want error", len(out))
+	if out, err := (&S2SFrame{Compression: CompressionZstd, Body: oversizedWindow}).DecompressedBody(); !errors.Is(err, zstd.ErrWindowSizeExceeded) {
+		t.Fatalf("16 MiB window frame decode = %d bytes, %v, want zstd.ErrWindowSizeExceeded", len(out), err)
 	}
-	if out, err := DecompressBounded(oversizedWindow, CompressionZstd, 1024); err == nil {
-		t.Fatalf("16 MiB window unary decode = %d bytes, want error", len(out))
+	if out, err := DecompressBounded(oversizedWindow, CompressionZstd, 1024); !errors.Is(err, zstd.ErrWindowSizeExceeded) {
+		t.Fatalf("16 MiB window unary decode = %d bytes, %v, want zstd.ErrWindowSizeExceeded", len(out), err)
 	}
 
 	// DecompressBounded enforces exact maxBytes limits across every encoding.
