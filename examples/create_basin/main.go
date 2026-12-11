@@ -22,7 +22,7 @@ func main() {
 	}
 	ctx := context.Background()
 
-	info, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
+	basinInfo, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 		Basin: basinName,
 		Config: &s2.BasinConfig{
 			DefaultStreamConfig: &s2.StreamConfig{
@@ -33,13 +33,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	printJSON(info)
+	printJSON(basinInfo)
 
-	config, err := client.Basins.GetConfig(ctx, basinName)
+	basinConfig, err := client.Basins.GetConfig(ctx, basinName)
 	if err != nil {
 		log.Fatal(err)
 	}
-	printJSON(config)
+	printJSON(basinConfig)
 }
 
 func printJSON(v any) {

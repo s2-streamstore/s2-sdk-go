@@ -20,7 +20,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	issued, err := client.AccessTokens.Issue(context.Background(), s2.IssueAccessTokenArgs{
+	issuedToken, err := client.AccessTokens.Issue(context.Background(), s2.IssueAccessTokenArgs{
 		ID: "ro-token",
 		Scope: s2.AccessTokenScope{
 			OpGroups: &s2.PermittedOperationGroups{
@@ -34,5 +34,5 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("Issued access token:", issued.AccessToken)
+	fmt.Println("Issued access token:", issuedToken.AccessToken)
 }
