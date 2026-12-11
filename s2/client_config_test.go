@@ -249,6 +249,7 @@ func TestClient_UnaryRequestCompression(t *testing.T) {
 		HTTPClient:  &http.Client{Transport: rt},
 		Compression: CompressionZstd,
 	})
+	wantEncoding := CompressionZstd.ContentEncoding()
 
 	// JSON body smaller than 1 KiB stays uncompressed.
 	respStatus = http.StatusCreated
@@ -256,8 +257,8 @@ func TestClient_UnaryRequestCompression(t *testing.T) {
 	if _, err := client.Basins.Create(context.Background(), CreateBasinArgs{Basin: "my-basin"}); err != nil {
 		t.Fatalf("create basin: %v", err)
 	}
-	if gotContentEncoding != "" || gotAcceptEncoding != "zstd" {
-		t.Fatalf("small JSON: got Content-Encoding=%q Accept-Encoding=%q, want \"\" / \"zstd\"", gotContentEncoding, gotAcceptEncoding)
+	if gotContentEncoding != "" || gotAcceptEncoding != wantEncoding {
+		t.Fatalf("small JSON: got Content-Encoding=%q Accept-Encoding=%q, want \"\" / %q", gotContentEncoding, gotAcceptEncoding, wantEncoding)
 	}
 	if !bytes.Contains(gotBody, []byte(`"my-basin"`)) {
 		t.Fatalf("small JSON: expected uncompressed body containing basin name, got %q", gotBody)
@@ -276,8 +277,8 @@ func TestClient_UnaryRequestCompression(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create network policy: %v", err)
 	}
-	if gotContentEncoding != "zstd" || gotAcceptEncoding != "zstd" {
-		t.Fatalf("large JSON: got Content-Encoding=%q Accept-Encoding=%q, want \"zstd\" / \"zstd\"", gotContentEncoding, gotAcceptEncoding)
+	if gotContentEncoding != wantEncoding || gotAcceptEncoding != wantEncoding {
+		t.Fatalf("large JSON: got Content-Encoding=%q Accept-Encoding=%q, want %q / %q", gotContentEncoding, gotAcceptEncoding, wantEncoding, wantEncoding)
 	}
 	decompressed, err := internalframing.Decompress(gotBody, internalframing.CompressionZstd)
 	if err != nil || !bytes.Contains(decompressed, []byte(`"large-policy"`)) {
@@ -302,8 +303,8 @@ func TestClient_UnaryRequestCompression(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("small append: %v", err)
 	}
-	if gotContentEncoding != "" || gotAcceptEncoding != "zstd" {
-		t.Fatalf("small proto: got Content-Encoding=%q Accept-Encoding=%q, want \"\" / \"zstd\"", gotContentEncoding, gotAcceptEncoding)
+	if gotContentEncoding != "" || gotAcceptEncoding != wantEncoding {
+		t.Fatalf("small proto: got Content-Encoding=%q Accept-Encoding=%q, want \"\" / %q", gotContentEncoding, gotAcceptEncoding, wantEncoding)
 	}
 	var smallProto pb.AppendInput
 	if err := proto.Unmarshal(gotBody, &smallProto); err != nil || len(smallProto.Records) != 1 || string(smallProto.Records[0].Body) != "small" {
@@ -319,8 +320,8 @@ func TestClient_UnaryRequestCompression(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("large append: %v", err)
 	}
-	if gotContentEncoding != "zstd" || gotAcceptEncoding != "zstd" {
-		t.Fatalf("large proto: got Content-Encoding=%q Accept-Encoding=%q, want \"zstd\" / \"zstd\"", gotContentEncoding, gotAcceptEncoding)
+	if gotContentEncoding != wantEncoding || gotAcceptEncoding != wantEncoding {
+		t.Fatalf("large proto: got Content-Encoding=%q Accept-Encoding=%q, want %q / %q", gotContentEncoding, gotAcceptEncoding, wantEncoding, wantEncoding)
 	}
 	decompressed, err = internalframing.Decompress(gotBody, internalframing.CompressionZstd)
 	if err != nil {
@@ -347,8 +348,8 @@ func TestClient_UnaryRequestCompression(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("incompressible append: %v", err)
 	}
-	if gotContentEncoding != "" || gotAcceptEncoding != "zstd" {
-		t.Fatalf("incompressible proto: got Content-Encoding=%q Accept-Encoding=%q, want \"\" / \"zstd\"", gotContentEncoding, gotAcceptEncoding)
+	if gotContentEncoding != "" || gotAcceptEncoding != wantEncoding {
+		t.Fatalf("incompressible proto: got Content-Encoding=%q Accept-Encoding=%q, want \"\" / %q", gotContentEncoding, gotAcceptEncoding, wantEncoding)
 	}
 	var rawProto pb.AppendInput
 	if err := proto.Unmarshal(gotBody, &rawProto); err != nil || len(rawProto.Records) != 1 || !bytes.Equal(rawProto.Records[0].Body, incompressible) {
