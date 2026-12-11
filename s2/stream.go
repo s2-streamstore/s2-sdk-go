@@ -331,7 +331,7 @@ func decompressResponseBody(resp *http.Response, data []byte, compression Compre
 	if comp == internalframing.CompressionNone {
 		return data, nil
 	}
-	decompressed, err := internalframing.DecompressUnlimited(data, comp)
+	decompressed, err := internalframing.DecompressBounded(data, comp, maxUnaryResponseBytes)
 	if err != nil {
 		return nil, makeProtocolError(err, "response body decompression")
 	}

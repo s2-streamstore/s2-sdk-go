@@ -6,13 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/klauspost/compress/zstd"
 )
 
-// ErrDecompressedTooLarge reports a payload that decompresses past
-// MaxDecompressedSize.
-var ErrDecompressedTooLarge = fmt.Errorf("decompressed size exceeds %d bytes", MaxDecompressedSize)
+// ErrDecompressedTooLarge reports a payload whose decompressed size exceeds
+// the allowed limit.
+var ErrDecompressedTooLarge = errors.New("decompressed size exceeds limit")
 
 // Returns the frame payload after applying the compression
 // described in the frame header.
@@ -29,19 +30,41 @@ func (f *S2SFrame) DecompressedBody() ([]byte, error) {
 	}
 }
 
+func readBounded(r io.Reader, maxBytes int) ([]byte, error) {
+	if maxBytes < 0 {
+		return nil, fmt.Errorf("invalid max decompressed size: %d", maxBytes)
+	}
+	limit := int64(maxBytes)
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	out, err := io.ReadAll(io.LimitReader(r, limit))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxBytes {
+		return nil, fmt.Errorf("%w (%d bytes)", ErrDecompressedTooLarge, maxBytes)
+	}
+	return out, nil
+}
+
 func gunzip(data []byte) ([]byte, error) {
+	return gunzipBounded(data, MaxDecompressedSize)
+}
+
+func gunzipBounded(data []byte, maxBytes int) ([]byte, error) {
 	reader, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("gzip reader: %w", err)
 	}
 	defer reader.Close()
 
-	out, err := io.ReadAll(io.LimitReader(reader, MaxDecompressedSize+1))
+	out, err := readBounded(reader, maxBytes)
 	if err != nil {
+		if errors.Is(err, ErrDecompressedTooLarge) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("gzip decompress: %w", err)
-	}
-	if len(out) > MaxDecompressedSize {
-		return nil, ErrDecompressedTooLarge
 	}
 	return out, nil
 }
@@ -57,17 +80,21 @@ var zstdDecoder = func() *zstd.Decoder {
 	return decoder
 }()
 
-// Maximum zstd window accepted on the streaming fallback path (matches
-// zstd's default streaming encoder window of 8 MiB).
+// Maximum zstd window accepted when decoding (8 MiB, RFC 9659 windowLog=23).
 const maxZstdWindowSize = 8 << 20
 
 func unzstd(data []byte) ([]byte, error) {
+	// Reject empty input explicitly: klauspost/compress treats 0 bytes as EOF
+	// with empty output, but RFC 8878 requires at least one frame header.
+	if len(data) == 0 {
+		return nil, fmt.Errorf("zstd decompress: %w", io.ErrUnexpectedEOF)
+	}
 	out, err := zstdDecoder.DecodeAll(data, nil)
 	if errors.Is(err, zstd.ErrWindowSizeExceeded) {
-		return unzstdStream(data)
+		return unzstdStreamBounded(data, MaxDecompressedSize)
 	}
 	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
-		return nil, ErrDecompressedTooLarge
+		return nil, fmt.Errorf("%w (%d bytes)", ErrDecompressedTooLarge, MaxDecompressedSize)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("zstd decompress: %w", err)
@@ -75,10 +102,12 @@ func unzstd(data []byte) ([]byte, error) {
 	return out, nil
 }
 
-// unzstdStream handles valid streaming zstd frames whose declared window
-// exceeds MaxDecompressedSize (e.g. zstd.NewWriter's default 8 MiB window)
-// while bounding both the window and the decompressed output size.
-func unzstdStream(data []byte) ([]byte, error) {
+// unzstdStreamBounded decodes a zstd stream while bounding both the decoder
+// window (8 MiB) and the decompressed output size (maxBytes).
+func unzstdStreamBounded(data []byte, maxBytes int) ([]byte, error) {
+	if len(data) == 0 {
+		return nil, fmt.Errorf("zstd decompress: %w", io.ErrUnexpectedEOF)
+	}
 	reader, err := zstd.NewReader(
 		bytes.NewReader(data),
 		zstd.WithDecoderConcurrency(1),
@@ -90,43 +119,35 @@ func unzstdStream(data []byte) ([]byte, error) {
 	}
 	defer reader.Close()
 
-	out, err := io.ReadAll(io.LimitReader(reader, MaxDecompressedSize+1))
+	out, err := readBounded(reader, maxBytes)
 	if err != nil {
+		if errors.Is(err, ErrDecompressedTooLarge) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("zstd decompress: %w", err)
-	}
-	if len(out) > MaxDecompressedSize {
-		return nil, ErrDecompressedTooLarge
 	}
 	return out, nil
 }
 
-// DecompressUnlimited decompresses a unary response body. Only session frames
-// have a decompressed size limit; unary bodies are not bounded uncompressed
-// either, and legitimate ones (such as long-range metrics) can exceed it.
-func DecompressUnlimited(data []byte, compression CompressionType) ([]byte, error) {
-	var reader io.ReadCloser
+// DecompressBounded decompresses a unary response body up to maxBytes,
+// enforcing the 8 MiB zstd window ceiling and rejecting empty compressed
+// payloads. Unary zstd always uses the streaming decoder so both the window
+// ceiling and caller-chosen maxBytes apply without a separate pooled decoder.
+func DecompressBounded(data []byte, compression CompressionType, maxBytes int) ([]byte, error) {
+	if maxBytes < 0 {
+		return nil, fmt.Errorf("invalid max decompressed size: %d", maxBytes)
+	}
 	switch compression {
 	case CompressionNone:
+		if len(data) > maxBytes {
+			return nil, fmt.Errorf("%w (%d bytes)", ErrDecompressedTooLarge, maxBytes)
+		}
 		return data, nil
 	case CompressionGzip:
-		gz, err := gzip.NewReader(bytes.NewReader(data))
-		if err != nil {
-			return nil, fmt.Errorf("gzip reader: %w", err)
-		}
-		reader = gz
+		return gunzipBounded(data, maxBytes)
 	case CompressionZstd:
-		zr, err := zstd.NewReader(bytes.NewReader(data), zstd.WithDecoderConcurrency(1))
-		if err != nil {
-			return nil, fmt.Errorf("zstd reader: %w", err)
-		}
-		reader = zr.IOReadCloser()
+		return unzstdStreamBounded(data, maxBytes)
 	default:
 		return nil, fmt.Errorf("unknown compression type: %d", compression)
 	}
-	defer reader.Close()
-	out, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, fmt.Errorf("decompress: %w", err)
-	}
-	return out, nil
 }

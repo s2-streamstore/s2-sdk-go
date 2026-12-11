@@ -6,10 +6,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/s2-streamstore/s2-sdk-go/generated"
@@ -264,4 +267,240 @@ func gzipFrame(t *testing.T, payload []byte) []byte {
 	frame := internalframing.CreateFrame(compressed, false, internalframing.CompressionNone)
 	frame[3] |= byte(internalframing.CompressionGzip) << 5 // flag bits 6-5 hold the compression
 	return frame
+}
+
+// Unary 2xx responses reject 0-byte zstd bodies, zstd windows above 8 MiB,
+// and wire or decompressed bodies larger than 8 MiB with ProtocolError on the
+// first attempt.
+//
+// spec: r1 C6, T9
+func TestUnaryResponseBoundsAndEmptyZstd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	newUnaryClient := func(t *testing.T, compression CompressionType, respond func(*http.Request) *http.Response) (*Client, *atomic.Int32) {
+		t.Helper()
+		var attempts atomic.Int32
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			attempts.Add(1)
+			return respond(req), nil
+		})
+		client := newTestClient(t, &ClientOptions{
+			Endpoints:   testEndpoints,
+			Compression: compression,
+			RetryConfig: &RetryConfig{
+				MaxAttempts:  new(2),
+				MinBaseDelay: new(time.Millisecond),
+				MaxBaseDelay: new(time.Millisecond),
+			},
+			HTTPClient: &http.Client{Transport: rt},
+		})
+		return client, &attempts
+	}
+
+	t.Run("0-byte zstd unary Read fails while valid empty zstd frame succeeds", func(t *testing.T) {
+		client, attempts := newUnaryClient(t, CompressionZstd, func(req *http.Request) *http.Response {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/protobuf"}, "Content-Encoding": {"zstd"}},
+				Body:       io.NopCloser(bytes.NewReader(nil)),
+				Request:    req,
+			}
+		})
+		defer client.Close()
+
+		_, err := client.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Start: ReadFromSeqNum(0)})
+		if !errors.As(err, new(*ProtocolError)) || attempts.Load() != 1 {
+			t.Fatalf("0-byte zstd Read: attempts=%d err=%v, want 1 attempt with ProtocolError", attempts.Load(), err)
+		}
+
+		validEmpty, err := internalframing.Compress(nil, internalframing.CompressionZstd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		okClient, _ := newUnaryClient(t, CompressionZstd, func(req *http.Request) *http.Response {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/protobuf"}, "Content-Encoding": {"zstd"}},
+				Body:       io.NopCloser(bytes.NewReader(validEmpty)),
+				Request:    req,
+			}
+		})
+		defer okClient.Close()
+
+		batch, err := okClient.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Start: ReadFromSeqNum(0)})
+		if err != nil || len(batch.Records) != 0 || batch.Tail != nil {
+			t.Fatalf("valid empty zstd Read: got %+v, %v, want empty batch", batch, err)
+		}
+	})
+
+	t.Run("zstd window above 8 MiB fails on unary Read", func(t *testing.T) {
+		validBatch, err := proto.Marshal(&pb.ReadBatch{
+			Records: []*pb.SequencedRecord{{SeqNum: 0, Body: []byte("ok")}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		encodeWindow := func(windowSize int) []byte {
+			var buf bytes.Buffer
+			enc, err := zstd.NewWriter(&buf, zstd.WithWindowSize(windowSize))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := enc.Write(validBatch); err != nil {
+				t.Fatal(err)
+			}
+			if err := enc.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if err := enc.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return buf.Bytes()
+		}
+
+		// 8 MiB window succeeds with the exact record; 16 MiB window fails with ProtocolError.
+		okBody := encodeWindow(8 << 20)
+		okClient, _ := newUnaryClient(t, CompressionZstd, func(req *http.Request) *http.Response {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/protobuf"}, "Content-Encoding": {"zstd"}},
+				Body:       io.NopCloser(bytes.NewReader(okBody)),
+				Request:    req,
+			}
+		})
+		defer okClient.Close()
+		batch, err := okClient.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Start: ReadFromSeqNum(0)})
+		if err != nil || len(batch.Records) != 1 || string(batch.Records[0].Body) != "ok" {
+			t.Fatalf("8 MiB window Read: got %+v, %v, want 1 record \"ok\"", batch, err)
+		}
+
+		overBody := encodeWindow(16 << 20)
+		client, attempts := newUnaryClient(t, CompressionZstd, func(req *http.Request) *http.Response {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/protobuf"}, "Content-Encoding": {"zstd"}},
+				Body:       io.NopCloser(bytes.NewReader(overBody)),
+				Request:    req,
+			}
+		})
+		defer client.Close()
+
+		_, err = client.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Start: ReadFromSeqNum(0)})
+		if !errors.As(err, new(*ProtocolError)) || attempts.Load() != 1 {
+			t.Fatalf("16 MiB window Read: attempts=%d err=%v, want 1 attempt with ProtocolError", attempts.Load(), err)
+		}
+	})
+
+	t.Run("oversized wire body fails across JSON, proto and metrics calls", func(t *testing.T) {
+		// Each oversized body is valid JSON or protobuf so that only the 8 MiB
+		// wire cap rejects it.
+		tailPrefix := `{"tail":{"seq_num":7,"timestamp":9}}`
+		oversizedTail := []byte(tailPrefix + strings.Repeat(" ", maxUnaryResponseBytes+1-len(tailPrefix)))
+		metricsPrefix := `{"values":[]}`
+		oversizedMetrics := []byte(metricsPrefix + strings.Repeat(" ", maxUnaryResponseBytes+1-len(metricsPrefix)))
+		oversizedProto, err := proto.Marshal(&pb.ReadBatch{
+			Records: []*pb.SequencedRecord{{SeqNum: 0, Body: make([]byte, maxUnaryResponseBytes)}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			name string
+			body []byte
+			call func(*Client) error
+		}{
+			{
+				name: "json",
+				body: oversizedTail,
+				call: func(c *Client) error {
+					_, err := c.Basin("my-basin").Stream("s").CheckTail(ctx)
+					return err
+				},
+			},
+			{
+				name: "proto",
+				body: oversizedProto,
+				call: func(c *Client) error {
+					_, err := c.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Start: ReadFromSeqNum(0)})
+					return err
+				},
+			},
+			{
+				name: "metrics",
+				body: oversizedMetrics,
+				call: func(c *Client) error {
+					_, err := c.Metrics.Account(ctx, &AccountMetricsArgs{Set: AccountMetricSetActiveBasins})
+					return err
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				client, attempts := newUnaryClient(t, CompressionNone, func(req *http.Request) *http.Response {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(bytes.NewReader(tc.body)),
+						Request:    req,
+					}
+				})
+				defer client.Close()
+
+				if err := tc.call(client); !errors.As(err, new(*ProtocolError)) || attempts.Load() != 1 {
+					t.Fatalf("oversized wire %s: attempts=%d err=%v, want 1 attempt with ProtocolError", tc.name, attempts.Load(), err)
+				}
+			})
+		}
+
+		// Exact 8 MiB uncompressed JSON response still succeeds.
+		exactJSON := tailPrefix + strings.Repeat(" ", maxUnaryResponseBytes-len(tailPrefix))
+		client, _ := newUnaryClient(t, CompressionNone, func(req *http.Request) *http.Response {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(exactJSON)),
+				Request:    req,
+			}
+		})
+		defer client.Close()
+
+		tail, err := client.Basin("my-basin").Stream("s").CheckTail(ctx)
+		if err != nil || tail.SeqNum != 7 || tail.Timestamp != 9 {
+			t.Fatalf("exact 8 MiB CheckTail: got %+v, %v, want {7 9}", tail, err)
+		}
+	})
+
+	t.Run("oversized decompressed body fails for gzip and zstd", func(t *testing.T) {
+		// Valid protobuf whose wire size is small when compressed, so only the
+		// 8 MiB decompressed cap rejects it.
+		overPayload, err := proto.Marshal(&pb.ReadBatch{
+			Records: []*pb.SequencedRecord{{SeqNum: 0, Body: make([]byte, maxUnaryResponseBytes)}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, comp := range []CompressionType{CompressionGzip, CompressionZstd} {
+			t.Run(comp.ContentEncoding(), func(t *testing.T) {
+				compressed, err := internalframing.Compress(overPayload, comp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				client, attempts := newUnaryClient(t, comp, func(req *http.Request) *http.Response {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"application/protobuf"}, "Content-Encoding": {comp.ContentEncoding()}},
+						Body:       io.NopCloser(bytes.NewReader(compressed)),
+						Request:    req,
+					}
+				})
+				defer client.Close()
+
+				_, err = client.Basin("my-basin").Stream("s").Read(ctx, &ReadOptions{Start: ReadFromSeqNum(0)})
+				if !errors.As(err, new(*ProtocolError)) || attempts.Load() != 1 {
+					t.Fatalf("oversized %s Read: attempts=%d err=%v, want 1 attempt with ProtocolError", comp.ContentEncoding(), attempts.Load(), err)
+				}
+			})
+		}
+	})
 }
