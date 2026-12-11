@@ -117,88 +117,98 @@ func main() {
 		return
 	}
 
-	// ANCHOR: read-session
-	readSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		Start: s2.ReadFromSeqNum(0),
-	})
-	defer readSession.Close()
+	{
+		// ANCHOR: read-session
+		session, _ := stream.ReadSession(ctx, &s2.ReadOptions{
+			Start: s2.ReadFromSeqNum(0),
+		})
+		defer session.Close()
 
-	for readSession.Next() {
-		record := readSession.Record()
-		fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+		for session.Next() {
+			record := session.Record()
+			fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+		}
+		if err := session.Err(); err != nil {
+			log.Fatal(err)
+		}
+		// ANCHOR_END: read-session
 	}
-	if err := readSession.Err(); err != nil {
-		log.Fatal(err)
-	}
-	// ANCHOR_END: read-session
 
-	// ANCHOR: read-session-tail-offset
-	// Start reading from 10 records before the current tail
-	tailOffsetSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		Start: s2.ReadFromTailOffset(10),
-	})
-	defer tailOffsetSession.Close()
+	{
+		// ANCHOR: read-session-tail-offset
+		// Start reading from 10 records before the current tail
+		session, _ := stream.ReadSession(ctx, &s2.ReadOptions{
+			Start: s2.ReadFromTailOffset(10),
+		})
+		defer session.Close()
 
-	for tailOffsetSession.Next() {
-		record := tailOffsetSession.Record()
-		fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+		for session.Next() {
+			record := session.Record()
+			fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+		}
+		if err := session.Err(); err != nil {
+			log.Fatal(err)
+		}
+		// ANCHOR_END: read-session-tail-offset
 	}
-	if err := tailOffsetSession.Err(); err != nil {
-		log.Fatal(err)
-	}
-	// ANCHOR_END: read-session-tail-offset
 
-	// ANCHOR: read-session-timestamp
-	// Start reading from a specific timestamp
-	oneHourAgo := uint64(time.Now().Add(-time.Hour).UnixMilli())
-	timestampSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		Start: s2.ReadFromTimestamp(oneHourAgo),
-	})
-	defer timestampSession.Close()
+	{
+		// ANCHOR: read-session-timestamp
+		// Start reading from a specific timestamp
+		oneHourAgo := uint64(time.Now().Add(-time.Hour).UnixMilli())
+		session, _ := stream.ReadSession(ctx, &s2.ReadOptions{
+			Start: s2.ReadFromTimestamp(oneHourAgo),
+		})
+		defer session.Close()
 
-	for timestampSession.Next() {
-		record := timestampSession.Record()
-		fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+		for session.Next() {
+			record := session.Record()
+			fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+		}
+		if err := session.Err(); err != nil {
+			log.Fatal(err)
+		}
+		// ANCHOR_END: read-session-timestamp
 	}
-	if err := timestampSession.Err(); err != nil {
-		log.Fatal(err)
-	}
-	// ANCHOR_END: read-session-timestamp
 
-	// ANCHOR: read-session-until
-	// Read records until a specific timestamp
-	oneHourAgo = uint64(time.Now().Add(-time.Hour).UnixMilli())
-	untilSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		Start: s2.ReadFromSeqNum(0),
-		Until: &oneHourAgo,
-	})
-	defer untilSession.Close()
+	{
+		// ANCHOR: read-session-until
+		// Read records until a specific timestamp
+		oneHourAgo := uint64(time.Now().Add(-time.Hour).UnixMilli())
+		session, _ := stream.ReadSession(ctx, &s2.ReadOptions{
+			Start: s2.ReadFromSeqNum(0),
+			Until: &oneHourAgo,
+		})
+		defer session.Close()
 
-	for untilSession.Next() {
-		record := untilSession.Record()
-		fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+		for session.Next() {
+			record := session.Record()
+			fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+		}
+		if err := session.Err(); err != nil {
+			log.Fatal(err)
+		}
+		// ANCHOR_END: read-session-until
 	}
-	if err := untilSession.Err(); err != nil {
-		log.Fatal(err)
-	}
-	// ANCHOR_END: read-session-until
 
-	// ANCHOR: read-session-wait
-	// Read all available records, and once reaching the current tail, wait an additional 30 seconds for new ones
-	waitSession, _ := stream.ReadSession(ctx, &s2.ReadOptions{
-		Start: s2.ReadFromSeqNum(0),
-		Wait:  new(uint32(30)),
-	})
-	defer waitSession.Close()
+	{
+		// ANCHOR: read-session-wait
+		// Read all available records, and once reaching the current tail, wait an additional 30 seconds for new ones
+		session, _ := stream.ReadSession(ctx, &s2.ReadOptions{
+			Start: s2.ReadFromSeqNum(0),
+			Wait:  new(uint32(30)),
+		})
+		defer session.Close()
 
-	for waitSession.Next() {
-		record := waitSession.Record()
-		fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+		for session.Next() {
+			record := session.Record()
+			fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+		}
+		if err := session.Err(); err != nil {
+			log.Fatal(err)
+		}
+		// ANCHOR_END: read-session-wait
 	}
-	if err := waitSession.Err(); err != nil {
-		log.Fatal(err)
-	}
-	// ANCHOR_END: read-session-wait
 
 	basin.Streams.Delete(ctx, s2.StreamName(streamName))
 }

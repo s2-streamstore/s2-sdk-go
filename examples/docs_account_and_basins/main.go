@@ -68,7 +68,7 @@ func main() {
 
 	// Issue a token scoped to streams under "users/1234/"
 	expires := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	result, _ := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
+	token, _ := client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: "user-1234-rw-token",
 		Scope: s2.AccessTokenScope{
 			Basins:  &s2.ResourceSet{Prefix: new("")}, // all basins
@@ -83,7 +83,7 @@ func main() {
 	// Revoke a token
 	client.AccessTokens.Revoke(ctx, s2.RevokeAccessTokenArgs{ID: "user-1234-rw-token"})
 	// ANCHOR_END: access-token-basic
-	fmt.Printf("Tokens: %+v, issued: %+v\n", tokens, result)
+	fmt.Printf("Tokens: %+v, issued: %+v\n", tokens, token)
 
 	// ANCHOR: access-token-restricted
 	_, err = client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{

@@ -27,7 +27,7 @@ func main() {
 	basin := client.Basin(basinName)
 	ctx := context.Background()
 
-	info, err := basin.Streams.Create(ctx, s2.CreateStreamArgs{
+	streamInfo, err := basin.Streams.Create(ctx, s2.CreateStreamArgs{
 		Stream: streamName,
 		Config: &s2.StreamConfig{
 			Timestamping: &s2.TimestampingConfig{Mode: new(s2.TimestampingModeClientRequire)},
@@ -36,13 +36,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	printJSON(info)
+	printJSON(streamInfo)
 
-	config, err := basin.Streams.GetConfig(ctx, streamName)
+	streamConfig, err := basin.Streams.GetConfig(ctx, streamName)
 	if err != nil {
 		log.Fatal(err)
 	}
-	printJSON(config)
+	printJSON(streamConfig)
 }
 
 func printJSON(v any) {
