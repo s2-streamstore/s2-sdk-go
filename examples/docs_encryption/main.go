@@ -28,19 +28,25 @@ func main() {
 
 	{
 		// ANCHOR: basin-cipher
-		client.Basins.Create(ctx, s2.CreateBasinArgs{
+		_, err := client.Basins.Create(ctx, s2.CreateBasinArgs{
 			Basin: basinName,
 			Config: &s2.BasinConfig{
 				StreamCipher: new(s2.EncryptionAlgorithmAegis256),
 			},
 		})
+		if err != nil {
+			log.Fatal(err)
+		}
 
-		client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
+		_, err = client.Basins.Reconfigure(ctx, s2.ReconfigureBasinArgs{
 			Basin: basinName,
 			Config: s2.BasinReconfiguration{
 				StreamCipher: new(s2.EncryptionAlgorithmAes256Gcm),
 			},
 		})
+		if err != nil {
+			log.Fatal(err)
+		}
 		// ANCHOR_END: basin-cipher
 	}
 

@@ -86,7 +86,7 @@ func main() {
 	fmt.Printf("Tokens: %+v, issued: %+v\n", tokens, result)
 
 	// ANCHOR: access-token-restricted
-	client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
+	_, err = client.AccessTokens.Issue(ctx, s2.IssueAccessTokenArgs{
 		ID: "restricted-token",
 		Scope: s2.AccessTokenScope{
 			Basins:  &s2.ResourceSet{Exact: new("production")},
@@ -96,6 +96,9 @@ func main() {
 			},
 		},
 	})
+	if err != nil {
+		log.Fatal(err)
+	}
 	// ANCHOR_END: access-token-restricted
 	client.AccessTokens.Revoke(ctx, s2.RevokeAccessTokenArgs{ID: "restricted-token"})
 
