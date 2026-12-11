@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -232,8 +231,11 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 			return nil, err
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readUnaryResponseBody(resp.Body)
 		if err != nil {
+			if errors.Is(err, errUnaryResponseTooLarge) {
+				return nil, makeProtocolError(err, "response body read")
+			}
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", m.client.requestTimeout, m.client.connectionTimeout); timeoutErr != nil {
 				if shouldRetireConnection(timeoutErr) {
 					connection.poison()

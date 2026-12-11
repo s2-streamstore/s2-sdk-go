@@ -17,7 +17,26 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const maxErrorBodyBytes = 64 * 1024 // 64 KiB
+const (
+	maxErrorBodyBytes     = 64 * 1024       // 64 KiB
+	maxUnaryResponseBytes = 8 * 1024 * 1024 // 8 MiB
+)
+
+var errUnaryResponseTooLarge = fmt.Errorf("response body exceeds %d bytes", maxUnaryResponseBytes)
+
+// readUnaryResponseBody reads at most maxUnaryResponseBytes from body so an
+// oversized unary response fails with ProtocolError instead of growing without
+// bound (spec T9).
+func readUnaryResponseBody(body io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, maxUnaryResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxUnaryResponseBytes {
+		return nil, errUnaryResponseTooLarge
+	}
+	return data, nil
+}
 const (
 	provisionResultHeader = "s2-provision-result"
 	retryAfterMsHeader    = "retry-after-ms"
@@ -174,8 +193,11 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		if resp.StatusCode == http.StatusNoContent {
 			return nil, makeProtocolError(errors.New("unexpected 204 No Content response"), "json response body decode")
 		}
-		data, err := io.ReadAll(resp.Body)
+		data, err := readUnaryResponseBody(resp.Body)
 		if err != nil {
+			if errors.Is(err, errUnaryResponseTooLarge) {
+				return nil, makeProtocolError(err, "response body read")
+			}
 			logDebug(h.logger, "s2 http read response error", "error", err, "method", method, "path", path)
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
 				if shouldRetireConnection(timeoutErr) {
@@ -326,8 +348,11 @@ func (h *httpClient) requestProto(
 		if resp.StatusCode == http.StatusNoContent {
 			return makeProtocolError(errors.New("unexpected 204 No Content response"), "proto response body decode")
 		}
-		data, err := io.ReadAll(resp.Body)
+		data, err := readUnaryResponseBody(resp.Body)
 		if err != nil {
+			if errors.Is(err, errUnaryResponseTooLarge) {
+				return makeProtocolError(err, "response body read")
+			}
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
 				if shouldRetireConnection(timeoutErr) {
 					connection.poison()

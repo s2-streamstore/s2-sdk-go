@@ -86,8 +86,8 @@ func TestAccountMetricsEstimatedBillableUsage(t *testing.T) {
 	}
 }
 
-// Session frames have a decompressed size limit; unary responses do not, and
-// minute-interval metrics over the maximum 90-day range exceed it.
+// Unary responses allow up to 8 MiB (above the 2.5 MiB session frame limit),
+// so minute-interval metrics over the maximum 90-day range still succeed.
 func TestMetricsDecompressesResponsesPastFrameLimit(t *testing.T) {
 	const samples = 90 * 24 * 60
 	var body strings.Builder
