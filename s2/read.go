@@ -100,7 +100,8 @@ const (
 	ReadRetryPolicyBudgeted ReadRetryPolicy = "budgeted"
 	// Ignore RetryConfig.MaxAttempts and retry every retryable failure, with
 	// the stream handle's backoff, until the read succeeds, a failure is not
-	// retryable, ctx is canceled, or the client or session is closed.
+	// retryable, ctx is canceled, or the client or session is closed. Set
+	// RetryConfig.OnRetry to see each retry.
 	ReadRetryPolicyUnbounded ReadRetryPolicy = "unbounded"
 )
 

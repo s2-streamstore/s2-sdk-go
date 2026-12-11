@@ -25,6 +25,25 @@ type RetryConfig struct {
 	MaxBaseDelay *time.Duration
 	// Policy for retrying append operations. Defaults to AppendRetryPolicyAll.
 	AppendRetryPolicy AppendRetryPolicy
+	// OnRetry, if set, is called before each retry with the attempt that
+	// failed, but not when the SDK gives up. It runs on the goroutine doing
+	// the retry, so keep it fast; calls sharing this config may run it at the
+	// same time. It must not wait on the append session or Producer being
+	// retried: Close from inside it blocks forever, so call Close on another
+	// goroutine. A panic in it is recovered. A derived handle that sets
+	// OnRetry replaces its parent's.
+	OnRetry func(RetryEvent)
+}
+
+// RetryEvent describes a failed attempt that is about to be retried.
+type RetryEvent struct {
+	Operation   string        // Such as "append", "read_session" or "producer".
+	Basin       BasinName     // Empty if the call has no basin.
+	Stream      StreamName    // Empty if the call has no stream.
+	Attempt     int           // The failed attempt, from 1; a session restarts at 1 after progress.
+	MaxAttempts int           // RetryConfig.MaxAttempts, or 0 for an unbounded read.
+	Delay       time.Duration // The wait before the next attempt.
+	Err         S2Error       // The attempt's error.
 }
 
 const (
@@ -62,6 +81,9 @@ func resolveRetryConfig(base, override *RetryConfig) (*RetryConfig, error) {
 		}
 		if o.AppendRetryPolicy != "" {
 			out.AppendRetryPolicy = o.AppendRetryPolicy
+		}
+		if o.OnRetry != nil {
+			out.OnRetry = o.OnRetry
 		}
 	}
 	if out.MaxAttempts == nil {
@@ -107,6 +129,33 @@ func (c *RetryConfig) attempts() int {
 	return *c.MaxAttempts
 }
 
+// notifyRetry calls c.OnRetry, if set, for an attempt of op that failed with
+// err and is about to be retried after delay. A panic in OnRetry is logged
+// and ignored, so it never stops a retry (spec T11).
+func (c *RetryConfig) notifyRetry(logger *slog.Logger, op opScope, attempt, maxAttempts int, delay time.Duration, err error) {
+	if c == nil || c.OnRetry == nil {
+		return
+	}
+	var s2Err S2Error
+	if !errors.As(op.fail(err, attempt), &s2Err) {
+		return
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			logDebug(logger, "s2 OnRetry panicked", "operation", op.operation, "attempt", attempt, "panic", p)
+		}
+	}()
+	c.OnRetry(RetryEvent{
+		Operation:   op.operation,
+		Basin:       BasinName(op.basin),
+		Stream:      StreamName(op.stream),
+		Attempt:     attempt,
+		MaxAttempts: maxAttempts,
+		Delay:       delay,
+		Err:         s2Err,
+	})
+}
+
 func (c *RetryConfig) delays() (time.Duration, time.Duration) {
 	minBase, maxBase := defaultMinBaseDelay, defaultMaxBaseDelay
 	if c.MinBaseDelay != nil {
@@ -120,7 +169,7 @@ func (c *RetryConfig) delays() (time.Duration, time.Duration) {
 
 func withRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
 	return labeled(ctx, op, operation, func(ctx context.Context, operation func(context.Context) (T, error)) (T, error) {
-		return retryOperation(ctx, config, logger, nil, false, operation)
+		return retryOperation(ctx, op, config, logger, nil, false, operation)
 	})
 }
 
@@ -128,7 +177,7 @@ func withRetries[T any](ctx context.Context, op opScope, config *RetryConfig, lo
 // when unbounded (spec T5b).
 func withReadRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, unbounded bool, operation func(context.Context) (T, error)) (T, error) {
 	return labeled(ctx, op, operation, func(ctx context.Context, operation func(context.Context) (T, error)) (T, error) {
-		return retryOperation(ctx, config, logger, nil, unbounded, operation)
+		return retryOperation(ctx, op, config, logger, nil, unbounded, operation)
 	})
 }
 
@@ -137,7 +186,7 @@ func withReadRetries[T any](ctx context.Context, op opScope, config *RetryConfig
 // never repeated, or a lost success would come back as a conflict (spec T2d).
 func withDefiniteRetries[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (T, error)) (T, error) {
 	return labeled(ctx, op, operation, func(ctx context.Context, operation func(context.Context) (T, error)) (T, error) {
-		return retryOperation(ctx, config, logger, hasNoSideEffects, false, operation)
+		return retryOperation(ctx, op, config, logger, hasNoSideEffects, false, operation)
 	})
 }
 
@@ -166,7 +215,7 @@ func labeled[T any](ctx context.Context, op opScope, operation func(context.Cont
 // retryOperation retries operation per config; a non-nil safeToRepeat must
 // also approve each error before it is retried. When unbounded, it ignores
 // config.MaxAttempts.
-func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slog.Logger, safeToRepeat func(error) bool, unbounded bool, operation func(context.Context) (T, error)) (T, error) {
+func retryOperation[T any](ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, safeToRepeat func(error) bool, unbounded bool, operation func(context.Context) (T, error)) (T, error) {
 	var zero T
 
 	if config == nil {
@@ -226,6 +275,13 @@ func retryOperation[T any](ctx context.Context, config *RetryConfig, logger *slo
 			logArgs = append(logArgs, "status", s2Err.Status, "code", s2Err.Code)
 		}
 		logDebug(logger, "s2 retrying after retryable error", logArgs...)
+		if ctx.Err() == nil {
+			budget := maxAttempts
+			if unbounded {
+				budget = 0
+			}
+			config.notifyRetry(logger, op, attemptNo, budget, delay, err)
+		}
 		if err := waitForRetryBackoff(ctx, delay); err != nil {
 			return zero, newAbortedError(err)
 		}
@@ -321,11 +377,11 @@ func saturatingAddDuration(a, b time.Duration) time.Duration {
 
 func withAppendRetries(ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
 	return labeled(ctx, op, operation, func(ctx context.Context, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
-		return appendRetryLoop(ctx, config, logger, operation)
+		return appendRetryLoop(ctx, op, config, logger, operation)
 	})
 }
 
-func appendRetryLoop(ctx context.Context, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
+func appendRetryLoop(ctx context.Context, op opScope, config *RetryConfig, logger *slog.Logger, operation func(context.Context) (*AppendAck, error)) (*AppendAck, error) {
 	if config == nil {
 		config = defaultRetryConfig
 	}
@@ -364,6 +420,9 @@ func appendRetryLoop(ctx context.Context, config *RetryConfig, logger *slog.Logg
 			"max_attempts", maxAttempts,
 			"delay", delay,
 			"error", err)
+		if ctx.Err() == nil {
+			config.notifyRetry(logger, op, attemptNo, maxAttempts, delay, err)
+		}
 		if err := waitForRetryBackoff(ctx, delay); err != nil {
 			return nil, newAbortedError(err)
 		}

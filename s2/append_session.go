@@ -1629,12 +1629,18 @@ func (r *AppendSession) scheduleRetry(err error) {
 	attempt := r.currentAttempt
 	r.stateMu.RUnlock()
 
-	delay := retryDelay(r.streamClient.retry(), attempt, err)
+	config := r.streamClient.retry()
+	delay := retryDelay(config, attempt, err)
 
 	logDebug(r.streamClient.logger, "append session scheduling retry",
 		"stream", string(r.streamClient.name),
 		"attempt", attempt,
 		"delay", delay)
+	// A closing session keeps retrying, so it keeps notifying; an aborted
+	// one doesn't (spec A8a, A8c).
+	if r.pumpCtx.Err() == nil {
+		config.notifyRetry(r.streamClient.logger, r.op, attempt, max(config.attempts(), 1), delay, err)
+	}
 
 	if delay > 0 {
 		r.stateMu.Lock()

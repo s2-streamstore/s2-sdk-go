@@ -16,7 +16,6 @@ import (
 // spec's Conformance section exempts from tagging.
 var notApplicable = map[string]string{
 	"A6b": "Go sessions always use s2s, a session transport (C5)",
-	"T11": "the on_retry callback is optional, and Go doesn't offer one yet",
 }
 
 var (
