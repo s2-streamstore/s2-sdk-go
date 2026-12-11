@@ -15,16 +15,12 @@ import (
 
 func main() {
 	ctx := context.Background()
-	accessToken := os.Getenv("S2_ACCESS_TOKEN")
-	if accessToken == "" {
-		log.Fatal("S2_ACCESS_TOKEN is required")
-	}
 	basinName := os.Getenv("S2_BASIN")
 	if basinName == "" {
 		log.Fatal("S2_BASIN is required")
 	}
 
-	client, err := s2.New(accessToken, nil)
+	client, err := s2.FromEnv(nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
@@ -66,7 +62,6 @@ func main() {
 	{
 		// ANCHOR: append-session
 		session, _ := stream.AppendSession(ctx, nil)
-		defer session.Close()
 
 		// Submit waits for capacity (this is where backpressure happens),
 		// accepts the batch, and returns a ticket.
@@ -80,6 +75,8 @@ func main() {
 		// Wait for durability
 		ack, _ := ticket.Ack(ctx)
 		fmt.Printf("Durable at seqNum %d\n", ack.Start.SeqNum)
+
+		session.Close()
 		// ANCHOR_END: append-session
 	}
 
@@ -91,8 +88,12 @@ func main() {
 
 		// Submit individual records
 		ticket, _ := producer.Submit(ctx, s2.AppendRecord{Body: []byte("my event")})
-		ack, _ := ticket.Ack(ctx)
 
+		// Send the partial batch and wait for durability without closing the producer
+		producer.Flush(ctx)
+
+		// Get the exact sequence number
+		ack, _ := ticket.Ack(ctx)
 		fmt.Printf("Record durable at seqNum %d\n", ack.SeqNum)
 
 		producer.Close()
@@ -106,14 +107,13 @@ func main() {
 		// ANCHOR_END: check-tail
 	}
 
-	// Cleanup
-	basin.Streams.Delete(ctx, s2.StreamName(streamName))
-
 	fmt.Println("Streams examples completed")
 
 	// The following read session examples are for documentation snippets only.
-	// They are not executed because they would block waiting for new records.
+	// They are not executed unless RUN_READ_SESSIONS is set because they would
+	// block waiting for new records.
 	if os.Getenv("RUN_READ_SESSIONS") == "" {
+		basin.Streams.Delete(ctx, s2.StreamName(streamName))
 		return
 	}
 
@@ -143,6 +143,9 @@ func main() {
 		record := tailOffsetSession.Record()
 		fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
 	}
+	if err := tailOffsetSession.Err(); err != nil {
+		log.Fatal(err)
+	}
 	// ANCHOR_END: read-session-tail-offset
 
 	// ANCHOR: read-session-timestamp
@@ -156,6 +159,9 @@ func main() {
 	for timestampSession.Next() {
 		record := timestampSession.Record()
 		fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
+	}
+	if err := timestampSession.Err(); err != nil {
+		log.Fatal(err)
 	}
 	// ANCHOR_END: read-session-timestamp
 
@@ -172,6 +178,9 @@ func main() {
 		record := untilSession.Record()
 		fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
 	}
+	if err := untilSession.Err(); err != nil {
+		log.Fatal(err)
+	}
 	// ANCHOR_END: read-session-until
 
 	// ANCHOR: read-session-wait
@@ -186,5 +195,10 @@ func main() {
 		record := waitSession.Record()
 		fmt.Printf("[%d] %s\n", record.SeqNum, string(record.Body))
 	}
+	if err := waitSession.Err(); err != nil {
+		log.Fatal(err)
+	}
 	// ANCHOR_END: read-session-wait
+
+	basin.Streams.Delete(ctx, s2.StreamName(streamName))
 }

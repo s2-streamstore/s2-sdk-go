@@ -15,16 +15,12 @@ import (
 
 func main() {
 	ctx := context.Background()
-	accessToken := os.Getenv("S2_ACCESS_TOKEN")
-	if accessToken == "" {
-		log.Fatal("S2_ACCESS_TOKEN is required")
-	}
 	basinName := s2.BasinName(os.Getenv("S2_BASIN"))
 	if basinName == "" {
 		log.Fatal("S2_BASIN is required")
 	}
 
-	client, err := s2.New(accessToken, nil)
+	client, err := s2.FromEnv(nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
@@ -82,6 +78,7 @@ func main() {
 
 	// Cleanup
 	basin.Streams.Delete(ctx, s2.StreamName(streamName))
+	client.Basins.Delete(ctx, basinName)
 
 	fmt.Println("Encryption examples completed")
 }

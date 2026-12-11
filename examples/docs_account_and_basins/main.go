@@ -15,16 +15,12 @@ import (
 
 func main() {
 	ctx := context.Background()
-	accessToken := os.Getenv("S2_ACCESS_TOKEN")
-	if accessToken == "" {
-		log.Fatal("S2_ACCESS_TOKEN is required")
-	}
 	basinName := os.Getenv("S2_BASIN")
 	if basinName == "" {
 		log.Fatal("S2_BASIN is required")
 	}
 
-	client, err := s2.New(accessToken, nil)
+	client, err := s2.FromEnv(nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}
@@ -54,10 +50,8 @@ func main() {
 		streams, _ := basin.Streams.List(ctx, &s2.ListStreamsArgs{Prefix: "user-"})
 
 		// Create a stream
-		basin.Streams.Create(ctx, s2.CreateStreamArgs{
-			Stream: "user-actions",
-			Config: &s2.StreamConfig{ /* optional */ },
-		})
+		// Optionally, set Config to a StreamConfig.
+		basin.Streams.Create(ctx, s2.CreateStreamArgs{Stream: "user-actions"})
 
 		// Get configuration
 		config, _ := basin.Streams.GetConfig(ctx, "user-actions")
@@ -103,6 +97,7 @@ func main() {
 		},
 	})
 	// ANCHOR_END: access-token-restricted
+	client.AccessTokens.Revoke(ctx, s2.RevokeAccessTokenArgs{ID: "restricted-token"})
 
 	// Pagination examples - not executed by default
 	if false {
