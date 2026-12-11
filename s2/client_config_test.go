@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -489,5 +492,108 @@ func TestDerivedClientSharesClose(t *testing.T) {
 	}
 	if _, err := client.Basins.List(context.Background(), nil); !errors.As(err, new(*ClientClosedError)) {
 		t.Fatalf("parent after closing the derived client: expected ClientClosedError, got %v", err)
+	}
+}
+
+// spec: r1 C12, C13
+func TestClientWithAccessTokenSharesPoolAndIsolatesTokens(t *testing.T) {
+	type seenReq struct {
+		path string
+		auth string
+	}
+	var mu sync.Mutex
+	var seen []seenReq
+	var conns atomic.Int32
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, seenReq{path: r.URL.Path, auth: r.Header.Get("Authorization")})
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/basins":
+			_, _ = w.Write([]byte(`{"basins":[],"has_more":false}`))
+		case strings.HasSuffix(r.URL.Path, "/records/tail"):
+			_, _ = w.Write([]byte(`{"tail":{"seq_num":42,"timestamp":1000}}`))
+		case strings.HasSuffix(r.URL.Path, "/records"):
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"invalid","message":"stop"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	srv.Config.Protocols = protocols
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	client, err := New("parent-token", &ClientOptions{
+		Endpoints:   &Endpoints{Account: srv.URL, Basin: srv.URL},
+		RetryConfig: &RetryConfig{MaxAttempts: new(1)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if _, err := client.WithAccessToken(""); !errors.As(err, new(*ValidationError)) {
+		t.Fatalf("empty token: expected ValidationError, got %v", err)
+	}
+
+	siblingStream := client.Basin("my-basin").Stream("s")
+	derived, err := client.WithAccessToken("derived-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if _, err := client.Basins.List(ctx, nil); err != nil {
+		t.Fatalf("parent list basins: %v", err)
+	}
+	if _, err := derived.Basins.List(ctx, nil); err != nil {
+		t.Fatalf("derived list basins: %v", err)
+	}
+	session, err := derived.Basin("my-basin").Stream("s").ReadSession(ctx, nil)
+	if err != nil {
+		t.Fatalf("derived read session: %v", err)
+	}
+	for session.Next() {
+	}
+	_ = session.Close()
+	if _, err := siblingStream.CheckTail(ctx); err != nil {
+		t.Fatalf("sibling check tail: %v", err)
+	}
+
+	want := []seenReq{
+		{path: "/v1/basins", auth: "Bearer parent-token"},
+		{path: "/v1/basins", auth: "Bearer derived-token"},
+		{path: "/v1/streams/s/records", auth: "Bearer derived-token"},
+		{path: "/v1/streams/s/records/tail", auth: "Bearer parent-token"},
+	}
+	mu.Lock()
+	got := slices.Clone(seen)
+	mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Fatalf("requests = %+v, want %+v", got, want)
+	}
+	if got := conns.Load(); got != 1 {
+		t.Fatalf("opened %d connections, want 1 shared HTTP/2 connection", got)
+	}
+
+	if err := derived.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Basins.List(ctx, nil); !errors.As(err, new(*ClientClosedError)) {
+		t.Fatalf("parent after closing derived client: expected ClientClosedError, got %v", err)
 	}
 }

@@ -241,6 +241,21 @@ func (c *Client) WithRetryConfig(config *RetryConfig) (*Client, error) {
 	return &derived, nil
 }
 
+// WithAccessToken returns a client that authenticates with accessToken. Other
+// settings keep this client's values. The returned client shares this
+// client's connections, and closing either one closes both. Handles and
+// sessions already opened keep their access token. It fails with a
+// [ValidationError] if accessToken is empty or not a valid HTTP header value.
+func (c *Client) WithAccessToken(accessToken string) (*Client, error) {
+	if err := validateAccessToken(accessToken); err != nil {
+		return nil, accountOp("with_access_token", true).fail(err, 0)
+	}
+	derived := *c
+	derived.accessToken = accessToken
+	derived.attachSubclients()
+	return &derived, nil
+}
+
 func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig, life *clientLifecycle) *http.Client {
 	return &http.Client{
 		Transport: userAgentRoundTripper{
