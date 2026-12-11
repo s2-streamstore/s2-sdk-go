@@ -17,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/s2-streamstore/s2-sdk-go/generated"
 	internalframing "github.com/s2-streamstore/s2-sdk-go/internal/framing"
+	"google.golang.org/protobuf/proto"
 )
 
 type basinHeaderRoundTripper struct {
@@ -225,9 +227,12 @@ func TestClientAdvertisesOnlyItsCompressionOnCallsWithoutAResponseBody(t *testin
 	}
 }
 
-func TestClient_CompressesJSONRequests(t *testing.T) {
+// spec: r1 C6
+func TestClient_UnaryRequestCompression(t *testing.T) {
 	var gotContentEncoding, gotAcceptEncoding string
 	var gotBody []byte
+	var respStatus int
+	var respBody []byte
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		gotContentEncoding = req.Header.Get("Content-Encoding")
 		gotAcceptEncoding = req.Header.Get("Accept-Encoding")
@@ -237,9 +242,9 @@ func TestClient_CompressesJSONRequests(t *testing.T) {
 			return nil, err
 		}
 		return &http.Response{
-			StatusCode: http.StatusCreated,
+			StatusCode: respStatus,
 			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(`{"name":"my-basin","scope":"aws:us-east-1","state":"active"}`)),
+			Body:       io.NopCloser(bytes.NewReader(respBody)),
 			Request:    req,
 		}, nil
 	})
@@ -247,15 +252,111 @@ func TestClient_CompressesJSONRequests(t *testing.T) {
 		HTTPClient:  &http.Client{Transport: rt},
 		Compression: CompressionZstd,
 	})
+	wantEncoding := CompressionZstd.ContentEncoding()
+
+	// JSON body smaller than 1 KiB stays uncompressed.
+	respStatus = http.StatusCreated
+	respBody = []byte(`{"name":"my-basin","scope":"aws:us-east-1","state":"active"}`)
 	if _, err := client.Basins.Create(context.Background(), CreateBasinArgs{Basin: "my-basin"}); err != nil {
 		t.Fatalf("create basin: %v", err)
 	}
-	if gotContentEncoding != "zstd" || gotAcceptEncoding != "zstd" {
-		t.Fatalf("expected Content-Encoding=zstd Accept-Encoding=zstd, got %q / %q", gotContentEncoding, gotAcceptEncoding)
+	if gotContentEncoding != "" || gotAcceptEncoding != wantEncoding {
+		t.Fatalf("small JSON: got Content-Encoding=%q Accept-Encoding=%q, want \"\" / %q", gotContentEncoding, gotAcceptEncoding, wantEncoding)
+	}
+	if !bytes.Contains(gotBody, []byte(`"my-basin"`)) {
+		t.Fatalf("small JSON: expected uncompressed body containing basin name, got %q", gotBody)
+	}
+
+	// JSON body of at least 1 KiB is compressed.
+	cidrs := make([]string, 32)
+	for i := range cidrs {
+		cidrs[i] = fmt.Sprintf("2001:0db8:0000:0000:0000:0000:0000:%04x/128", i)
+	}
+	respStatus = http.StatusCreated
+	respBody = []byte(`{"slug":"large-policy","nonce":"n1","created_at":"2026-01-01T00:00:00Z","policy":{"public_net":{"cidrs":["2001:db8::/32"]}}}`)
+	if _, err := client.NetworkPolicies.Create(context.Background(), CreateNetworkPolicyArgs{
+		Slug:   "large-policy",
+		Policy: NetworkPolicy{PublicNet: &PublicNetPolicy{Cidrs: cidrs}},
+	}); err != nil {
+		t.Fatalf("create network policy: %v", err)
+	}
+	if gotContentEncoding != wantEncoding || gotAcceptEncoding != wantEncoding {
+		t.Fatalf("large JSON: got Content-Encoding=%q Accept-Encoding=%q, want %q / %q", gotContentEncoding, gotAcceptEncoding, wantEncoding, wantEncoding)
 	}
 	decompressed, err := internalframing.Decompress(gotBody, internalframing.CompressionZstd)
-	if err != nil || !bytes.Contains(decompressed, []byte(`"my-basin"`)) {
-		t.Fatalf("expected valid zstd JSON body, err=%v body=%q", err, decompressed)
+	if err != nil || !bytes.Contains(decompressed, []byte(`"large-policy"`)) {
+		t.Fatalf("large JSON: expected valid zstd body, err=%v body=%q", err, decompressed)
+	}
+
+	ackBytes, err := proto.Marshal(&pb.AppendAck{
+		Start: &pb.StreamPosition{SeqNum: 0, Timestamp: 1},
+		End:   &pb.StreamPosition{SeqNum: 1, Timestamp: 1},
+		Tail:  &pb.StreamPosition{SeqNum: 1, Timestamp: 1},
+	})
+	if err != nil {
+		t.Fatalf("marshal ack: %v", err)
+	}
+	stream := client.Basin("my-basin").Stream("s")
+
+	// Protobuf body smaller than 1 KiB stays uncompressed.
+	respStatus = http.StatusOK
+	respBody = ackBytes
+	if _, err := stream.Append(context.Background(), &AppendInput{
+		Records: []AppendRecord{{Body: []byte("small")}},
+	}); err != nil {
+		t.Fatalf("small append: %v", err)
+	}
+	if gotContentEncoding != "" || gotAcceptEncoding != wantEncoding {
+		t.Fatalf("small proto: got Content-Encoding=%q Accept-Encoding=%q, want \"\" / %q", gotContentEncoding, gotAcceptEncoding, wantEncoding)
+	}
+	var smallProto pb.AppendInput
+	if err := proto.Unmarshal(gotBody, &smallProto); err != nil || len(smallProto.Records) != 1 || string(smallProto.Records[0].Body) != "small" {
+		t.Fatalf("small proto: expected uncompressed protobuf body, err=%v records=%v", err, smallProto.Records)
+	}
+
+	// Protobuf body of at least 1 KiB is compressed.
+	largePayload := bytes.Repeat([]byte("b"), 2*internalframing.CompressionThreshold)
+	respStatus = http.StatusOK
+	respBody = ackBytes
+	if _, err := stream.Append(context.Background(), &AppendInput{
+		Records: []AppendRecord{{Body: largePayload}},
+	}); err != nil {
+		t.Fatalf("large append: %v", err)
+	}
+	if gotContentEncoding != wantEncoding || gotAcceptEncoding != wantEncoding {
+		t.Fatalf("large proto: got Content-Encoding=%q Accept-Encoding=%q, want %q / %q", gotContentEncoding, gotAcceptEncoding, wantEncoding, wantEncoding)
+	}
+	decompressed, err = internalframing.Decompress(gotBody, internalframing.CompressionZstd)
+	if err != nil {
+		t.Fatalf("large proto: decompress: %v", err)
+	}
+	var largeProto pb.AppendInput
+	if err := proto.Unmarshal(decompressed, &largeProto); err != nil || len(largeProto.Records) != 1 || !bytes.Equal(largeProto.Records[0].Body, largePayload) {
+		t.Fatalf("large proto: expected valid zstd protobuf body, err=%v", err)
+	}
+
+	// Incompressible protobuf body of at least 1 KiB falls back to uncompressed.
+	incompressible := make([]byte, 2*internalframing.CompressionThreshold)
+	var x uint64 = 0x9e3779b97f4a7c15
+	for i := range incompressible {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		incompressible[i] = byte(x)
+	}
+	respStatus = http.StatusOK
+	respBody = ackBytes
+	if _, err := stream.Append(context.Background(), &AppendInput{
+		Records: []AppendRecord{{Body: incompressible}},
+	}); err != nil {
+		t.Fatalf("incompressible append: %v", err)
+	}
+	if gotContentEncoding != "" || gotAcceptEncoding != wantEncoding {
+		t.Fatalf("incompressible proto: got Content-Encoding=%q Accept-Encoding=%q, want \"\" / %q", gotContentEncoding, gotAcceptEncoding, wantEncoding)
+	}
+	var rawProto pb.AppendInput
+	if err := proto.Unmarshal(gotBody, &rawProto); err != nil || len(rawProto.Records) != 1 || !bytes.Equal(rawProto.Records[0].Body, incompressible) {
+		t.Fatalf("incompressible proto: expected uncompressed fallback body, err=%v", err)
 	}
 }
 
