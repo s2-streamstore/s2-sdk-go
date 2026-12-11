@@ -99,6 +99,23 @@ func (h *httpClient) requestWithHeaders(ctx context.Context, method, path string
 	return err
 }
 
+// compressRequestBody compresses a unary request body when compression is
+// enabled and the body is at least CompressionThreshold bytes, falling back to
+// uncompressed if compression does not reduce its size (spec C6).
+func compressRequestBody(data []byte, compression CompressionType) ([]byte, bool, error) {
+	if compression == CompressionNone || len(data) < internalframing.CompressionThreshold {
+		return data, false, nil
+	}
+	compressed, err := internalframing.Compress(data, compression)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(compressed) >= len(data) {
+		return data, false, nil
+	}
+	return compressed, true, nil
+}
+
 func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path string, body interface{}, result interface{}, extraHeaders map[string]string) (*responseMeta, error) {
 	logDebug(h.logger, "s2 http request",
 		"method", method,
@@ -114,12 +131,9 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		if err != nil {
 			return nil, newValidationError(fmt.Sprintf("cannot marshal request body: %v", err))
 		}
-		if h.compression != CompressionNone && len(jsonData) > 0 {
-			jsonData, err = internalframing.Compress(jsonData, h.compression)
-			if err != nil {
-				return nil, newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
-			}
-			compressedBody = true
+		jsonData, compressedBody, err = compressRequestBody(jsonData, h.compression)
+		if err != nil {
+			return nil, newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
 		}
 		reqBody = bytes.NewReader(jsonData)
 	}
@@ -265,12 +279,9 @@ func (h *httpClient) requestProto(
 			return newValidationError(fmt.Sprintf("cannot marshal proto body: %v", err))
 		}
 
-		if h.compression != CompressionNone && len(data) > 0 {
-			data, err = internalframing.Compress(data, h.compression)
-			if err != nil {
-				return newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
-			}
-			compressedBody = true
+		data, compressedBody, err = compressRequestBody(data, h.compression)
+		if err != nil {
+			return newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
 		}
 
 		reqBody = bytes.NewReader(data)

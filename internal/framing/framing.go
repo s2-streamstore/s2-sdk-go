@@ -305,7 +305,9 @@ func (fr *FrameReader) endErr() error {
 }
 
 const (
-	compressionThreshold = 1024
+	// CompressionThreshold is the minimum payload size in bytes before
+	// compression is applied to unary request bodies and s2s frames (spec C6).
+	CompressionThreshold = 1024
 )
 
 // MarshalProtoFrame encodes a regular protobuf frame.
@@ -343,7 +345,7 @@ func CreateFrameWithStatus(data []byte, terminal bool, compression CompressionTy
 	compressedData := data
 	actualCompression := CompressionNone
 
-	if !terminal && compression != CompressionNone && len(data) >= compressionThreshold {
+	if !terminal && compression != CompressionNone && len(data) >= CompressionThreshold {
 		// Fall back to uncompressed if compression fails, expands the payload,
 		// or pushes it past the s2s wire body limit (spec C6, s2s.md).
 		compressed, err := Compress(data, compression)
