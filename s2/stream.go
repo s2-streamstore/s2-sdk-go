@@ -323,6 +323,16 @@ func checkResponseEncoding(header http.Header, compression CompressionType) erro
 	return nil
 }
 
+// checkSessionResponseEncoding fails an s2s 200 OK response carrying a
+// Content-Encoding other than identity; s2s compresses per frame instead of
+// encoding the HTTP body (spec C6, T9, s2s.md).
+func checkSessionResponseEncoding(header http.Header, operation string) error {
+	if _, raw, ok := responseContentEncoding(header, CompressionNone); !ok {
+		return makeProtocolError(fmt.Errorf("unexpected Content-Encoding %q", raw), operation)
+	}
+	return nil
+}
+
 func decompressResponseBody(resp *http.Response, data []byte, compression CompressionType) ([]byte, error) {
 	if err := checkResponseEncoding(resp.Header, compression); err != nil {
 		return nil, err
