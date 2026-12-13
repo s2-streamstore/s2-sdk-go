@@ -593,6 +593,10 @@ func (r *streamReader) openAttempt() error {
 		_ = resp.Body.Close()
 		return fail(makeProtocolError(fmt.Errorf("expected status 200, got %d", resp.StatusCode), "read session"))
 	}
+	if err := checkSessionResponseEncoding(resp.Header, "read session"); err != nil {
+		_ = resp.Body.Close()
+		return fail(err)
+	}
 	if fired := stopTimer(); fired != nil {
 		// A timeout expired as the response began.
 		timeoutErr := timeoutError(traceCtx, fired, "read session request", requestTimeout, connectionTimeout)

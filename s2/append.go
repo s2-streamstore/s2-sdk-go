@@ -479,6 +479,13 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter er
 		p.reportError(err)
 		return
 	}
+	if err := checkSessionResponseEncoding(resp.Header, "append session"); err != nil {
+		resp.Body.Close()
+		p.recordTerminalError(err)
+		pipeWriter.CloseWithError(err)
+		p.reportError(err)
+		return
+	}
 	// The timer may have fired as the response began. It cancels the
 	// request, so this is a timeout, not a response to read. Its callback
 	// may not have canceled the request yet, so the cause comes from stop.

@@ -504,3 +504,168 @@ func TestUnaryResponseBoundsAndEmptyZstd(t *testing.T) {
 		}
 	})
 }
+
+// Streaming 200 OK responses use per-frame compression rather than HTTP
+// Content-Encoding: absent or identity headers succeed, while any other
+// Content-Encoding fails with ProtocolError on the first attempt under every
+// compression setting.
+//
+// spec: r1 C6, T9
+func TestSession200ResponseContentEncoding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	batchBytes, err := proto.Marshal(&pb.ReadBatch{
+		Records: []*pb.SequencedRecord{{SeqNum: 0, Body: []byte("x")}},
+		Tail:    &pb.StreamPosition{SeqNum: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readFrame := internalframing.CreateFrame(batchBytes, false, internalframing.CompressionNone)
+
+	ackBytes, err := proto.Marshal(&pb.AppendAck{
+		Start: &pb.StreamPosition{SeqNum: 0},
+		End:   &pb.StreamPosition{SeqNum: 1},
+		Tail:  &pb.StreamPosition{SeqNum: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ackFrame := internalframing.CreateFrame(ackBytes, false, internalframing.CompressionNone)
+
+	encodingCases := []struct {
+		name     string
+		values   []string
+		accepted bool
+	}{
+		{name: "absent", accepted: true},
+		{name: "identity", values: []string{"identity"}, accepted: true},
+		{name: "identity with spaces and caps", values: []string{" IDENTITY "}, accepted: true},
+		{name: "gzip", values: []string{"gzip"}, accepted: false},
+		{name: "zstd", values: []string{"zstd"}, accepted: false},
+		{name: "br", values: []string{"br"}, accepted: false},
+		{name: "multiple headers", values: []string{"identity", "gzip"}, accepted: false},
+	}
+
+	for _, comp := range []CompressionType{CompressionNone, CompressionGzip, CompressionZstd} {
+		t.Run(comp.AcceptEncoding(), func(t *testing.T) {
+			for _, tc := range encodingCases {
+				t.Run(tc.name, func(t *testing.T) {
+					makeHeader := func() http.Header {
+						h := http.Header{"Content-Type": {"s2s/proto"}}
+						for _, v := range tc.values {
+							h.Add("Content-Encoding", v)
+						}
+						return h
+					}
+					newStream := func(t *testing.T, respond func(*http.Request) *http.Response) (*StreamClient, *atomic.Int32) {
+						t.Helper()
+						var attempts atomic.Int32
+						rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+							attempts.Add(1)
+							return respond(req), nil
+						})
+						client := newTestClient(t, &ClientOptions{
+							Endpoints:   testEndpoints,
+							Compression: comp,
+							RetryConfig: &RetryConfig{
+								MaxAttempts:  new(3),
+								MinBaseDelay: new(time.Millisecond),
+								MaxBaseDelay: new(time.Millisecond),
+							},
+						})
+						client.streamingClient = &http.Client{Transport: rt}
+						return client.Basin("my-basin").Stream("s"), &attempts
+					}
+
+					t.Run("read session", func(t *testing.T) {
+						stream, attempts := newStream(t, func(req *http.Request) *http.Response {
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     makeHeader(),
+								Body:       io.NopCloser(bytes.NewReader(readFrame)),
+								Request:    req,
+							}
+						})
+						session, err := stream.ReadSession(ctx, &ReadOptions{Count: new(uint64(1))})
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer session.Close()
+
+						got := session.Next()
+						if !tc.accepted {
+							if got {
+								t.Fatal("unexpected record")
+							}
+							if !errors.As(session.Err(), new(*ProtocolError)) || attempts.Load() != 1 {
+								t.Fatalf("read session: attempts=%d err=%v, want 1 attempt with ProtocolError", attempts.Load(), session.Err())
+							}
+							return
+						}
+						if !got || session.Record().SeqNum != 0 || string(session.Record().Body) != "x" {
+							t.Fatalf("read session: got=%v rec=%+v err=%v, want record 0 %q", got, session.Record(), session.Err(), "x")
+						}
+						if session.Next() || session.Err() != nil || attempts.Load() != 1 {
+							t.Fatalf("read session end: attempts=%d err=%v, want 1 attempt and clean end", attempts.Load(), session.Err())
+						}
+					})
+
+					t.Run("append session", func(t *testing.T) {
+						var server sync.WaitGroup
+						t.Cleanup(server.Wait)
+						stream, attempts := newStream(t, func(req *http.Request) *http.Response {
+							// Read the submitted frame before replying so the batch is
+							// sent and receives the attempt's ProtocolError directly.
+							if _, err := internalframing.NewFrameReader(req.Body).ReadFrame(); err != nil {
+								return &http.Response{
+									StatusCode: http.StatusInternalServerError,
+									Header:     make(http.Header),
+									Body:       io.NopCloser(strings.NewReader(err.Error())),
+									Request:    req,
+								}
+							}
+							body, writer := io.Pipe()
+							server.Go(func() {
+								_, _ = writer.Write(ackFrame)
+								_, _ = io.Copy(io.Discard, req.Body)
+								<-req.Context().Done()
+								_ = writer.CloseWithError(req.Context().Err())
+							})
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     makeHeader(),
+								Body:       body,
+								Request:    req,
+							}
+						})
+						session, err := stream.AppendSession(ctx, nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer session.Close()
+
+						ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+						if err != nil {
+							t.Fatal(err)
+						}
+						got, err := ticket.Ack(ctx)
+						if !tc.accepted {
+							if !errors.As(err, new(*ProtocolError)) || attempts.Load() != 1 {
+								t.Fatalf("append session ack: attempts=%d err=%v, want 1 attempt with ProtocolError", attempts.Load(), err)
+							}
+							if closeErr := session.Close(); !errors.As(closeErr, new(*ProtocolError)) {
+								t.Fatalf("append session close: got %v, want ProtocolError", closeErr)
+							}
+							return
+						}
+						if err != nil || got.Start.SeqNum != 0 || got.End.SeqNum != 1 || got.Tail.SeqNum != 1 || attempts.Load() != 1 {
+							t.Fatalf("append session ack: attempts=%d got=%+v err=%v, want 1 attempt with ack [0,1)/1", attempts.Load(), got, err)
+						}
+					})
+				})
+			}
+		})
+	}
+}
