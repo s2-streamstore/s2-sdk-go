@@ -3,8 +3,10 @@ package s2
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -332,6 +334,74 @@ func TestCheckTailSendsStreamConfigButNotEncryptionKey(t *testing.T) {
 				if _, present := req.Header[http.CanonicalHeaderKey(s2EncryptionKeyHeader)]; present {
 					t.Errorf("request %d: sent the encryption key", i+1)
 				}
+			}
+		})
+	}
+}
+
+// spec: r1 C4
+func TestEncodeStreamConfigHeaderVisibleASCII(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config *StreamConfig
+		want   string
+	}{
+		{
+			name:   "empty omits unset fields",
+			config: &StreamConfig{},
+			want:   `{}`,
+		},
+		{
+			name: "printable ASCII stays unescaped",
+			config: &StreamConfig{
+				StorageClass: new(" !#$%&'()*+,-./09:<=>?@AZ[]^_`az{|}~"),
+				Timestamping: &TimestampingConfig{Mode: new(TimestampingModeClientPrefer)},
+			},
+			want: `{"storage_class":" !#$%&'()*+,-./09:<=>?@AZ[]^_` + "`" + `az{|}~","timestamping":{"mode":"client-prefer"}}`,
+		},
+		{
+			name: "BMP non-ASCII escapes as uXXXX",
+			config: &StreamConfig{
+				StorageClass: new("café 日本語"),
+				Timestamping: &TimestampingConfig{Mode: new(TimestampingMode("m\u0080\u009f\u2028\u2029"))},
+			},
+			want: `{"storage_class":"caf\u00e9 \u65e5\u672c\u8a9e","timestamping":{"mode":"m\u0080\u009f\u2028\u2029"}}`,
+		},
+		{
+			name: "astral characters use UTF-16 surrogate pairs",
+			config: &StreamConfig{
+				StorageClass: new("🚀𐐷\U00010000\U0010FFFF"),
+				Timestamping: &TimestampingConfig{Mode: new(TimestampingMode("mode-𝄞"))},
+			},
+			want: `{"storage_class":"\ud83d\ude80\ud801\udc37\ud800\udc00\udbff\udfff","timestamping":{"mode":"mode-\ud834\udd1e"}}`,
+		},
+		{
+			name: "control characters and DEL are escaped",
+			config: &StreamConfig{
+				StorageClass: new("a\x00\x07\b\t\n\x0c\r\x1f\x7fb"),
+			},
+			want: `{"storage_class":"a\u0000\u0007\b\t\n\f\r\u001f\u007fb"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := encodeStreamConfigHeader(tc.config)
+			if err != nil {
+				t.Fatalf("encodeStreamConfigHeader: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			for i := range len(got) {
+				if got[i] < 0x20 || got[i] > 0x7e {
+					t.Fatalf("byte %d (0x%02x) in %q is outside visible ASCII 0x20-0x7E", i, got[i], got)
+				}
+			}
+			var decoded StreamConfig
+			if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+				t.Fatalf("unmarshal %q: %v", got, err)
+			}
+			if !reflect.DeepEqual(&decoded, tc.config) {
+				t.Fatalf("round-trip mismatch: got %+v, want %+v", &decoded, tc.config)
 			}
 		})
 	}
