@@ -143,10 +143,23 @@ func TestStreamRetryConfigAppliesToEveryCallOnTheHandle(t *testing.T) {
 	}
 }
 
-// spec: r1 C2, C4, F2
+// spec: r1 C2, C4, C13, F2
 func TestStreamDerivedHandlesValidation(t *testing.T) {
-	basin := newTestClient(t, &ClientOptions{Endpoints: testEndpoints}).Basin("my-basin")
-	base, err := basin.StreamWithOptions("s", &StreamOptions{
+	var attempts atomic.Int32
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		attempts.Add(1)
+		return jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"retry"}`), nil
+	})
+	noDelay := new(time.Duration(0))
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		RetryConfig: &RetryConfig{MaxAttempts: new(3), MinBaseDelay: noDelay, MaxBaseDelay: noDelay},
+	})
+	defer client.Close()
+	client.httpClient = &http.Client{Transport: rt}
+	client.streamingClient = &http.Client{Transport: rt}
+
+	base, err := client.Basin("my-basin").StreamWithOptions("s", &StreamOptions{
 		RetryConfig: &RetryConfig{MaxAttempts: new(1)},
 	})
 	if err != nil {
@@ -180,10 +193,6 @@ func TestStreamDerivedHandlesValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WithStreamConfig(valid): %v", err)
 	}
-	if *withCfg.retry().MaxAttempts != 1 {
-		t.Fatalf("WithStreamConfig lost RetryConfig: got MaxAttempts=%d, want 1", *withCfg.retry().MaxAttempts)
-	}
-
 	key, err := NewEncryptionKey("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
 	if err != nil {
 		t.Fatal(err)
@@ -192,8 +201,21 @@ func TestStreamDerivedHandlesValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WithEncryptionKey(valid): %v", err)
 	}
-	if *withKey.retry().MaxAttempts != 1 {
-		t.Fatalf("WithEncryptionKey lost RetryConfig: got MaxAttempts=%d, want 1", *withKey.retry().MaxAttempts)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		name   string
+		stream *StreamClient
+	}{
+		{"WithStreamConfig", withCfg},
+		{"WithEncryptionKey", withKey},
+	} {
+		attempts.Store(0)
+		_, _ = tc.stream.CheckTail(ctx)
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("%s lost RetryConfig: got %d attempts, want 1", tc.name, got)
+		}
 	}
 }
 
@@ -352,13 +374,16 @@ func TestStreamDerivedHandlesHeadersAcrossOperations(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
 
 	input := &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}}
 	ops := []struct {
-		name         string
-		isCheckTail  bool
-		run          func(*testing.T, *StreamClient)
+		name        string
+		isCheckTail bool
+		run         func(*testing.T, *StreamClient)
 	}{
 		{
 			name:        "CheckTail",
@@ -392,13 +417,12 @@ func TestStreamDerivedHandlesHeadersAcrossOperations(t *testing.T) {
 				if err != nil {
 					t.Fatalf("AppendSession: %v", err)
 				}
+				defer session.Close()
 				ticket, err := session.Submit(ctx, input)
 				if err != nil {
-					_ = session.Close()
 					t.Fatalf("AppendSession.Submit: %v", err)
 				}
 				if _, err := ticket.Ack(ctx); err != nil {
-					_ = session.Close()
 					t.Fatalf("AppendSession.Ack: %v", err)
 				}
 				if err := session.Close(); err != nil {
@@ -413,12 +437,28 @@ func TestStreamDerivedHandlesHeadersAcrossOperations(t *testing.T) {
 				if err != nil {
 					t.Fatalf("ReadSession: %v", err)
 				}
+				defer session.Close()
 				if !session.Next() {
-					_ = session.Close()
 					t.Fatalf("ReadSession.Next: expected record, err=%v", session.Err())
 				}
 				if err := session.Close(); err != nil {
 					t.Fatalf("ReadSession.Close: %v", err)
+				}
+			},
+		},
+		{
+			name: "ReadBatchSession",
+			run: func(t *testing.T, s *StreamClient) {
+				session, err := s.ReadBatchSession(ctx, &ReadOptions{Count: new(uint64(1))})
+				if err != nil {
+					t.Fatalf("ReadBatchSession: %v", err)
+				}
+				defer session.Close()
+				if !session.Next() {
+					t.Fatalf("ReadBatchSession.Next: expected batch, err=%v", session.Err())
+				}
+				if err := session.Close(); err != nil {
+					t.Fatalf("ReadBatchSession.Close: %v", err)
 				}
 			},
 		},
@@ -429,13 +469,12 @@ func TestStreamDerivedHandlesHeadersAcrossOperations(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Producer: %v", err)
 				}
+				defer producer.Close()
 				ticket, err := producer.Submit(ctx, AppendRecord{Body: []byte("x")})
 				if err != nil {
-					_ = producer.Close()
 					t.Fatalf("Producer.Submit: %v", err)
 				}
 				if _, err := ticket.Ack(ctx); err != nil {
-					_ = producer.Close()
 					t.Fatalf("Producer.Ack: %v", err)
 				}
 				if err := producer.Close(); err != nil {
@@ -462,6 +501,7 @@ func TestStreamDerivedHandlesHeadersAcrossOperations(t *testing.T) {
 		t.Run(h.name, func(t *testing.T) {
 			for _, op := range ops {
 				t.Run(op.name, func(t *testing.T) {
+					t.Cleanup(wg.Wait)
 					mu.Lock()
 					captured = captured[:0]
 					mu.Unlock()

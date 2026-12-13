@@ -104,12 +104,11 @@ func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*
 }
 
 // WithStreamConfig returns a stream handle that sends config in the
-// s2-stream-config header on every append, read, session, and check-tail call,
-// replacing this handle's stream configuration. Pass nil to clear the stream
-// configuration so the header is omitted. Other settings, including the
-// encryption key and retry configuration, keep this handle's values, and this
-// handle and sessions already opened on it are unchanged. It fails with a
-// [ValidationError] if config is invalid.
+// s2-stream-config header on every append, read, and check-tail call,
+// including sessions. It replaces this handle's stream configuration; pass nil
+// to omit the header. Other settings keep this handle's values, and sessions
+// already opened keep their configuration. It fails with a [ValidationError]
+// if config is invalid.
 func (s *StreamClient) WithStreamConfig(config *StreamConfig) (*StreamClient, error) {
 	cloned := cloneStreamConfigPtr(config)
 	if err := validateStreamConfig(cloned); err != nil {
@@ -121,12 +120,11 @@ func (s *StreamClient) WithStreamConfig(config *StreamConfig) (*StreamClient, er
 }
 
 // WithEncryptionKey returns a stream handle that sends key in the
-// s2-encryption-key header on every append, read, and session call, replacing
-// this handle's encryption key. Pass nil to clear the encryption key so the
-// header is omitted. Other settings, including the stream configuration and
-// retry configuration, keep this handle's values, and this handle and sessions
-// already opened on it are unchanged. It fails with a [ValidationError] if key
-// is a non-nil zero [EncryptionKey].
+// s2-encryption-key header on every append and read call, including sessions
+// (not check-tail). It replaces this handle's encryption key; pass nil to
+// omit the header. Other settings keep this handle's values, and sessions
+// already opened keep their encryption key. It fails with a [ValidationError]
+// if key is a non-nil zero [EncryptionKey].
 func (s *StreamClient) WithEncryptionKey(key *EncryptionKey) (*StreamClient, error) {
 	cloned := cloneEncryptionKeyPtr(key)
 	if err := validateStreamEncryptionKey(cloned); err != nil {
@@ -184,9 +182,9 @@ func (s *StreamClient) Name() StreamName {
 const s2StreamConfigHeader = "s2-stream-config"
 
 // encodeStreamConfigHeader encodes config as compact visible-ASCII JSON for
-// the s2-stream-config header, escaping every character outside 0x20-0x7E as
-// \uXXXX (using UTF-16 surrogate pairs above the BMP) so the server's HTTP
-// header parser accepts it (spec C4).
+// the s2-stream-config header, escaping characters outside 0x20-0x7E as
+// \uXXXX (using UTF-16 surrogate pairs above U+FFFF) so the server accepts
+// the header value (spec C4).
 func encodeStreamConfigHeader(config *StreamConfig) (string, error) {
 	if config == nil {
 		return "", nil
