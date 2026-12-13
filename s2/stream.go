@@ -103,12 +103,15 @@ func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*
 	return derived, nil
 }
 
-// WithStreamConfig returns a stream handle that sends config in the
-// s2-stream-config header on every append, read, and check-tail call,
-// including sessions. It replaces this handle's stream configuration; pass nil
-// to omit the header. Other settings keep this handle's values, and sessions
-// already opened keep their configuration. It fails with a [ValidationError]
-// if config is invalid.
+// WithStreamConfig returns a stream handle configured with a create-on-first-use
+// [StreamConfig] sent on every append, read, check-tail, and session opened from
+// it. Unset fields inherit the basin's default stream configuration, and the
+// server ignores the configuration if the stream already exists.
+//
+// Pass nil to clear the stream configuration so no configuration is sent. Other
+// settings keep this handle's values; this handle and sessions already opened
+// are unaffected. It fails with a [ValidationError] if config is invalid, such
+// as containing an invalid or unrecognized [RetentionPolicy].
 func (s *StreamClient) WithStreamConfig(config *StreamConfig) (*StreamClient, error) {
 	cloned := cloneStreamConfigPtr(config)
 	if err := validateStreamConfig(cloned); err != nil {
@@ -119,12 +122,13 @@ func (s *StreamClient) WithStreamConfig(config *StreamConfig) (*StreamClient, er
 	return &derived, nil
 }
 
-// WithEncryptionKey returns a stream handle that sends key in the
-// s2-encryption-key header on every append and read call, including sessions
-// (not check-tail). It replaces this handle's encryption key; pass nil to
-// omit the header. Other settings keep this handle's values, and sessions
-// already opened keep their encryption key. It fails with a [ValidationError]
-// if key is a non-nil zero [EncryptionKey].
+// WithEncryptionKey returns a stream handle configured with an [EncryptionKey]
+// for append, read, and session calls opened from it. [StreamClient.CheckTail]
+// never sends an encryption key.
+//
+// Pass nil to clear the encryption key so no key is sent. Other settings keep
+// this handle's values; this handle and sessions already opened are unaffected.
+// It fails with a [ValidationError] if key is a non-nil zero [EncryptionKey].
 func (s *StreamClient) WithEncryptionKey(key *EncryptionKey) (*StreamClient, error) {
 	cloned := cloneEncryptionKeyPtr(key)
 	if err := validateStreamEncryptionKey(cloned); err != nil {
