@@ -359,26 +359,24 @@ func (r *AppendSession) Flush(ctx context.Context) error {
 // session's failure, if any. Every call returns the same result.
 func (r *AppendSession) Close() error {
 	r.closeOnce.Do(func() {
-		r.closing.Store(true)
-		r.capacity.Close()
-		// With nothing pending the session is closed at once, never closing.
-		// Enqueues check closing under inflightMu, so none can slip in after
-		// this check.
+		// Transition to closing or closed atomically under inflightMu and
+		// stateMu: with nothing pending the session is closed at once, never
+		// closing, and enqueues check closing under inflightMu so none can
+		// slip in after this check (spec A8a, A9).
 		r.inflightMu.Lock()
+		r.stateMu.Lock()
 		if len(r.inflightQueue) == 0 {
-			r.stateMu.Lock()
 			r.closedMu.Lock()
 			r.closed = true
 			r.closedMu.Unlock()
-			r.stateMu.Unlock()
 		}
-		r.inflightMu.Unlock()
-
+		r.closing.Store(true)
+		r.stateMu.Unlock()
 		// A session that accepted nothing never started its pump.
 		neverStarted := false
-		r.inflightMu.Lock()
 		r.pumpOnce.Do(func() { neverStarted = true })
 		r.inflightMu.Unlock()
+		r.capacity.Close()
 		if neverStarted {
 			r.signalCloseDone()
 			if r.releaseClient != nil {
@@ -478,8 +476,8 @@ func (r *AppendSession) State() AppendSessionState {
 	if r.lastAckedPosition != nil {
 		state.LastAck = new(*r.lastAckedPosition)
 	}
-	// Every write of closed and failure holds stateMu, together with zeroing
-	// the unacked counts, so they are read here with them.
+	// Every write of closing, closed, and failure holds stateMu, together
+	// with zeroing the unacked counts, so they are read here with them.
 	switch {
 	case r.closed && r.failure != nil:
 		state.Status, state.Failure = AppendSessionStatusFailed, r.failure
@@ -1602,8 +1600,8 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 		}
 	}
 	r.closedMu.Unlock()
-	r.stateMu.Unlock()
 	r.closing.Store(true)
+	r.stateMu.Unlock()
 	if firstClose {
 		r.capacity.Close()
 	}
