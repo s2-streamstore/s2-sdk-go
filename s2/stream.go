@@ -1,6 +1,7 @@
 package s2
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"google.golang.org/protobuf/proto"
 
@@ -21,7 +23,9 @@ import (
 )
 
 // StreamClient is a handle for one stream in a basin. Get one from
-// [BasinClient.Stream] or [BasinClient.StreamWithOptions].
+// [BasinClient.Stream] or [BasinClient.StreamWithOptions], or derive one with
+// [StreamClient.WithStreamConfig], [StreamClient.WithEncryptionKey], or
+// [StreamClient.WithRetryConfig].
 type StreamClient struct {
 	name          StreamName
 	basinClient   *BasinClient
@@ -80,21 +84,57 @@ func (b *BasinClient) StreamWithOptions(name StreamName, opts *StreamOptions) (*
 	if opts == nil {
 		return s, nil
 	}
-	if opts.EncryptionKey != nil {
-		if opts.EncryptionKey.isZero() {
-			return nil, op.fail(newValidationError("stream encryption key cannot be empty; use s2.NewEncryptionKey or s2.NewEncryptionKeyFromBytes"), 0)
-		}
-		s.encryptionKey = cloneEncryptionKeyPtr(opts.EncryptionKey)
-	}
-	if err := validateStreamConfig(opts.StreamConfig); err != nil {
+	clonedKey := cloneEncryptionKeyPtr(opts.EncryptionKey)
+	if err := validateStreamEncryptionKey(clonedKey); err != nil {
 		return nil, op.fail(err, 0)
 	}
-	s.streamConfig = cloneStreamConfigPtr(opts.StreamConfig)
+	s.encryptionKey = clonedKey
+
+	clonedConfig := cloneStreamConfigPtr(opts.StreamConfig)
+	if err := validateStreamConfig(clonedConfig); err != nil {
+		return nil, op.fail(err, 0)
+	}
+	s.streamConfig = clonedConfig
+
 	derived, err := s.withRetryConfig(opts.RetryConfig)
 	if err != nil {
 		return nil, op.fail(err, 0)
 	}
 	return derived, nil
+}
+
+// WithStreamConfig returns a stream handle that sends config in the
+// s2-stream-config header on every append, read, session, and check-tail call,
+// replacing this handle's stream configuration. Pass nil to clear the stream
+// configuration so the header is omitted. Other settings, including the
+// encryption key and retry configuration, keep this handle's values, and this
+// handle and sessions already opened on it are unchanged. It fails with a
+// [ValidationError] if config is invalid.
+func (s *StreamClient) WithStreamConfig(config *StreamConfig) (*StreamClient, error) {
+	cloned := cloneStreamConfigPtr(config)
+	if err := validateStreamConfig(cloned); err != nil {
+		return nil, streamOp("with_stream_config", BasinName(s.basinClient.name), s.name, true).fail(err, 0)
+	}
+	derived := *s
+	derived.streamConfig = cloned
+	return &derived, nil
+}
+
+// WithEncryptionKey returns a stream handle that sends key in the
+// s2-encryption-key header on every append, read, and session call, replacing
+// this handle's encryption key. Pass nil to clear the encryption key so the
+// header is omitted. Other settings, including the stream configuration and
+// retry configuration, keep this handle's values, and this handle and sessions
+// already opened on it are unchanged. It fails with a [ValidationError] if key
+// is a non-nil zero [EncryptionKey].
+func (s *StreamClient) WithEncryptionKey(key *EncryptionKey) (*StreamClient, error) {
+	cloned := cloneEncryptionKeyPtr(key)
+	if err := validateStreamEncryptionKey(cloned); err != nil {
+		return nil, streamOp("with_encryption_key", BasinName(s.basinClient.name), s.name, true).fail(err, 0)
+	}
+	derived := *s
+	derived.encryptionKey = cloned
+	return &derived, nil
 }
 
 // WithRetryConfig returns a stream handle that retries with config. Settings
@@ -143,17 +183,76 @@ func (s *StreamClient) Name() StreamName {
 
 const s2StreamConfigHeader = "s2-stream-config"
 
+// encodeStreamConfigHeader encodes config as compact visible-ASCII JSON for
+// the s2-stream-config header, escaping every character outside 0x20-0x7E as
+// \uXXXX (using UTF-16 surrogate pairs above the BMP) so the server's HTTP
+// header parser accepts it (spec C4).
+func encodeStreamConfigHeader(config *StreamConfig) (string, error) {
+	if config == nil {
+		return "", nil
+	}
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(config); err != nil {
+		var validationErr *ValidationError
+		if errors.As(err, &validationErr) {
+			return "", validationErr
+		}
+		return "", newValidationError(fmt.Sprintf("cannot marshal stream config: %v", err))
+	}
+	encoded := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
+	return escapeNonVisibleASCII(encoded), nil
+}
+
+func escapeNonVisibleASCII(data []byte) string {
+	allVisibleASCII := true
+	for _, b := range data {
+		if b < 0x20 || b > 0x7e {
+			allVisibleASCII = false
+			break
+		}
+	}
+	if allVisibleASCII {
+		return string(data)
+	}
+
+	var b strings.Builder
+	b.Grow(len(data))
+	for _, r := range string(data) {
+		if r >= 0x20 && r <= 0x7e {
+			b.WriteByte(byte(r))
+			continue
+		}
+		if r <= 0xffff {
+			fmt.Fprintf(&b, "\\u%04x", r)
+			continue
+		}
+		r1, r2 := utf16.EncodeRune(r)
+		fmt.Fprintf(&b, "\\u%04x\\u%04x", r1, r2)
+	}
+	return b.String()
+}
+
 func setStreamConfigHeader(headers http.Header, config *StreamConfig) error {
 	if config == nil {
 		return nil
 	}
 
-	encoded, err := marshalRequestJSON(config, "stream config")
+	encoded, err := encodeStreamConfigHeader(config)
 	if err != nil {
 		return err
 	}
 
-	headers.Set(s2StreamConfigHeader, string(encoded))
+	headers.Set(s2StreamConfigHeader, encoded)
+	return nil
+}
+
+func validateStreamEncryptionKey(key *EncryptionKey) error {
+	if key != nil && key.isZero() {
+		return newValidationError("stream encryption key cannot be empty; use s2.NewEncryptionKey or s2.NewEncryptionKeyFromBytes")
+	}
 	return nil
 }
 
@@ -163,7 +262,7 @@ func validateStreamConfig(config *StreamConfig) error {
 	if config == nil {
 		return nil
 	}
-	_, err := marshalRequestJSON(config, "stream config")
+	_, err := encodeStreamConfigHeader(config)
 	return err
 }
 
@@ -186,11 +285,11 @@ func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 	// The stream config applies if the call creates the stream (spec C4).
 	var headers map[string]string
 	if s.streamConfig != nil {
-		encoded, err := marshalRequestJSON(s.streamConfig, "stream config")
+		encoded, err := encodeStreamConfigHeader(s.streamConfig)
 		if err != nil {
 			return StreamPosition{}, op.fail(err, 0)
 		}
-		headers = map[string]string{s2StreamConfigHeader: string(encoded)}
+		headers = map[string]string{s2StreamConfigHeader: encoded}
 	}
 
 	return withRetries(ctx, op, s.retry(), s.logger, func(ctx context.Context) (StreamPosition, error) {

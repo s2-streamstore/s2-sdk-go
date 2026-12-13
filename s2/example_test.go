@@ -443,6 +443,47 @@ func ExampleBasinClient_StreamWithOptions() {
 	_ = stream
 }
 
+func ExampleStreamClient_WithStreamConfig() {
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
+
+	base := client.Basin("my-basin").Stream("my-stream")
+	// Derive a handle with a create-on-first-use stream configuration; base is unchanged.
+	configured, err := base.WithStreamConfig(&s2.StreamConfig{
+		RetentionPolicy: &s2.RetentionPolicy{Age: new(uint64(3600))},
+	})
+	if err != nil {
+		log.Fatalf("with stream config: %v", err)
+	}
+	// Pass nil to derive a handle that omits s2-stream-config.
+	cleared, err := configured.WithStreamConfig(nil)
+	if err != nil {
+		log.Fatalf("clear stream config: %v", err)
+	}
+	_, _ = configured, cleared
+}
+
+func ExampleStreamClient_WithEncryptionKey() {
+	client, err := s2.New("your-access-token", nil)
+	if err != nil {
+		log.Fatalf("create client: %v", err)
+	}
+
+	key, err := s2.NewEncryptionKey("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=")
+	if err != nil {
+		log.Fatalf("new encryption key: %v", err)
+	}
+
+	base := client.Basin("my-basin").Stream("my-stream")
+	encrypted, err := base.WithEncryptionKey(&key)
+	if err != nil {
+		log.Fatalf("with encryption key: %v", err)
+	}
+	_ = encrypted
+}
+
 func ExampleStreamClient_Append() {
 	client, err := s2.New("your-access-token", nil)
 	if err != nil {
