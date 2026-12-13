@@ -1078,3 +1078,95 @@ func closesOnFinalAck(t *testing.T, producer, advise bool) {
 		t.Fatalf("Close: %v", closeErr)
 	}
 }
+
+// Closing an idle AppendSession transitions directly from Open to Closed and
+// never exposes Closing.
+//
+// spec: r1 A8a, A9
+func TestAppendSessionIdleCloseNeverExposesClosing(t *testing.T) {
+	for _, afterAck := range []bool{false, true} {
+		name := "unused"
+		if afterAck {
+			name = "after ack"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			retryCfg := &RetryConfig{MaxAttempts: new(1)}
+			stream := newTestStreamClientForAppend(retryCfg)
+			written := make(chan struct{}, 2)
+			transports := make(chan *transportAppendSession, 1)
+			stream.appendSessionFactory = func(context.Context) (*transportAppendSession, error) {
+				transport := newTransportSession(stream, &signalWriteCloser{signal: written})
+				transports <- transport
+				return transport, nil
+			}
+			session, err := withRetry(t, stream, retryCfg).AppendSession(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ack := AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+			if afterAck {
+				ticket, err := session.Submit(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-written
+				(<-transports).acksCh <- &ack
+				if _, err := ticket.Ack(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			stop := make(chan struct{})
+			tornCh := make(chan AppendSessionState, 1)
+			var watcher sync.WaitGroup
+			watcher.Go(func() {
+				for {
+					if s := session.State(); s.Status == AppendSessionStatusClosing {
+						tornCh <- s
+						return
+					}
+					select {
+					case <-stop:
+						return
+					default:
+					}
+				}
+			})
+
+			// Hold inflightMu while Close starts so any write to closing before
+			// acquiring inflightMu and stateMu is observed by the watcher.
+			session.inflightMu.Lock()
+			closeErrCh := make(chan error, 1)
+			go func() { closeErrCh <- session.Close() }()
+			time.Sleep(5 * time.Millisecond)
+			session.inflightMu.Unlock()
+
+			closeErr := <-closeErrCh
+			close(stop)
+			watcher.Wait()
+
+			select {
+			case torn := <-tornCh:
+				t.Fatalf("idle Close exposed Closing state: %+v", torn)
+			default:
+			}
+			if closeErr != nil {
+				t.Fatalf("Close = %v, want nil", closeErr)
+			}
+			got := session.State()
+			wantAcked := uint64(0)
+			if afterAck {
+				wantAcked = 1
+			}
+			if got.Status != AppendSessionStatusClosed || got.Failure != nil ||
+				got.UnackedBatches != 0 || got.UnackedBytes != 0 || got.AckedBatches != wantAcked {
+				t.Fatalf("final State = %+v, want closed with %d acked batches", got, wantAcked)
+			}
+			if afterAck && (got.LastAck == nil || *got.LastAck != ack) {
+				t.Fatalf("final LastAck = %+v, want %+v", got.LastAck, ack)
+			}
+		})
+	}
+}

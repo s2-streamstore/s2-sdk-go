@@ -627,3 +627,190 @@ func TestProducerSendsAFullBatchWithoutATimer(t *testing.T) {
 	nextWrite()
 	nextWrite()
 }
+
+// When a partial batch fails to enqueue after the session fails, State does
+// not transition to Failed until earlier acked batches have settled, so
+// AckedRecords and LastAck never change after Failed is observed.
+//
+// spec: r1 A9
+func TestProducerStateDoesNotMutateAfterFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: new(2)})
+
+	timers := make(chan func(), 2)
+	producer.mu.Lock()
+	producer.afterFunc = func(_ time.Duration, f func()) *time.Timer {
+		timers <- f
+		return time.NewTimer(time.Hour)
+	}
+	producer.mu.Unlock()
+
+	// Fill and send b0, then hold its settleSent before it acquires p.mu so
+	// b0 is acked on the session before Producer counts it.
+	b0Tickets := submitRecords(t, ctx, producer, 2)
+	<-timers // b0's linger timer was stopped when the second record filled it.
+	transport := nextWrite()
+	gate := make(chan struct{})
+	var openGate sync.Once
+	releaseGate := func() { openGate.Do(func() { close(gate) }) }
+	defer releaseGate()
+	producer.mu.Lock()
+	producer.lastSent.prev = &producerBatch{done: gate}
+	producer.mu.Unlock()
+
+	// Keep b1 lingering in partial.
+	b1Tickets := submitRecords(t, ctx, producer, 1)
+	fireTimer := <-timers
+
+	// Ack b0 and fail the session while b0's settleSent is still paused.
+	ack0 := ackRange(0, 2)
+	transport.acksCh <- ack0
+	for producer.session.State().AckedBatches != 1 {
+		if ctx.Err() != nil {
+			t.Fatal("session did not process b0 ack")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	wantErr := makeProtocolError(errors.New("bad frame"), "test")
+	transport.errorsCh <- wantErr
+	for producer.session.State().Status != AppendSessionStatusFailed {
+		if ctx.Err() != nil {
+			t.Fatal("session did not fail")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Firing b1's timer runs sendLocked against the failed session while b0
+	// is still settling.
+	fireTimer()
+	if before := producer.State(); before.Status != AppendSessionStatusOpen {
+		t.Fatalf("State before earlier ack settled = %+v, want open", before)
+	}
+
+	releaseGate()
+
+	for i, ticket := range b0Tickets {
+		ack, err := ticket.Ack(ctx)
+		if err != nil {
+			t.Fatalf("b0 record %d: %v", i, err)
+		}
+		if ack.SeqNum != uint64(i) || ack.Batch != *ack0 {
+			t.Fatalf("b0 record %d: got %+v, want seq %d batch %+v", i, ack, i, *ack0)
+		}
+	}
+	_, err := b1Tickets[0].Ack(ctx)
+	var closedErr *SessionClosedError
+	var protoErr *ProtocolError
+	if !errors.As(err, &closedErr) || !errors.As(closedErr.Failure(), &protoErr) || protoErr.Message != wantErr.Message {
+		t.Fatalf("b1 record: got %T (%v), want SessionClosedError wrapping %v", err, err, wantErr)
+	}
+	if closeErr := producer.Close(); !errors.As(closeErr, &protoErr) || protoErr.Message != wantErr.Message {
+		t.Fatalf("Close = %v, want %v", closeErr, wantErr)
+	}
+	after := producer.State()
+	if after.Status != AppendSessionStatusFailed || !errors.As(after.Failure, &protoErr) || protoErr.Message != wantErr.Message ||
+		after.UnackedRecords != 0 || after.UnackedBytes != 0 ||
+		after.AckedRecords != 2 || after.LastAck == nil || *after.LastAck != *ack0 {
+		t.Fatalf("final State = %+v, want failed with 2 acked records and LastAck %+v", after, *ack0)
+	}
+}
+
+// Closing an idle Producer whose session has already failed transitions
+// directly to Failed and never exposes Closing.
+//
+// spec: r1 A8a, A9
+func TestProducerIdleCloseAfterSessionFailureNeverExposesClosing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	producer, nextWrite := newTestProducer(t, ctx, &ProducerOptions{MaxBatchRecords: new(1)})
+
+	ticket := submitRecords(t, ctx, producer, 1)[0]
+	transport := nextWrite()
+	ack0 := ackRange(0, 1)
+	transport.acksCh <- ack0
+	if _, err := ticket.Ack(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pause afterClose so the session records its failure before the
+	// Producer observes it.
+	hookGate := make(chan struct{})
+	hookDone := make(chan struct{})
+	var releaseHook sync.Once
+	unblockHook := func() { releaseHook.Do(func() { close(hookGate) }) }
+	defer unblockHook()
+	producer.session.closeHookMu.Lock()
+	origHook := producer.session.closeHook
+	producer.session.closeHook = func() {
+		defer close(hookDone)
+		<-hookGate
+		origHook()
+	}
+	producer.session.closeHookMu.Unlock()
+
+	wantErr := makeProtocolError(errors.New("bad frame"), "test")
+	transport.errorsCh <- wantErr
+	for producer.session.State().Status != AppendSessionStatusFailed {
+		if ctx.Err() != nil {
+			t.Fatal("session did not fail")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	defer func() {
+		unblockHook()
+		<-hookDone
+	}()
+
+	// Hold session.inflightMu so Producer.Close pauses in session.Close
+	// right after its first mu critical section.
+	producer.session.inflightMu.Lock()
+	unlocked := false
+	unlockInflight := func() {
+		if !unlocked {
+			unlocked = true
+			producer.session.inflightMu.Unlock()
+		}
+	}
+
+	closeErrCh := make(chan error, 1)
+	go func() { closeErrCh <- producer.Close() }()
+	defer func() {
+		unlockInflight()
+		<-closeErrCh
+	}()
+
+	var observed ProducerState
+	for {
+		observed = producer.State()
+		if observed.Status != AppendSessionStatusOpen {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("Producer.Close did not update State")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	unlockInflight()
+	unblockHook()
+	closeErr := <-closeErrCh
+	// Re-fill closeErrCh so the deferred drain completes immediately.
+	closeErrCh <- closeErr
+
+	var protoErr *ProtocolError
+	if observed.Status != AppendSessionStatusFailed || !errors.As(observed.Failure, &protoErr) || protoErr.Message != wantErr.Message ||
+		observed.UnackedRecords != 0 || observed.UnackedBytes != 0 ||
+		observed.AckedRecords != 1 || observed.LastAck == nil || *observed.LastAck != *ack0 {
+		t.Fatalf("State during idle Close after session failure = %+v, want failed with %v", observed, wantErr)
+	}
+	if !errors.As(closeErr, &protoErr) || protoErr.Message != wantErr.Message {
+		t.Fatalf("Close = %v, want %v", closeErr, wantErr)
+	}
+	final := producer.State()
+	if final.Status != AppendSessionStatusFailed || !errors.As(final.Failure, &protoErr) || protoErr.Message != wantErr.Message ||
+		final.UnackedRecords != 0 || final.UnackedBytes != 0 ||
+		final.AckedRecords != 1 || final.LastAck == nil || *final.LastAck != *ack0 {
+		t.Fatalf("final State = %+v, want failed with %v", final, wantErr)
+	}
+}
