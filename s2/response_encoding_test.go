@@ -576,6 +576,7 @@ func TestSession200ResponseContentEncoding(t *testing.T) {
 							},
 						})
 						client.streamingClient = &http.Client{Transport: rt}
+						t.Cleanup(func() { _ = client.Close() })
 						return client.Basin("my-basin").Stream("s"), &attempts
 					}
 
@@ -628,6 +629,10 @@ func TestSession200ResponseContentEncoding(t *testing.T) {
 							}
 							body, writer := io.Pipe()
 							server.Go(func() {
+								stop := context.AfterFunc(req.Context(), func() {
+									_ = writer.CloseWithError(req.Context().Err())
+								})
+								defer stop()
 								_, _ = writer.Write(ackFrame)
 								_, _ = io.Copy(io.Discard, req.Body)
 								<-req.Context().Done()
@@ -650,18 +655,16 @@ func TestSession200ResponseContentEncoding(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						got, err := ticket.Ack(ctx)
+						got, ackErr := ticket.Ack(ctx)
+						closeErr := session.Close()
 						if !tc.accepted {
-							if !errors.As(err, new(*ProtocolError)) || attempts.Load() != 1 {
-								t.Fatalf("append session ack: attempts=%d err=%v, want 1 attempt with ProtocolError", attempts.Load(), err)
-							}
-							if closeErr := session.Close(); !errors.As(closeErr, new(*ProtocolError)) {
-								t.Fatalf("append session close: got %v, want ProtocolError", closeErr)
+							if !errors.As(ackErr, new(*ProtocolError)) || !errors.As(closeErr, new(*ProtocolError)) || attempts.Load() != 1 {
+								t.Fatalf("append session: attempts=%d ackErr=%v closeErr=%v, want 1 attempt with ProtocolError", attempts.Load(), ackErr, closeErr)
 							}
 							return
 						}
-						if err != nil || got.Start.SeqNum != 0 || got.End.SeqNum != 1 || got.Tail.SeqNum != 1 || attempts.Load() != 1 {
-							t.Fatalf("append session ack: attempts=%d got=%+v err=%v, want 1 attempt with ack [0,1)/1", attempts.Load(), got, err)
+						if ackErr != nil || closeErr != nil || got.Start.SeqNum != 0 || got.End.SeqNum != 1 || got.Tail.SeqNum != 1 || attempts.Load() != 1 {
+							t.Fatalf("append session: attempts=%d got=%+v ackErr=%v closeErr=%v, want 1 attempt with ack [0,1)/1 and clean close", attempts.Load(), got, ackErr, closeErr)
 						}
 					})
 				})
