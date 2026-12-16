@@ -129,6 +129,8 @@ const (
 	ErrorCodeTransactionConflict ErrorCode = "transaction_conflict"
 	// The service is temporarily unavailable or busy (HTTP 503).
 	ErrorCodeUnavailable ErrorCode = "unavailable"
+	// The request was not processed due to a temporary server condition and had no side effects (HTTP 503).
+	ErrorCodeUnprocessed ErrorCode = "unprocessed"
 	// The server timed out waiting for internal or upstream processing to complete (HTTP 504).
 	ErrorCodeUpstreamTimeout ErrorCode = "upstream_timeout"
 )
@@ -166,6 +168,7 @@ var errorCodes = map[ErrorCode]errorCodeInfo{
 	ErrorCodeStreamNotFound:        {404, false, true},
 	ErrorCodeTransactionConflict:   {409, true, true},
 	ErrorCodeUnavailable:           {503, true, false},
+	ErrorCodeUnprocessed:           {503, true, true},
 	ErrorCodeUpstreamTimeout:       {504, true, false},
 }
 
