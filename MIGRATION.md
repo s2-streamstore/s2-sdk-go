@@ -93,7 +93,6 @@ if err != nil {
 - If you don't set `ClientOptions.HTTPClient`, unary calls now use the same connections as sessions:
   - Changes you make to `http.DefaultTransport` no longer apply to the SDK. Set `ClientOptions.HTTPClient` instead.
   - Requests use HTTP/2. If you connect to a plain `http://` endpoint that only supports HTTP/1.1, requests to it will fail. s2-lite supports HTTP/2.
-  - `HTTPS_PROXY` and `HTTP_PROXY` are ignored. Sessions always connect directly and do not use proxy settings from `ClientOptions.HTTPClient`.
 
 ### Read sessions
 

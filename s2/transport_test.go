@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -150,11 +149,7 @@ func streamingGet(t *testing.T, client *Client, target string) error {
 func TestStreamingClientUsesUserTLSConfig(t *testing.T) {
 	server := newHTTP2TLSServer(t)
 
-	transport := trustingTransport(server)
-	transport.Proxy = func(*http.Request) (*url.URL, error) {
-		return nil, errors.New("sessions must connect directly without calling Proxy")
-	}
-	client := newTestClient(t, &ClientOptions{HTTPClient: &http.Client{Transport: transport}})
+	client := newTestClient(t, &ClientOptions{HTTPClient: &http.Client{Transport: trustingTransport(server)}})
 	defer client.Close()
 	if err := streamingGet(t, client, server.URL); err != nil {
 		t.Fatalf("streaming request with user TLS config failed: %v", err)

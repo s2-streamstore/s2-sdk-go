@@ -44,10 +44,10 @@ type ClientOptions struct {
 	// HTTP client used for unary requests. RequestTimeout and
 	// ConnectionTimeout still apply to each unary request, and so does the
 	// client's own Timeout, if set. Sessions connect directly, reusing its
-	// transport's TLS settings but not its proxy settings or Timeout.
+	// transport's TLS settings but not its Timeout.
 	// If nil, unary calls share the SDK's HTTP/2 connection pool with
 	// sessions, which connects directly and doesn't use
-	// http.DefaultTransport or proxy environment variables.
+	// http.DefaultTransport.
 	HTTPClient *http.Client
 	// Retry configuration.
 	RetryConfig *RetryConfig

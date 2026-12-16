@@ -389,8 +389,7 @@ func isConnectError(err error) bool {
 		return false
 	}
 	var opErr *net.OpError
-	// net/http reports a failed dial to an HTTP proxy as "proxyconnect".
-	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
 		return true
 	}
 	// net/http verifies the server's certificate during its own handshake,
