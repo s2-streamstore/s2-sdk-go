@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.32.0] - 2026-12-16
+
+### Features
+
+- *(errors)* Add `ErrorCodeUnprocessed` (`"unprocessed"`, HTTP 503) as retryable with no side effects, so appends under `AppendRetryPolicyNoSideEffects`, `AccessTokens.Issue`, and `NetworkPolicies.Create` retry it ([#592](https://github.com/s2-streamstore/s2-sdk-go/pull/592))
+
+### Bug Fixes
+
+- *(client)* Never print the access token when formatting `Client`, `BasinClient`, `StreamClient`, subclients, or structs holding a client ([#590](https://github.com/s2-streamstore/s2-sdk-go/pull/590))
+- *(bento)* Return from a nack immediately without waiting for the stream reader, preventing deadlocks when nacking on the reading goroutine or when `MaxInFlight` is 0 ([#591](https://github.com/s2-streamstore/s2-sdk-go/pull/591))
+
+### Refactor
+
+- [**breaking**] Remove HTTP CONNECT and SOCKS5 proxy support from streaming sessions ([#589](https://github.com/s2-streamstore/s2-sdk-go/pull/589)). Streaming sessions now connect directly and ignore proxy settings on `ClientOptions.HTTPClient`; if you routed sessions through a forward proxy, allow direct egress or point `ClientOptions.Endpoints` at a reverse proxy instead.
+
+### Documentation
+
+- *(examples)* Add `storage-classes` snippet anchor to `examples/docs_account_and_basins` ([#588](https://github.com/s2-streamstore/s2-sdk-go/pull/588))
+
 ## [v0.31.0] - 2026-12-16
 
 ### Features
