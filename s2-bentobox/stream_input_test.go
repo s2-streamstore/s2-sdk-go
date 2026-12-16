@@ -201,3 +201,41 @@ func TestNackRedeliveredWhileSessionIdle(t *testing.T) {
 		t.Fatal("nacked batch was not redelivered while the session was idle")
 	}
 }
+
+func TestCloseDropsQueuedAndSubsequentNacks(t *testing.T) {
+	session := &idleSession{records: make(chan s2.SequencedRecord, 2), closed: make(chan struct{})}
+	session.records <- s2.SequencedRecord{SeqNum: 0}
+	session.records <- s2.SequencedRecord{SeqNum: 1}
+	cache := newSeqNumCache(nil, silentLogger{})
+	si := newStreamInput("demo", session, func() {}, cache, 0, silentLogger{})
+	defer func() {
+		_ = si.Close(context.Background())
+		<-si.sessionDone
+	}()
+
+	ctx := context.Background()
+	_, firstAck, err := si.ReadBatch(ctx)
+	if err != nil {
+		t.Fatalf("first read: %v", err)
+	}
+	_, secondAck, err := si.ReadBatch(ctx)
+	if err != nil {
+		t.Fatalf("second read: %v", err)
+	}
+	if err := firstAck(ctx, errors.New("boom")); err != nil {
+		t.Fatalf("first nack: %v", err)
+	}
+	if err := si.Close(ctx); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := secondAck(ctx, errors.New("boom")); err != nil {
+		t.Fatalf("second nack: %v", err)
+	}
+
+	si.nackMu.Lock()
+	gotLen, gotCap := len(si.nacked), cap(si.nacked)
+	si.nackMu.Unlock()
+	if gotLen != 0 || gotCap != 0 {
+		t.Fatalf("expected empty nack queue after close, got len=%d cap=%d", gotLen, gotCap)
+	}
+}

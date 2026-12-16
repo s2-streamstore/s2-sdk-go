@@ -514,7 +514,6 @@ func TestStreamSourceRecvLoopForwards416WhenTailMissing(t *testing.T) {
 	}
 }
 
-// Reports each call to Next.
 type countingSession struct {
 	*idleSession
 	nextCalls chan struct{}
@@ -525,13 +524,11 @@ func (s *countingSession) Next() bool {
 	return s.idleSession.Next()
 }
 
-// With MaxInFlight unset, the reader hands batches to the consumer over a
-// channel with no buffer. A consumer that nacks a batch while the reader waits
-// to hand over the next one must not block, and must get the batch again.
 func TestNackWhileReaderWaitsOnConsumer(t *testing.T) {
-	idle := &idleSession{records: make(chan s2.SequencedRecord, 2), closed: make(chan struct{})}
+	idle := &idleSession{records: make(chan s2.SequencedRecord, 3), closed: make(chan struct{})}
 	idle.records <- s2.SequencedRecord{SeqNum: 0}
 	idle.records <- s2.SequencedRecord{SeqNum: 1}
+	idle.records <- s2.SequencedRecord{SeqNum: 2}
 	session := &countingSession{idleSession: idle, nextCalls: make(chan struct{}, 8)}
 	cache := newSeqNumCache(nil, silentLogger{})
 	si := newStreamInput("demo", session, func() {}, cache, 0, silentLogger{})
@@ -546,6 +543,7 @@ func TestNackWhileReaderWaitsOnConsumer(t *testing.T) {
 	defer func() {
 		cancel()
 		<-loopDone
+		<-si.sessionDone
 	}()
 
 	read := func() recvOutput {
@@ -560,29 +558,30 @@ func TestNackWhileReaderWaitsOnConsumer(t *testing.T) {
 	}
 
 	first := read()
-	// The pump calls Next a third time only after the reader has taken
-	// record 1, which it then waits to hand to the consumer.
-	for range 3 {
+	second := read()
+	for range 4 {
 		select {
 		case <-session.nextCalls:
 		case <-time.After(time.Second):
-			t.Fatal("the reader did not take record 1")
+			t.Fatal("the reader did not take record 2")
 		}
 	}
 	ackCtx, cancelAck := context.WithTimeout(context.Background(), time.Second)
 	defer cancelAck()
-	if err := first.AckFunc(ackCtx, errors.New("downstream failed")); err != nil {
-		t.Fatalf("nack: %v", err)
+	for _, out := range []recvOutput{first, second} {
+		if err := out.AckFunc(ackCtx, errors.New("downstream failed")); err != nil {
+			t.Fatalf("nack: %v", err)
+		}
 	}
 
-	got := make([]uint64, 0, 3)
-	for _, out := range []recvOutput{first, read(), read()} {
+	got := make([]uint64, 0, 5)
+	for _, out := range []recvOutput{first, second, read(), read(), read()} {
 		if len(out.Batch) != 1 {
 			t.Fatalf("expected one record per batch, got %+v", out.Batch)
 		}
 		got = append(got, out.Batch[0].SeqNum)
 	}
-	if want := []uint64{0, 1, 0}; !slices.Equal(got, want) {
+	if want := []uint64{0, 1, 2, 0, 1}; !slices.Equal(got, want) {
 		t.Fatalf("expected records %v, got %v", want, got)
 	}
 }

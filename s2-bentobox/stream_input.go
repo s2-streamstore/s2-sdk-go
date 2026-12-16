@@ -139,13 +139,8 @@ type streamInput struct {
 	sessionDone chan struct{}
 	sessionErr  error
 
-	// Nacked batches waiting to be read again, oldest first. A nack never
-	// waits for the reader: the reader may be waiting for the consumer to take
-	// the next batch, and the consumer may be the one nacking.
-	nackMu sync.Mutex
-	nacked [][]s2.SequencedRecord
-	// Has a value whenever nacked is non-empty. It can also have a leftover
-	// value when nacked is empty, so ReadBatch checks again.
+	nackMu    sync.Mutex
+	nacked    [][]s2.SequencedRecord
 	nackReady chan struct{}
 }
 
@@ -256,8 +251,6 @@ func (si *streamInput) ReadBatch(ctx context.Context) ([]s2.SequencedRecord, Ack
 		case <-si.closedCh:
 			return nil, nil, ErrInputClosed
 		case <-si.nackReady:
-			// The nack check at the top of ReadBatch may already have taken
-			// the batch this value was for.
 			if records, ok := si.popNacked(); ok {
 				return si.handleBatch(ctx, records)
 			}
@@ -283,7 +276,9 @@ func (si *streamInput) popNacked() ([]s2.SequencedRecord, bool) {
 	records := si.nacked[0]
 	si.nacked[0] = nil
 	si.nacked = si.nacked[1:]
-	if len(si.nacked) > 0 {
+	if len(si.nacked) == 0 {
+		si.nacked = nil
+	} else {
 		si.signalNacked()
 	}
 	return records, true
@@ -320,7 +315,7 @@ func (si *streamInput) handleBatch(_ context.Context, records []s2.SequencedReco
 			if e == nil {
 				ackResult = si.ack(c, records)
 			} else {
-				ackResult = si.nack(c, records)
+				si.nack(records)
 			}
 		})
 		return ackResult
@@ -329,14 +324,18 @@ func (si *streamInput) handleBatch(_ context.Context, records []s2.SequencedReco
 	return records, ackFunc, nil
 }
 
-func (si *streamInput) nack(_ context.Context, records []s2.SequencedRecord) error {
+func (si *streamInput) nack(records []s2.SequencedRecord) {
 	si.Logger.With("stream", si.Stream).Debug("Nacking batch")
 
 	si.nackMu.Lock()
 	defer si.nackMu.Unlock()
+	select {
+	case <-si.closedCh:
+		return
+	default:
+	}
 	si.nacked = append(si.nacked, records)
 	si.signalNacked()
-	return nil
 }
 
 func (si *streamInput) ack(ctx context.Context, records []s2.SequencedRecord) error {
@@ -361,6 +360,9 @@ func (si *streamInput) ack(ctx context.Context, records []s2.SequencedRecord) er
 func (si *streamInput) Close(ctx context.Context) error {
 	si.closeOnce.Do(func() {
 		close(si.closedCh)
+		si.nackMu.Lock()
+		si.nacked = nil
+		si.nackMu.Unlock()
 		si.closeSession()
 		si.session.Close()
 	})
