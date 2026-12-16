@@ -133,5 +133,19 @@ func main() {
 			fmt.Println(stream.Name, stream.DeletedAt)
 		}
 		// ANCHOR_END: pagination-deleted
+
+		_ = storageClassesExample(ctx, client)
 	}
+}
+
+func storageClassesExample(ctx context.Context, client *s2.Client) error {
+	// ANCHOR: storage-classes
+	locations, err := client.Locations.List(ctx)
+	if err != nil {
+		return err
+	}
+	config := s2.StreamConfig{StorageClass: new("express")}
+	// ANCHOR_END: storage-classes
+	fmt.Printf("Locations: %+v, config: %+v\n", locations, config)
+	return nil
 }
