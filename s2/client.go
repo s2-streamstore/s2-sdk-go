@@ -75,7 +75,7 @@ type ClientOptions struct {
 // group the account-level operations, and [Client.Basin] returns a handle for
 // working with one basin.
 type Client struct {
-	accessToken        string
+	accessToken        *secret
 	baseURL            string
 	httpClient         *http.Client
 	streamingClient    *http.Client
@@ -99,6 +99,20 @@ type Client struct {
 	// Client for network policies.
 	NetworkPolicies *NetworkPoliciesClient
 }
+
+// secret is an access token. Client and BasinClient hold it as a *secret so
+// that fmt never prints it. When a verb doesn't fit a field, such as %s on a
+// pointer, fmt prints the field again with %v and skips Format methods. That
+// prints the fields of a struct the pointer points to, but prints a pointer to
+// a string as an address.
+type secret string
+
+func newSecret(value string) *secret {
+	s := secret(value)
+	return &s
+}
+
+func (s *secret) reveal() string { return string(*s) }
 
 func validateAccessToken(token string) error {
 	if token == "" {
@@ -199,7 +213,7 @@ func newClient(accessToken string, opts *ClientOptions, op opScope) (*Client, er
 	}
 
 	c := &Client{
-		accessToken:        accessToken,
+		accessToken:        newSecret(accessToken),
 		baseURL:            resolved.account.baseURL(""),
 		httpClient:         httpClient,
 		streamingClient:    streamingClient,
@@ -251,7 +265,7 @@ func (c *Client) WithAccessToken(accessToken string) (*Client, error) {
 		return nil, accountOp("with_access_token", true).fail(err, 0)
 	}
 	derived := *c
-	derived.accessToken = accessToken
+	derived.accessToken = newSecret(accessToken)
 	derived.attachSubclients()
 	return &derived, nil
 }

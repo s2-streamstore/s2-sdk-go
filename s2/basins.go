@@ -48,7 +48,7 @@ func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}
@@ -110,7 +110,7 @@ func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*Basin
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}
@@ -164,7 +164,7 @@ func (b *BasinsClient) Ensure(ctx context.Context, args EnsureBasinArgs) (*Ensur
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}
@@ -200,7 +200,7 @@ func (b *BasinsClient) Delete(ctx context.Context, basinName BasinName) error {
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}
@@ -232,7 +232,7 @@ func (b *BasinsClient) GetConfig(ctx context.Context, basinName BasinName) (*Bas
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}
@@ -269,7 +269,7 @@ func (b *BasinsClient) Reconfigure(ctx context.Context, args ReconfigureBasinArg
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}

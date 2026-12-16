@@ -52,7 +52,7 @@ func testAppendSessionAckTimerStartsWhenResponseBegins(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body, Request: req}, nil
 	})
 	retryConfig := &RetryConfig{MaxAttempts: new(1)}
-	basin := &BasinClient{baseURL: "http://example.com/v1", accessToken: "token", retryConfig: retryConfig, requestTimeout: requestTimeout}
+	basin := &BasinClient{baseURL: "http://example.com/v1", accessToken: newSecret("token"), retryConfig: retryConfig, requestTimeout: requestTimeout}
 	basin.client = &Client{streamingClient: &http.Client{Transport: rt}}
 	stream := &StreamClient{name: StreamName("test"), basinClient: basin}
 

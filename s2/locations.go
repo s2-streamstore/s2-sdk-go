@@ -23,7 +23,7 @@ func (l *LocationsClient) List(ctx context.Context) ([]LocationInfo, error) {
 			requestTimeout:    l.client.requestTimeout,
 			connectionTimeout: l.client.connectionTimeout,
 			baseURL:           l.client.baseURL,
-			accessToken:       l.client.accessToken,
+			accessToken:       l.client.accessToken.reveal(),
 			logger:            l.client.logger,
 			compression:       l.client.compression,
 		}
@@ -49,7 +49,7 @@ func (l *LocationsClient) GetDefault(ctx context.Context) (*LocationInfo, error)
 			requestTimeout:    l.client.requestTimeout,
 			connectionTimeout: l.client.connectionTimeout,
 			baseURL:           l.client.baseURL,
-			accessToken:       l.client.accessToken,
+			accessToken:       l.client.accessToken.reveal(),
 			logger:            l.client.logger,
 			compression:       l.client.compression,
 		}
@@ -78,7 +78,7 @@ func (l *LocationsClient) SetDefault(ctx context.Context, location LocationName)
 			requestTimeout:    l.client.requestTimeout,
 			connectionTimeout: l.client.connectionTimeout,
 			baseURL:           l.client.baseURL,
-			accessToken:       l.client.accessToken,
+			accessToken:       l.client.accessToken.reveal(),
 			logger:            l.client.logger,
 			compression:       l.client.compression,
 		}

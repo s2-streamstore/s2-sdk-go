@@ -273,7 +273,7 @@ func newTestStreamClientWithTransport(rt http.RoundTripper) *StreamClient {
 	httpClient := &http.Client{Transport: rt}
 	basin := &BasinClient{
 		baseURL:     "http://example.com/v1",
-		accessToken: "token",
+		accessToken: newSecret("token"),
 		httpClient:  httpClient,
 	}
 	basin.client = &Client{streamingClient: httpClient}

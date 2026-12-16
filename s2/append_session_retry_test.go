@@ -69,7 +69,7 @@ func (w *blockingClosedPipeWriter) Close() error {
 func newTestStreamClientForAppend(retryCfg *RetryConfig) *StreamClient {
 	basin := &BasinClient{
 		baseURL:     "http://example.com/v1",
-		accessToken: "token",
+		accessToken: newSecret("token"),
 		retryConfig: retryCfg,
 	}
 	return &StreamClient{
@@ -1166,7 +1166,7 @@ func TestAppendSession_ProtocolErrorsDoNotRetry(t *testing.T) {
 			}
 			basin := &BasinClient{
 				baseURL:     "http://example.com/v1",
-				accessToken: "token",
+				accessToken: newSecret("token"),
 				retryConfig: retryCfg,
 				compression: CompressionGzip,
 			}

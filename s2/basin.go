@@ -14,7 +14,7 @@ type BasinClient struct {
 	client             *Client // Reference to parent Client for shared resources
 	name               string
 	baseURL            string
-	accessToken        string
+	accessToken        *secret
 	httpClient         *http.Client
 	retryConfig        *RetryConfig
 	logger             *slog.Logger

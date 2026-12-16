@@ -354,7 +354,7 @@ func newTestEncryptedStreamClient(t *testing.T, rt http.RoundTripper) (*StreamCl
 	httpClient := &http.Client{Transport: rt}
 	basin := &BasinClient{
 		baseURL:     "http://example.com/v1",
-		accessToken: "token",
+		accessToken: newSecret("token"),
 		httpClient:  httpClient,
 	}
 	basin.client = &Client{streamingClient: httpClient}

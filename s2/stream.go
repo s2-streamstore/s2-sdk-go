@@ -300,7 +300,7 @@ func (s *StreamClient) CheckTail(ctx context.Context) (StreamPosition, error) {
 			requestTimeout:    s.basinClient.requestTimeout,
 			connectionTimeout: s.basinClient.connectionTimeout,
 			baseURL:           s.basinClient.baseURL,
-			accessToken:       s.basinClient.accessToken,
+			accessToken:       s.basinClient.accessToken.reveal(),
 			logger:            s.logger,
 			basinName:         s.basinClient.basinHeaderValue(),
 			compression:       s.basinClient.compression,

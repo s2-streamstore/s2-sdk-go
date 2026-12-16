@@ -21,7 +21,7 @@ func TestAppendSessionRefusedConnectionFailsWithConnectError(t *testing.T) {
 			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 		})
 		retryConfig := &RetryConfig{MaxAttempts: new(1)}
-		basin := &BasinClient{baseURL: "http://example.com/v1", accessToken: "token", retryConfig: retryConfig}
+		basin := &BasinClient{baseURL: "http://example.com/v1", accessToken: newSecret("token"), retryConfig: retryConfig}
 		basin.client = &Client{streamingClient: &http.Client{Transport: rt}}
 		stream := &StreamClient{name: StreamName("test"), basinClient: basin}
 
