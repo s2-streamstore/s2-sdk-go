@@ -42,7 +42,7 @@ func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAcce
 			requestTimeout:    a.client.requestTimeout,
 			connectionTimeout: a.client.connectionTimeout,
 			baseURL:           a.client.baseURL,
-			accessToken:       a.client.accessToken,
+			accessToken:       a.client.accessToken.reveal(),
 			logger:            a.client.logger,
 			compression:       a.client.compression,
 		}
@@ -111,7 +111,7 @@ func (a *AccessTokensClient) Issue(ctx context.Context, args IssueAccessTokenArg
 			requestTimeout:    a.client.requestTimeout,
 			connectionTimeout: a.client.connectionTimeout,
 			baseURL:           a.client.baseURL,
-			accessToken:       a.client.accessToken,
+			accessToken:       a.client.accessToken.reveal(),
 			logger:            a.client.logger,
 			compression:       a.client.compression,
 		}
@@ -144,7 +144,7 @@ func (a *AccessTokensClient) Revoke(ctx context.Context, args RevokeAccessTokenA
 			requestTimeout:    a.client.requestTimeout,
 			connectionTimeout: a.client.connectionTimeout,
 			baseURL:           a.client.baseURL,
-			accessToken:       a.client.accessToken,
+			accessToken:       a.client.accessToken.reveal(),
 			logger:            a.client.logger,
 			compression:       a.client.compression,
 		}

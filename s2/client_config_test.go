@@ -419,9 +419,28 @@ func TestClientFormattingRedactsAccessToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	basin := client.Basin("my-basin")
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%d", "%x", "%q"} {
-		for name, value := range map[string]any{"client": client, "*client": *client, "basin": basin, "*basin": *basin} {
-			if out := fmt.Sprintf(verb, value); strings.Contains(out, "secret-token") || strings.Contains(out, fmt.Sprintf("%x", "secret-token")) {
+	stream := basin.Stream("my-stream")
+	// fmt skips Format methods on a caller's unexported fields. When a verb
+	// such as %s doesn't fit a pointer field, fmt prints the Client or
+	// StreamClient it points to by reflection.
+	type holder struct {
+		client      *Client
+		stream      *StreamClient
+		clientValue Client
+		basinValue  BasinClient
+	}
+	values := map[string]any{
+		"client": client, "*client": *client, "basin": basin, "*basin": *basin,
+		"stream": stream, "*stream": *stream,
+		"Basins": client.Basins, "AccessTokens": client.AccessTokens, "Metrics": client.Metrics,
+		"Locations": client.Locations, "NetworkPolicies": client.NetworkPolicies, "Streams": basin.Streams,
+		"holder": holder{client: client, stream: stream, clientValue: *client, basinValue: *basin},
+	}
+	hex := fmt.Sprintf("%x", "secret-token")
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "%t", "%c", "%U", "%e", "%p"} {
+		for name, value := range values {
+			out := fmt.Sprintf(verb, value)
+			if strings.Contains(out, "secret-token") || strings.Contains(strings.ToLower(out), hex) {
 				t.Errorf("%s with %s leaks the token: %s", name, verb, out)
 			}
 		}

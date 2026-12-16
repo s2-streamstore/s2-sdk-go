@@ -19,7 +19,7 @@ func (n *NetworkPoliciesClient) http() *httpClient {
 		requestTimeout:    n.client.requestTimeout,
 		connectionTimeout: n.client.connectionTimeout,
 		baseURL:           n.client.baseURL,
-		accessToken:       n.client.accessToken,
+		accessToken:       n.client.accessToken.reveal(),
 		logger:            n.client.logger,
 		compression:       n.client.compression,
 	}

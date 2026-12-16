@@ -23,7 +23,7 @@ import (
 func newUnaryTestStreamClient(client *http.Client, maxAttempts int) *StreamClient {
 	basin := &BasinClient{
 		baseURL:     "http://example.com/v1",
-		accessToken: "token",
+		accessToken: newSecret("token"),
 		httpClient:  client,
 		retryConfig: &RetryConfig{MaxAttempts: new(maxAttempts), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	}

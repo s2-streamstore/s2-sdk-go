@@ -144,7 +144,7 @@ func TestReadSessionMaxAttempts(t *testing.T) {
 
 	basinClient := &BasinClient{
 		baseURL:     "http://example.com/v1",
-		accessToken: "token",
+		accessToken: newSecret("token"),
 		retryConfig: &RetryConfig{MaxAttempts: new(2), MinBaseDelay: new(time.Millisecond), MaxBaseDelay: new(time.Millisecond)},
 	}
 	basinClient.client = &Client{

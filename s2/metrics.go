@@ -197,7 +197,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 			return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
 		}
 
-		req.Header.Set("Authorization", "Bearer "+m.client.accessToken)
+		req.Header.Set("Authorization", "Bearer "+m.client.accessToken.reveal())
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept-Encoding", m.client.compression.AcceptEncoding())
 		req.URL.RawQuery = rawQuery

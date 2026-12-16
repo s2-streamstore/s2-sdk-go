@@ -538,7 +538,7 @@ func (r *streamReader) openAttempt() error {
 	if err != nil {
 		return fail(newValidationError(fmt.Sprintf("cannot create request: %v", err)))
 	}
-	req.Header.Set("Authorization", "Bearer "+r.streamClient.basinClient.accessToken)
+	req.Header.Set("Authorization", "Bearer "+r.streamClient.basinClient.accessToken.reveal())
 	req.Header.Set("Accept", "application/protobuf")
 	req.Header.Set("Accept-Encoding", r.streamClient.basinClient.compression.AcceptEncoding())
 	req.Header.Set("Content-Type", "s2s/proto")
