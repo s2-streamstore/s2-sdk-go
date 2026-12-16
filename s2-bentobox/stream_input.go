@@ -129,7 +129,6 @@ type streamInput struct {
 	session      readSession
 	cache        *seqNumCache
 	toAck        *toAckMap
-	nacks        chan []s2.SequencedRecord
 	Logger       Logger
 	closeSession func()
 	closedCh     chan struct{}
@@ -139,6 +138,10 @@ type streamInput struct {
 	records     chan s2.SequencedRecord
 	sessionDone chan struct{}
 	sessionErr  error
+
+	nackMu    sync.Mutex
+	nacked    [][]s2.SequencedRecord
+	nackReady chan struct{}
 }
 
 func newStreamInput(
@@ -147,7 +150,6 @@ func newStreamInput(
 	closeSession func(),
 	cache *seqNumCache,
 	gen uint64,
-	maxInflight int,
 	logger Logger,
 ) *streamInput {
 	si := &streamInput{
@@ -155,7 +157,7 @@ func newStreamInput(
 		session:      session,
 		cache:        cache,
 		toAck:        newToAckMap(stream, cache, gen, logger),
-		nacks:        make(chan []s2.SequencedRecord, maxInflight),
+		nackReady:    make(chan struct{}, 1),
 		Logger:       logger,
 		closeSession: closeSession,
 		closedCh:     make(chan struct{}),
@@ -184,7 +186,6 @@ func connectStreamInput(
 	cache *seqNumCache,
 	logger Logger,
 	stream string,
-	maxInflight int,
 	inputStartSeqNum InputStartSeqNum,
 ) (*streamInput, error) {
 	streamClient := basin.Stream(s2.StreamName(stream))
@@ -223,15 +224,13 @@ func connectStreamInput(
 		return nil, err
 	}
 
-	return newStreamInput(stream, session, closeSession, cache, gen, maxInflight, logger), nil
+	return newStreamInput(stream, session, closeSession, cache, gen, logger), nil
 }
 
 func (si *streamInput) ReadBatch(ctx context.Context) ([]s2.SequencedRecord, AckFunc, error) {
 	// Check for nacks first
-	select {
-	case records := <-si.nacks:
+	if records, ok := si.popNacked(); ok {
 		return si.handleBatch(ctx, records)
-	default:
 	}
 
 	// Check context
@@ -245,22 +244,50 @@ func (si *streamInput) ReadBatch(ctx context.Context) ([]s2.SequencedRecord, Ack
 
 	// Wait on nacks too: an idle session may not yield a record for a long
 	// time, and a nacked batch must not wait for one.
-	select {
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
-	case <-si.closedCh:
-		return nil, nil, ErrInputClosed
-	case records := <-si.nacks:
-		return si.handleBatch(ctx, records)
-	case record := <-si.records:
-		return si.handleBatch(ctx, []s2.SequencedRecord{record})
-	case <-si.sessionDone:
-		// Only Close closes the session, so a SessionClosedError means this input closed.
-		var closed *s2.SessionClosedError
-		if si.sessionErr != nil && !errors.As(si.sessionErr, &closed) {
-			return nil, nil, si.sessionErr
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-si.closedCh:
+			return nil, nil, ErrInputClosed
+		case <-si.nackReady:
+			if records, ok := si.popNacked(); ok {
+				return si.handleBatch(ctx, records)
+			}
+		case record := <-si.records:
+			return si.handleBatch(ctx, []s2.SequencedRecord{record})
+		case <-si.sessionDone:
+			// Only Close closes the session, so a SessionClosedError means this input closed.
+			var closed *s2.SessionClosedError
+			if si.sessionErr != nil && !errors.As(si.sessionErr, &closed) {
+				return nil, nil, si.sessionErr
+			}
+			return nil, nil, ErrInputClosed
 		}
-		return nil, nil, ErrInputClosed
+	}
+}
+
+func (si *streamInput) popNacked() ([]s2.SequencedRecord, bool) {
+	si.nackMu.Lock()
+	defer si.nackMu.Unlock()
+	if len(si.nacked) == 0 {
+		return nil, false
+	}
+	records := si.nacked[0]
+	si.nacked[0] = nil
+	si.nacked = si.nacked[1:]
+	if len(si.nacked) == 0 {
+		si.nacked = nil
+	} else {
+		si.signalNacked()
+	}
+	return records, true
+}
+
+func (si *streamInput) signalNacked() {
+	select {
+	case si.nackReady <- struct{}{}:
+	default:
 	}
 }
 
@@ -288,7 +315,7 @@ func (si *streamInput) handleBatch(_ context.Context, records []s2.SequencedReco
 			if e == nil {
 				ackResult = si.ack(c, records)
 			} else {
-				ackResult = si.nack(c, records)
+				si.nack(records)
 			}
 		})
 		return ackResult
@@ -297,24 +324,18 @@ func (si *streamInput) handleBatch(_ context.Context, records []s2.SequencedReco
 	return records, ackFunc, nil
 }
 
-func (si *streamInput) nack(ctx context.Context, records []s2.SequencedRecord) error {
+func (si *streamInput) nack(records []s2.SequencedRecord) {
 	si.Logger.With("stream", si.Stream).Debug("Nacking batch")
 
-	// Non-blocking send: enqueue if capacity exists, even if ctx is cancelled.
+	si.nackMu.Lock()
+	defer si.nackMu.Unlock()
 	select {
-	case si.nacks <- records:
-		return nil
+	case <-si.closedCh:
+		return
 	default:
 	}
-
-	select {
-	case si.nacks <- records:
-		return nil
-	case <-si.closedCh:
-		return ErrInputClosed
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	si.nacked = append(si.nacked, records)
+	si.signalNacked()
 }
 
 func (si *streamInput) ack(ctx context.Context, records []s2.SequencedRecord) error {
@@ -339,6 +360,9 @@ func (si *streamInput) ack(ctx context.Context, records []s2.SequencedRecord) er
 func (si *streamInput) Close(ctx context.Context) error {
 	si.closeOnce.Do(func() {
 		close(si.closedCh)
+		si.nackMu.Lock()
+		si.nacked = nil
+		si.nackMu.Unlock()
 		si.closeSession()
 		si.session.Close()
 	})
