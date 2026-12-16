@@ -3,6 +3,7 @@ package bentobox
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -123,7 +124,6 @@ func TestStaleAckDoesNotOverwrite416TailReset(t *testing.T) {
 		Stream:   stream,
 		cache:    cache,
 		toAck:    newToAckMap(stream, cache, cache.sessionGeneration(stream), silentLogger{}),
-		nacks:    make(chan []s2.SequencedRecord, 8),
 		Logger:   silentLogger{},
 		closedCh: make(chan struct{}),
 	}
@@ -174,7 +174,6 @@ func TestAckAfterTailResetAdvancesCache(t *testing.T) {
 		Stream:   stream,
 		cache:    cache,
 		toAck:    newToAckMap(stream, cache, cache.sessionGeneration(stream), silentLogger{}),
-		nacks:    make(chan []s2.SequencedRecord, 8),
 		Logger:   silentLogger{},
 		closedCh: make(chan struct{}),
 	}
@@ -512,5 +511,78 @@ func TestStreamSourceRecvLoopForwards416WhenTailMissing(t *testing.T) {
 	}
 	if got != 42 {
 		t.Fatalf("cache should be untouched without a tail; got %d", got)
+	}
+}
+
+// Reports each call to Next.
+type countingSession struct {
+	*idleSession
+	nextCalls chan struct{}
+}
+
+func (s *countingSession) Next() bool {
+	s.nextCalls <- struct{}{}
+	return s.idleSession.Next()
+}
+
+// With MaxInFlight unset, the reader hands batches to the consumer over a
+// channel with no buffer. A consumer that nacks a batch while the reader waits
+// to hand over the next one must not block, and must get the batch again.
+func TestNackWhileReaderWaitsOnConsumer(t *testing.T) {
+	idle := &idleSession{records: make(chan s2.SequencedRecord, 2), closed: make(chan struct{})}
+	idle.records <- s2.SequencedRecord{SeqNum: 0}
+	idle.records <- s2.SequencedRecord{SeqNum: 1}
+	session := &countingSession{idleSession: idle, nextCalls: make(chan struct{}, 8)}
+	cache := newSeqNumCache(nil, silentLogger{})
+	si := newStreamInput("demo", session, func() {}, cache, 0, silentLogger{})
+	inputStream := make(chan recvOutput)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		streamSourceRecvLoop(ctx, si, cache, "demo", inputStream, silentLogger{})
+	}()
+	defer func() {
+		cancel()
+		<-loopDone
+	}()
+
+	read := func() recvOutput {
+		t.Helper()
+		select {
+		case out := <-inputStream:
+			return out
+		case <-time.After(time.Second):
+			t.Fatal("no batch delivered")
+			return recvOutput{}
+		}
+	}
+
+	first := read()
+	// The pump calls Next a third time only after the reader has taken
+	// record 1, which it then waits to hand to the consumer.
+	for range 3 {
+		select {
+		case <-session.nextCalls:
+		case <-time.After(time.Second):
+			t.Fatal("the reader did not take record 1")
+		}
+	}
+	ackCtx, cancelAck := context.WithTimeout(context.Background(), time.Second)
+	defer cancelAck()
+	if err := first.AckFunc(ackCtx, errors.New("downstream failed")); err != nil {
+		t.Fatalf("nack: %v", err)
+	}
+
+	got := make([]uint64, 0, 3)
+	for _, out := range []recvOutput{first, read(), read()} {
+		if len(out.Batch) != 1 {
+			t.Fatalf("expected one record per batch, got %+v", out.Batch)
+		}
+		got = append(got, out.Batch[0].SeqNum)
+	}
+	if want := []uint64{0, 1, 0}; !slices.Equal(got, want) {
+		t.Fatalf("expected records %v, got %v", want, got)
 	}
 }

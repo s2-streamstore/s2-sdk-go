@@ -16,7 +16,6 @@ func newTestStreamInput() *streamInput {
 		Stream:   "demo",
 		cache:    cache,
 		toAck:    newToAckMap("demo", cache, 0, silentLogger{}),
-		nacks:    make(chan []s2.SequencedRecord, 8),
 		Logger:   silentLogger{},
 		closedCh: make(chan struct{}),
 	}
@@ -37,7 +36,7 @@ func TestAckFuncDoubleNackEnqueuesOnce(t *testing.T) {
 	_ = ackFunc(context.Background(), boom)
 	_ = ackFunc(context.Background(), boom)
 
-	if got := len(si.nacks); got != 1 {
+	if got := len(si.nacked); got != 1 {
 		t.Fatalf("expected batch enqueued for redelivery exactly once, got %d", got)
 	}
 }
@@ -58,7 +57,7 @@ func TestAckFuncAckThenNackDoesNotRedeliver(t *testing.T) {
 	}
 	_ = ackFunc(context.Background(), errors.New("boom"))
 
-	if got := len(si.nacks); got != 0 {
+	if got := len(si.nacked); got != 0 {
 		t.Fatalf("expected no redelivery after ack, got %d", got)
 	}
 }
@@ -116,7 +115,6 @@ func TestAckAfterCloseDoesNotUpdateCache(t *testing.T) {
 		Stream:   stream,
 		cache:    cache,
 		toAck:    newToAckMap(stream, cache, 0, silentLogger{}),
-		nacks:    make(chan []s2.SequencedRecord, 8),
 		Logger:   silentLogger{},
 		closedCh: make(chan struct{}),
 	}
@@ -168,7 +166,7 @@ func TestNackRedeliveredWhileSessionIdle(t *testing.T) {
 	session := &idleSession{records: make(chan s2.SequencedRecord, 1), closed: make(chan struct{})}
 	session.records <- s2.SequencedRecord{SeqNum: 7}
 	cache := newSeqNumCache(nil, silentLogger{})
-	si := newStreamInput("demo", session, func() {}, cache, 0, 8, silentLogger{})
+	si := newStreamInput("demo", session, func() {}, cache, 0, silentLogger{})
 	defer si.Close(context.Background())
 
 	ctx := context.Background()
