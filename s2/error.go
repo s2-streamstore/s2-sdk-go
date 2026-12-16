@@ -731,7 +731,7 @@ func (e *ConnectError) Error() string {
 	return e.call.format(e.Message)
 }
 
-// Unwrap returns the dial, proxy, or TLS error.
+// Unwrap returns the dial or TLS error.
 func (e *ConnectError) Unwrap() error {
 	return e.cause
 }

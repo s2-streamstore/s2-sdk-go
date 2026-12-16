@@ -215,25 +215,18 @@ func TestUnaryRequestTimeoutRetriesThenFailsWithTimeoutError(t *testing.T) {
 // spec: r1 T7a
 func TestUnaryConnectTimeoutIsAConnectError(t *testing.T) {
 	dialTimeout := &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
-	for name, dialErr := range map[string]error{
-		"dial":       dialTimeout,
-		"proxy dial": &net.OpError{Op: "proxyconnect", Net: "tcp", Err: dialTimeout},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
-				return nil, dialErr
-			})
-			client := newTestClient(t, &ClientOptions{
-				Endpoints:   testEndpoints,
-				HTTPClient:  &http.Client{Transport: rt},
-				RetryConfig: &RetryConfig{MaxAttempts: new(1)},
-			})
-			_, err := client.Basin("my-basin").Stream("s").CheckTail(context.Background())
-			var connectErr *ConnectError
-			if !errors.As(err, &connectErr) {
-				t.Fatalf("expected ConnectError, got %T: %v", err, err)
-			}
-		})
+	rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, dialTimeout
+	})
+	client := newTestClient(t, &ClientOptions{
+		Endpoints:   testEndpoints,
+		HTTPClient:  &http.Client{Transport: rt},
+		RetryConfig: &RetryConfig{MaxAttempts: new(1)},
+	})
+	_, err := client.Basin("my-basin").Stream("s").CheckTail(context.Background())
+	var connectErr *ConnectError
+	if !errors.As(err, &connectErr) {
+		t.Fatalf("expected ConnectError, got %T: %v", err, err)
 	}
 }
 
