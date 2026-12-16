@@ -299,7 +299,7 @@ func newPipeH2(t *testing.T, handler http.HandlerFunc) *pipeH2 {
 	h.srv = &http.Server{Handler: handler, Protocols: protocols}
 	go func() { _ = h.srv.Serve(h.ln) }()
 
-	h.rt = newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
+	h.rt = newStreamingTransport(time.Second, nil, nil).(*spreadTransport)
 	h.rt.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		// Every request must share one connection, since the tests check
 		// what one connection does.
@@ -456,7 +456,7 @@ func TestStreamingTransportClampsToServerMaxConcurrentStreamsAndIsolatesSibling(
 		var dials atomic.Int32
 		var closeChMu sync.Mutex
 		var closeChs []chan struct{}
-		pool := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
+		pool := newStreamingTransport(time.Second, nil, nil).(*spreadTransport)
 		defer pool.CloseIdleConnections()
 		pool.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			dials.Add(1)
@@ -640,7 +640,7 @@ func TestStreamingTransportUnblocksStreamingBodyWhenAbortedBeforeHeaders(t *test
 		go func() { _ = srv.Serve(ln) }()
 		defer func() { _ = srv.Close() }()
 
-		pool := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
+		pool := newStreamingTransport(time.Second, nil, nil).(*spreadTransport)
 		defer pool.CloseIdleConnections()
 		pool.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			client, server := net.Pipe()
@@ -741,7 +741,7 @@ func TestStreamingTransportEvictsOnGoAway(t *testing.T) {
 
 		var dials atomic.Int32
 		conn1Closed := make(chan struct{})
-		pool := newStreamingTransport(time.Second, nil, proxyConfig{}, nil).(*spreadTransport)
+		pool := newStreamingTransport(time.Second, nil, nil).(*spreadTransport)
 		defer pool.CloseIdleConnections()
 		pool.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			n := dials.Add(1)
@@ -842,7 +842,7 @@ func TestStreamingTransportRetriesPreSendFailureWithRequestTimerAndUnreadBody(t 
 		defer func() { _ = srv.Close() }()
 
 		var dials atomic.Int32
-		pool := newStreamingTransport(500*time.Millisecond, nil, proxyConfig{}, nil).(*spreadTransport)
+		pool := newStreamingTransport(500*time.Millisecond, nil, nil).(*spreadTransport)
 		defer pool.CloseIdleConnections()
 		pool.h2cDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			if dials.Add(1) == 2 {

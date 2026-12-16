@@ -43,8 +43,8 @@ type ClientOptions struct {
 	Endpoints *Endpoints
 	// HTTP client used for unary requests. RequestTimeout and
 	// ConnectionTimeout still apply to each unary request, and so does the
-	// client's own Timeout, if set. Sessions reuse its transport's TLS and
-	// proxy settings, but not its Timeout.
+	// client's own Timeout, if set. Sessions connect directly, reusing its
+	// transport's TLS settings but not its proxy settings or Timeout.
 	// If nil, unary calls share the SDK's HTTP/2 connection pool with
 	// sessions, which connects directly and doesn't use
 	// http.DefaultTransport or proxy environment variables.
@@ -59,9 +59,8 @@ type ClientOptions struct {
 	// append session it also bounds each acknowledgement. Each attempt gets
 	// its own timeout. Must be positive. Defaults to 5 seconds.
 	RequestTimeout *time.Duration
-	// Timeout for establishing a connection, including any proxy CONNECT
-	// and, for HTTPS, the TLS handshake. Must be positive.
-	// Defaults to 3 seconds.
+	// Timeout for establishing a connection, including the TLS handshake
+	// for HTTPS. Must be positive. Defaults to 3 seconds.
 	ConnectionTimeout *time.Duration
 	// Compression algorithm for request bodies and for responses. The client
 	// asks for responses in this algorithm, or uncompressed with
@@ -169,7 +168,6 @@ func newClient(accessToken string, opts *ClientOptions, op opScope) (*Client, er
 
 	// Without a caller's HTTP client, unary calls share the session pool, so
 	// both follow its connection rules (spec C13).
-	var streamingProxy proxyConfig
 	var streamingTLSConfig *tls.Config
 	var httpClient *http.Client
 	if opts.HTTPClient != nil {
@@ -180,20 +178,17 @@ func newClient(accessToken string, opts *ClientOptions, op opScope) (*Client, er
 		if baseTransport == nil {
 			baseTransport = http.DefaultTransport
 		}
-		// Sessions carry over the TLS and proxy settings of the caller's
-		// transport so they reach the same endpoints.
-		if t, ok := baseTransport.(*http.Transport); ok {
-			if t.TLSClientConfig != nil {
-				streamingTLSConfig = t.TLSClientConfig.Clone()
-			}
-			streamingProxy = proxyConfigFromTransport(t)
+		// Sessions carry over the TLS settings of the caller's transport so
+		// they reach the same endpoints.
+		if t, ok := baseTransport.(*http.Transport); ok && t.TLSClientConfig != nil {
+			streamingTLSConfig = t.TLSClientConfig.Clone()
 		}
 		httpClient.Transport = userAgentRoundTripper{
 			base:      baseTransport,
 			userAgent: defaultUserAgent(),
 		}
 	}
-	streamingClient := createStreamingClient(connectionTimeout, streamingTLSConfig, streamingProxy, life)
+	streamingClient := createStreamingClient(connectionTimeout, streamingTLSConfig, life)
 	if httpClient == nil {
 		httpClient = &http.Client{Transport: streamingClient.Transport}
 	}
@@ -256,37 +251,27 @@ func (c *Client) WithAccessToken(accessToken string) (*Client, error) {
 	return &derived, nil
 }
 
-func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig, life *clientLifecycle) *http.Client {
+func createStreamingClient(connectionTimeout time.Duration, tlsConfig *tls.Config, life *clientLifecycle) *http.Client {
 	return &http.Client{
 		Transport: userAgentRoundTripper{
-			base:      newStreamingTransport(connectionTimeout, tlsConfig, proxy, life),
+			base:      newStreamingTransport(connectionTimeout, tlsConfig, life),
 			userAgent: defaultUserAgent(),
 		},
 		Timeout: 0, // No timeout for streaming
 	}
 }
 
-func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Config, proxy proxyConfig, life *clientLifecycle) http.RoundTripper {
+func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Config, life *clientLifecycle) http.RoundTripper {
 	if tlsConfig != nil {
 		tlsConfig = tlsConfig.Clone()
 	}
-	dialer := &streamingDialer{
-		proxyConfig: proxy,
-		dialer:      &net.Dialer{Timeout: connectionTimeout, KeepAlive: defaultTCPKeepAlive},
-		tlsConfig:   tlsConfig,
-	}
-
-	dialPlain := life.trackDial(func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return dialer.dial(ctx, schemeHTTP, network, addr)
-	})
-	dialForTLS := life.trackDial(func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return dialer.dial(ctx, schemeHTTPS, network, addr)
-	})
+	dialer := &net.Dialer{Timeout: connectionTimeout, KeepAlive: defaultTCPKeepAlive}
+	dial := life.trackDial(dialer.DialContext)
 
 	dialContext := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, connectionTimeout)
 		defer cancel()
-		conn, err := dialPlain(dialCtx, network, addr)
+		conn, err := dial(dialCtx, network, addr)
 		if err != nil {
 			if ctx.Err() == nil {
 				return nil, &ConnectError{Message: err.Error(), cause: err}
@@ -295,9 +280,9 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 		}
 		return conn, nil
 	}
-	// Handshake here so dial, proxy CONNECT, and TLS share one
-	// ConnectionTimeout, and so a server that does not negotiate h2 fails with
-	// ConnectError instead of falling back to HTTP/1.1.
+	// Handshake here so dial and TLS share one ConnectionTimeout, and so a
+	// server that does not negotiate h2 fails with ConnectError instead of
+	// falling back to HTTP/1.1.
 	dialTLSContext := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, connectionTimeout)
 		defer cancel()
@@ -309,7 +294,7 @@ func newStreamingTransport(connectionTimeout time.Duration, tlsConfig *tls.Confi
 			return err
 		}
 
-		conn, err := dialForTLS(dialCtx, network, addr)
+		conn, err := dial(dialCtx, network, addr)
 		if err != nil {
 			return nil, wrapConnectErr(err)
 		}
