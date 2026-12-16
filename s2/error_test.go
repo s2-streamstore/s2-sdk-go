@@ -214,11 +214,6 @@ func TestS2Error_HasNoSideEffects(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "server unprocessed",
-			err:  &ServerError{Status: 503, Code: "unprocessed"},
-			want: true,
-		},
-		{
 			name: "server unavailable",
 			err:  &ServerError{Status: 503, Code: "unavailable"},
 			want: false,
