@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.31.0] - 2026-12-16
+
+### Features
+
+- *(client)* Add `Client.WithAccessToken` to derive a client handle with a different access token while sharing connections and close lifecycle ([#582](https://github.com/s2-streamstore/s2-sdk-go/pull/582))
+- *(stream)* Escape non-visible-ASCII characters in the `s2-stream-config` header and add `StreamClient.WithStreamConfig` and `StreamClient.WithEncryptionKey` ([#585](https://github.com/s2-streamstore/s2-sdk-go/pull/585))
+
+### Bug Fixes
+
+- *(http)* Reject empty zstd payloads on unary calls and session frames, and cap unary response bodies and zstd decoder windows at 8 MiB ([#580](https://github.com/s2-streamstore/s2-sdk-go/pull/580))
+- *(session)* Reject HTTP `Content-Encoding` other than `identity` on `200 OK` session responses with `*ProtocolError` ([#583](https://github.com/s2-streamstore/s2-sdk-go/pull/583))
+- *(append)* Keep `AppendSession.State` and `Producer.State` consistent across idle close and concurrent session failure ([#584](https://github.com/s2-streamstore/s2-sdk-go/pull/584))
+- *(http)* Leave unary request bodies under 1 KiB uncompressed, and fall back to uncompressed when compression does not reduce body size ([#581](https://github.com/s2-streamstore/s2-sdk-go/pull/581))
+
+### Documentation
+
+- *(examples)* Update examples to use `s2.FromEnv`, add standalone examples, and refresh the README table ([#578](https://github.com/s2-streamstore/s2-sdk-go/pull/578))
+- *(examples)* Standardize example variable names and fix an undeclared variable in `docs_streams` ([#579](https://github.com/s2-streamstore/s2-sdk-go/pull/579))
+
 ## [v0.30.0] - 2026-12-10
 
 This release rebuilds the SDK's core around typed errors, predictable sessions and Go 1.26 idioms, and brings it level with the Rust SDK.
