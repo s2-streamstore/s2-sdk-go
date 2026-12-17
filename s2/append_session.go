@@ -796,23 +796,20 @@ func (r *AppendSession) handleSessionStartError(err error) {
 		maxAttempts = 1
 	}
 
-	r.stateMu.RLock()
-	currentAttempt := r.currentAttempt
-	r.stateMu.RUnlock()
-
-	if currentAttempt >= maxAttempts-1 {
+	r.stateMu.Lock()
+	if r.currentAttempt >= maxAttempts-1 {
+		r.stateMu.Unlock()
 		logDebug(r.streamClient.logger, "append session max attempts exhausted after transport start failure",
 			"stream", string(r.streamClient.name),
 			"attempts", maxAttempts)
 		r.failAllInflight(err)
 		return
 	}
-
-	r.stateMu.Lock()
 	r.currentAttempt++
+	attempt := r.currentAttempt
 	r.stateMu.Unlock()
 
-	r.scheduleRetry(err)
+	r.scheduleRetry(attempt, err)
 }
 
 func (r *AppendSession) getSession() error {
@@ -1471,6 +1468,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 		return
 	}
 	r.currentAttempt++
+	attempt := r.currentAttempt
 	r.stateMu.Unlock()
 
 	if !connectErr {
@@ -1478,7 +1476,7 @@ func (r *AppendSession) handleClaimedSessionError(failedSession *transportAppend
 	}
 	r.resetInflightAttemptStarts()
 
-	r.scheduleRetry(err)
+	r.scheduleRetry(attempt, err)
 }
 
 // markInflightUncertainty remembers, per entry, that an attempt which may have
@@ -1620,19 +1618,31 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	return sessionsToClose
 }
 
+func (r *AppendSession) isClosed() bool {
+	r.closedMu.RLock()
+	closed := r.closed
+	r.closedMu.RUnlock()
+	return closed
+}
+
 // scheduleRetry backs off before the next request, for at least the
 // retry-after-ms delay when err carries one (spec T3).
-func (r *AppendSession) scheduleRetry(err error) {
-	r.stateMu.RLock()
-	attempt := r.currentAttempt
-	r.stateMu.RUnlock()
-
-	delay := retryDelay(r.streamClient.retry(), attempt, err)
+func (r *AppendSession) scheduleRetry(attempt int, err error) {
+	config := r.streamClient.retry()
+	delay := retryDelay(config, attempt, err)
 
 	logDebug(r.streamClient.logger, "append session scheduling retry",
 		"stream", string(r.streamClient.name),
 		"attempt", attempt,
 		"delay", delay)
+	// A closing session keeps retrying, so it keeps notifying; an aborted
+	// or already-closed one doesn't (spec A8a, A8c).
+	if r.pumpCtx.Err() == nil && !r.isClosed() {
+		config.notifyRetry(r.streamClient.logger, r.op, attempt, max(config.attempts(), 1), delay, err)
+	}
+	if r.pumpCtx.Err() != nil {
+		return
+	}
 
 	if delay > 0 {
 		r.stateMu.Lock()
