@@ -25,28 +25,26 @@ type RetryConfig struct {
 	MaxBaseDelay *time.Duration
 	// Policy for retrying append operations. Defaults to AppendRetryPolicyAll.
 	AppendRetryPolicy AppendRetryPolicy
-	// OnRetry, if set, is called before each retry with the attempt that
-	// failed, before the backoff wait, and never when the SDK gives up. It
-	// runs on the goroutine doing the retry with no SDK locks held, so keep it
-	// fast; calls sharing this config may run it at the same time. It must not
-	// wait on the append session or Producer being retried: calling Close,
-	// Flush, or Ack on it from inside OnRetry blocks forever (reading State,
-	// canceling a context, or closing the Client is safe). A panic in OnRetry
-	// is recovered and logged at debug level. A derived handle inherits
-	// OnRetry when unset and replaces it when set; set a no-op function to
-	// silence an inherited callback.
+	// OnRetry, if set, is called before each retry's backoff wait, and never
+	// when the SDK gives up. It runs inline with no SDK locks held, so keep it
+	// fast and safe for concurrent calls; panics are recovered and logged at
+	// debug level.
+	//
+	// Do not call Close, Flush, or Ack on the AppendSession or Producer being
+	// retried from inside OnRetry; they block forever. Derived handles inherit
+	// OnRetry when unset and replace it when set.
 	OnRetry func(RetryEvent)
 }
 
 // RetryEvent describes a failed attempt that is about to be retried.
 type RetryEvent struct {
-	Operation   string        // Such as "append", "read_session" or "producer".
-	Basin       BasinName     // Empty if the call has no basin.
-	Stream      StreamName    // Empty if the call has no stream.
-	Attempt     int           // The failed attempt, from 1; a session restarts at 1 after progress.
-	MaxAttempts int           // RetryConfig.MaxAttempts, or 0 for an unbounded read.
-	Delay       time.Duration // The wait before the next attempt.
-	Err         S2Error       // The attempt's error.
+	Operation   string        // Operation name, such as "append", "read_session", or "producer".
+	Basin       BasinName     // Basin name, or empty for account operations.
+	Stream      StreamName    // Stream name, or empty for account and basin operations.
+	Attempt     int           // Failed attempt number (1-based); sessions reset to 1 after progress.
+	MaxAttempts int           // Configured maximum attempts, or 0 for an unbounded read.
+	Delay       time.Duration // Backoff wait before the next attempt.
+	Err         S2Error       // Error from the failed attempt.
 }
 
 const (
