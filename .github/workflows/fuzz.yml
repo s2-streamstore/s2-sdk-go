@@ -2,6 +2,12 @@ name: Fuzz
 permissions:
   contents: read
 on:
+  pull_request:
+    paths:
+      - "internal/framing/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/fuzz.yml"
   schedule:
     - cron: "0 */12 * * *"
   workflow_dispatch:
@@ -24,7 +30,8 @@ jobs:
       - name: Fuzz
         env:
           TARGET: ${{ matrix.target }}
-        run: go test ./internal/framing -run '^$' -fuzz "^${TARGET}\$" -fuzztime 5m
+          FUZZTIME: ${{ github.event_name == 'pull_request' && '30s' || '5m' }}
+        run: go test ./internal/framing -run '^$' -fuzz "^${TARGET}\$" -fuzztime "${FUZZTIME}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
