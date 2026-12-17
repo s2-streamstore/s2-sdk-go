@@ -459,7 +459,7 @@ func (r *streamReader) deliver(b *fetchedBatch, i int, closeOnFinal bool) bool {
 func (r *streamReader) attemptEnded(err error) {
 	opts := r.attemptOpts
 	r.closeAttempt()
-	if r.ctx.Err() != nil {
+	if r.closed.Load() || r.ctx.Err() != nil {
 		return
 	}
 	if err == nil {
@@ -513,7 +513,7 @@ func (r *streamReader) attemptEnded(err error) {
 		"max_attempts", r.attemptLimit(unbounded),
 		"delay", r.backoff,
 		"error", err)
-	if r.ctx.Err() == nil {
+	if !r.closed.Load() && r.ctx.Err() == nil {
 		budget := r.maxAttempts()
 		if unbounded {
 			budget = 0

@@ -26,12 +26,15 @@ type RetryConfig struct {
 	// Policy for retrying append operations. Defaults to AppendRetryPolicyAll.
 	AppendRetryPolicy AppendRetryPolicy
 	// OnRetry, if set, is called before each retry with the attempt that
-	// failed, but not when the SDK gives up. It runs on the goroutine doing
-	// the retry, so keep it fast; calls sharing this config may run it at the
-	// same time. It must not wait on the append session or Producer being
-	// retried: Close from inside it blocks forever, so call Close on another
-	// goroutine. A panic in it is recovered. A derived handle that sets
-	// OnRetry replaces its parent's.
+	// failed, before the backoff wait, and never when the SDK gives up. It
+	// runs on the goroutine doing the retry with no SDK locks held, so keep it
+	// fast; calls sharing this config may run it at the same time. It must not
+	// wait on the append session or Producer being retried: calling Close,
+	// Flush, or Ack on it from inside OnRetry blocks forever (reading State,
+	// canceling a context, or closing the Client is safe). A panic in OnRetry
+	// is recovered and logged at debug level. A derived handle inherits
+	// OnRetry when unset and replaces it when set; set a no-op function to
+	// silence an inherited callback.
 	OnRetry func(RetryEvent)
 }
 
@@ -312,6 +315,12 @@ func attemptFromContext(ctx context.Context) int {
 }
 
 func waitForRetryBackoff(ctx context.Context, delay time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if delay <= 0 {
+		return nil
+	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 
