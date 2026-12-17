@@ -90,18 +90,26 @@ type ReadOptions struct {
 	RetryPolicy ReadRetryPolicy `json:"-"`
 }
 
-// Policy for retrying reads.
+// ReadRetryPolicy controls retries for [StreamClient.Read],
+// [StreamClient.ReadSession], and [StreamClient.ReadBatchSession].
 type ReadRetryPolicy string
 
 const (
-	// Give up after RetryConfig.MaxAttempts attempts in a row fail
-	// (default). A read session starts counting again whenever it receives
-	// data.
+	// Stop after RetryConfig.MaxAttempts consecutive failures (the default).
+	// Each batch or heartbeat resets the retry budget for a read session.
 	ReadRetryPolicyBudgeted ReadRetryPolicy = "budgeted"
-	// Ignore RetryConfig.MaxAttempts and retry every retryable failure, with
-	// the stream handle's backoff, until the read succeeds, a failure is not
-	// retryable, ctx is canceled, or the client or session is closed. Set
-	// RetryConfig.OnRetry to see each retry.
+
+	// Ignore RetryConfig.MaxAttempts and retry transient failures indefinitely.
+	// Backoff still uses the stream handle's MinBaseDelay and MaxBaseDelay
+	// and honors the server's retry-after-ms header.
+	//
+	// A non-retryable error or [Client.Close] stops retries immediately.
+	// Canceling the context passed to Read cancels that call. To stop a read
+	// session, close it or cancel the context used to open it.
+	//
+	// The SDK logs retries only at debug level. To detect outages or record
+	// retry metrics, set RetryConfig.OnRetry on the client or on a stream
+	// handle via [StreamClient.WithRetryConfig].
 	ReadRetryPolicyUnbounded ReadRetryPolicy = "unbounded"
 )
 
