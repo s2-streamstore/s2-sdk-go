@@ -3,9 +3,11 @@ package s2
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"runtime"
 	"slices"
@@ -359,10 +361,12 @@ func TestOnRetry(t *testing.T) {
 	})
 
 	t.Run("panic", func(t *testing.T) {
+		const secret = "super-secret-panic-payload"
+		var logBuf bytes.Buffer
 		calls := 0
 		client := newRetryClient(t, RetryConfig{MaxAttempts: new(3), OnRetry: func(RetryEvent) {
 			calls++
-			panic("observer bug")
+			panic(secret)
 		}}, func(attempt int, req *http.Request) *http.Response {
 			if attempt < 3 {
 				return unavailable(req)
@@ -371,9 +375,51 @@ func TestOnRetry(t *testing.T) {
 			resp.Request = req
 			return resp
 		})
+		client.logger = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		tail, err := client.Basin(string(testRetryBasin)).Stream("s").CheckTail(ctx)
 		if err != nil || tail.SeqNum != 42 || calls != 2 {
 			t.Fatalf("got %v, %v after %d calls, want tail 42 after 2", tail, err, calls)
+		}
+		logged := logBuf.String()
+		if strings.Contains(logged, secret) || strings.Contains(logged, "panic=") {
+			t.Fatalf("panic payload leaked into log: %s", logged)
+		}
+		for _, want := range []string{`msg="s2 OnRetry panicked"`, "operation=check_tail", "attempt=1", "attempt=2"} {
+			if !strings.Contains(logged, want) {
+				t.Fatalf("log missing %q: %s", want, logged)
+			}
+		}
+	})
+
+	t.Run("json_marshal", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			cfg  RetryConfig
+			want int
+		}{
+			{"nil_callback", RetryConfig{}, 0},
+			{"non_nil_callback", RetryConfig{MaxAttempts: new(5), OnRetry: func(RetryEvent) {}}, 5},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				data, err := json.Marshal(tc.cfg)
+				if err != nil {
+					t.Fatalf("json.Marshal: %v", err)
+				}
+				var decoded RetryConfig
+				if err := json.Unmarshal(data, &decoded); err != nil {
+					t.Fatalf("json.Unmarshal: %v", err)
+				}
+				if decoded.OnRetry != nil {
+					t.Fatal("expected OnRetry to stay nil after JSON round-trip")
+				}
+				got := 0
+				if decoded.MaxAttempts != nil {
+					got = *decoded.MaxAttempts
+				}
+				if got != tc.want {
+					t.Fatalf("got MaxAttempts=%d, want %d", got, tc.want)
+				}
+			})
 		}
 	})
 

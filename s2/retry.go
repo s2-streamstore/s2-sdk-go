@@ -30,10 +30,11 @@ type RetryConfig struct {
 	// fast and safe for concurrent calls; panics are recovered and logged at
 	// debug level.
 	//
-	// Do not call Close, Flush, or Ack on the AppendSession or Producer being
-	// retried from inside OnRetry; they block forever. Derived handles inherit
-	// OnRetry when unset and replace it when set.
-	OnRetry func(RetryEvent)
+	// Do not call Submit, Close, Flush, Ack, or any other operation that waits
+	// for the same AppendSession or Producer to make progress from inside
+	// OnRetry; it can deadlock. Derived handles inherit OnRetry when unset and
+	// replace it when set.
+	OnRetry func(RetryEvent) `json:"-"`
 }
 
 // RetryEvent describes a failed attempt that is about to be retried.
@@ -142,8 +143,8 @@ func (c *RetryConfig) notifyRetry(logger *slog.Logger, op opScope, attempt, maxA
 		return
 	}
 	defer func() {
-		if p := recover(); p != nil {
-			logDebug(logger, "s2 OnRetry panicked", "operation", op.operation, "attempt", attempt, "panic", p)
+		if recover() != nil {
+			logDebug(logger, "s2 OnRetry panicked", "operation", op.operation, "attempt", attempt)
 		}
 	}()
 	c.OnRetry(RetryEvent{
