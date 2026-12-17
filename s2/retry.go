@@ -25,15 +25,8 @@ type RetryConfig struct {
 	MaxBaseDelay *time.Duration
 	// Policy for retrying append operations. Defaults to AppendRetryPolicyAll.
 	AppendRetryPolicy AppendRetryPolicy
-	// OnRetry, if set, is called before each retry's backoff wait, and never
-	// when the SDK gives up. It runs inline with no SDK locks held, so keep it
-	// fast and safe for concurrent calls; panics are recovered and logged at
-	// debug level.
-	//
-	// Do not call Submit, Close, Flush, Ack, or any other operation that waits
-	// for the same AppendSession or Producer to make progress from inside
-	// OnRetry; it can deadlock. Derived handles inherit OnRetry when unset and
-	// replace it when set.
+	// OnRetry runs synchronously before the SDK backs off to retry.
+	// Keep it nonblocking and safe for concurrent use.
 	OnRetry func(RetryEvent) `json:"-"`
 }
 
