@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -36,6 +38,8 @@ func (r *retryEvents) get() []RetryEvent {
 	return append([]RetryEvent(nil), r.events...)
 }
 
+const testRetryBasin = BasinName("my-basin")
+
 // expectEvents checks each event's fields and that its error is the
 // failed attempt's 503, labeled with the call.
 func expectEvents(t *testing.T, got []RetryEvent, operation string, maxAttempts int, attempts ...int) {
@@ -45,7 +49,7 @@ func expectEvents(t *testing.T, got []RetryEvent, operation string, maxAttempts 
 	}
 	for i, event := range got {
 		var serverErr *ServerError
-		if event.Operation != operation || event.Basin != "my-basin" || event.Stream != "s" ||
+		if event.Operation != operation || event.Basin != testRetryBasin || event.Stream != "s" ||
 			event.Attempt != attempts[i] || event.MaxAttempts != maxAttempts || event.Delay != 0 ||
 			!errors.As(event.Err, &serverErr) || serverErr.Status != http.StatusServiceUnavailable ||
 			serverErr.call.op.operation != operation {
@@ -57,6 +61,12 @@ func expectEvents(t *testing.T, got []RetryEvent, operation string, maxAttempts 
 func unavailable(req *http.Request) *http.Response {
 	resp := jsonResponse(http.StatusServiceUnavailable, "", `{"code":"unavailable","message":"retry"}`)
 	resp.Request = req
+	return resp
+}
+
+func unavailableWithRetryAfter(req *http.Request, retryAfterMs string) *http.Response {
+	resp := unavailable(req)
+	resp.Header.Set("retry-after-ms", retryAfterMs)
 	return resp
 }
 
@@ -85,60 +95,126 @@ func TestOnRetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	t.Run("unary", func(t *testing.T) {
+	t.Run("unary scopes and retry-after", func(t *testing.T) {
 		var events retryEvents
-		client := newRetryClient(t, RetryConfig{MaxAttempts: new(3), OnRetry: events.record}, func(_ int, req *http.Request) *http.Response {
-			return unavailable(req)
+		client := newRetryClient(t, RetryConfig{MaxAttempts: new(3), OnRetry: events.record}, func(attempt int, req *http.Request) *http.Response {
+			switch attempt {
+			case 1:
+				return unavailableWithRetryAfter(req, "15")
+			case 2:
+				resp := jsonResponse(http.StatusOK, "", `{"basins":[],"has_more":false}`)
+				resp.Request = req
+				return resp
+			case 3, 4, 5:
+				return unavailable(req)
+			default:
+				resp := jsonResponse(http.StatusNotFound, "", `{"code":"stream_not_found","message":"missing"}`)
+				resp.Request = req
+				return resp
+			}
 		})
-		if _, err := client.Basin("my-basin").Stream("s").CheckTail(ctx); err == nil {
-			t.Fatal("expected the call to fail")
+		if _, err := client.Basins.List(ctx, nil); err != nil {
+			t.Fatalf("ListBasins: %v", err)
 		}
-		expectEvents(t, events.get(), "check_tail", 3, 1, 2)
+		if _, err := client.Basin("my-basin").Streams.List(ctx, nil); err == nil {
+			t.Fatal("expected ListStreams to fail")
+		}
+		if _, err := client.Basin("my-basin").Stream("s").CheckTail(ctx); err == nil {
+			t.Fatal("expected CheckTail to fail with 404")
+		}
+
+		got := events.get()
+		if len(got) != 3 {
+			t.Fatalf("got %d events %+v, want 3", len(got), got)
+		}
+		if got[0].Operation != "list_basins" || got[0].Basin != "" || got[0].Stream != "" ||
+			got[0].Attempt != 1 || got[0].MaxAttempts != 3 || got[0].Delay != 15*time.Millisecond ||
+			!got[0].Err.IsRetryable() || !got[0].Err.HasNoSideEffects() {
+			t.Fatalf("event 0: got %+v, want list_basins attempt 1 of 3 with 15ms delay", got[0])
+		}
+		for i, wantAttempt := range []int{1, 2} {
+			ev := got[i+1]
+			if ev.Operation != "list_streams" || ev.Basin != testRetryBasin || ev.Stream != "" ||
+				ev.Attempt != wantAttempt || ev.MaxAttempts != 3 || ev.Delay != 0 {
+				t.Fatalf("event %d: got %+v, want list_streams attempt %d of 3", i+1, ev, wantAttempt)
+			}
+		}
 	})
 
-	for name, call := range map[string]func(*StreamClient) error{
-		"check_tail": func(stream *StreamClient) error { _, err := stream.CheckTail(ctx); return err },
-		"append": func(stream *StreamClient) error {
-			_, err := stream.Append(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
-			return err
-		},
+	for _, tc := range []struct {
+		operation string
+		call      func(*StreamClient)
+	}{
+		{"check_tail", func(stream *StreamClient) { _, _ = stream.CheckTail(ctx) }},
+		{"append", func(stream *StreamClient) {
+			_, _ = stream.Append(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+		}},
+		{"read_session", func(stream *StreamClient) {
+			session, err := stream.ReadSession(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			if session.Next() {
+				t.Fatal("unexpected record")
+			}
+		}},
+		{"append_session", func(stream *StreamClient) {
+			if err := appendOne(ctx, stream); err == nil {
+				t.Fatal("expected the append to fail")
+			}
+		}},
 	} {
-		t.Run(name+" before the backoff", func(t *testing.T) {
-			const backoff = 50 * time.Millisecond
+		t.Run(tc.operation+" before the backoff", func(t *testing.T) {
+			const backoff = 40 * time.Millisecond
+			var events retryEvents
+			var mu sync.Mutex
 			var calledAt, retriedAt time.Time
-			var event RetryEvent
 			client := newRetryClient(t, RetryConfig{
 				MaxAttempts:  new(2),
 				MinBaseDelay: new(backoff),
 				MaxBaseDelay: new(backoff),
 				OnRetry: func(e RetryEvent) {
-					calledAt, event = time.Now(), e
+					mu.Lock()
+					calledAt = time.Now()
+					mu.Unlock()
+					events.record(e)
 				},
 			}, func(attempt int, req *http.Request) *http.Response {
 				if attempt == 2 {
+					mu.Lock()
 					retriedAt = time.Now()
+					mu.Unlock()
 				}
 				return unavailable(req)
 			})
-			_ = call(client.Basin("my-basin").Stream("s"))
+			tc.call(client.Basin("my-basin").Stream("s"))
+
+			got := events.get()
+			if len(got) != 1 {
+				t.Fatalf("got %d events %+v, want 1", len(got), got)
+			}
+			event := got[0]
+			var serverErr *ServerError
+			if event.Operation != tc.operation || event.Basin != testRetryBasin || event.Stream != "s" ||
+				event.Attempt != 1 || event.MaxAttempts != 2 ||
+				!errors.As(event.Err, &serverErr) || serverErr.Status != http.StatusServiceUnavailable ||
+				serverErr.call.op.operation != tc.operation {
+				t.Fatalf("got %+v, want %s attempt 1 of 2 with its 503", event, tc.operation)
+			}
 			// The delay is the backoff plus up to as much again in jitter.
 			if event.Delay < backoff || event.Delay > 2*backoff {
 				t.Fatalf("got delay %v, want %v to %v", event.Delay, backoff, 2*backoff)
 			}
-			if calledAt.IsZero() || retriedAt.Sub(calledAt) < event.Delay {
-				t.Fatalf("retried %v after OnRetry, want at least its delay %v", retriedAt.Sub(calledAt), event.Delay)
+			mu.Lock()
+			elapsed := retriedAt.Sub(calledAt)
+			zero := calledAt.IsZero()
+			mu.Unlock()
+			if zero || elapsed < event.Delay {
+				t.Fatalf("retried %v after OnRetry, want at least its delay %v", elapsed, event.Delay)
 			}
 		})
 	}
-
-	t.Run("unary append", func(t *testing.T) {
-		var events retryEvents
-		client := newRetryClient(t, RetryConfig{MaxAttempts: new(2), OnRetry: events.record}, func(_ int, req *http.Request) *http.Response {
-			return unavailable(req)
-		})
-		_, _ = client.Basin("my-basin").Stream("s").Append(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
-		expectEvents(t, events.get(), "append", 2, 1)
-	})
 
 	t.Run("unbounded unary read", func(t *testing.T) {
 		batch, err := proto.Marshal(&pb.ReadBatch{Records: []*pb.SequencedRecord{{SeqNum: 0, Body: []byte("x")}}})
@@ -211,11 +287,39 @@ func TestOnRetry(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name        string
+		operation   string
 		policy      ReadRetryPolicy
 		maxAttempts int
+		readOne     func(*StreamClient, *ReadOptions) error
 	}{
-		{"read session", ReadRetryPolicyBudgeted, 3},
-		{"unbounded read session", ReadRetryPolicyUnbounded, 0},
+		{
+			name: "read session", operation: "read_session", policy: ReadRetryPolicyBudgeted, maxAttempts: 3,
+			readOne: func(stream *StreamClient, opts *ReadOptions) error {
+				session, err := stream.ReadSession(ctx, opts)
+				if err != nil {
+					return err
+				}
+				defer session.Close()
+				if !session.Next() {
+					return fmt.Errorf("Next: %w", session.Err())
+				}
+				return nil
+			},
+		},
+		{
+			name: "unbounded read batch session", operation: "read_batch_session", policy: ReadRetryPolicyUnbounded, maxAttempts: 0,
+			readOne: func(stream *StreamClient, opts *ReadOptions) error {
+				session, err := stream.ReadBatchSession(ctx, opts)
+				if err != nil {
+					return err
+				}
+				defer session.Close()
+				if !session.Next() {
+					return fmt.Errorf("Next: %w", session.Err())
+				}
+				return nil
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var events retryEvents
@@ -226,20 +330,15 @@ func TestOnRetry(t *testing.T) {
 				frame := internalframing.CreateFrame(readBatch, false, internalframing.CompressionNone)
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(frame)), Request: req}
 			})
-			session, err := client.Basin("my-basin").Stream("s").ReadSession(ctx, &ReadOptions{RetryPolicy: tc.policy})
-			if err != nil {
+			if err := tc.readOne(client.Basin("my-basin").Stream("s"), &ReadOptions{RetryPolicy: tc.policy}); err != nil {
 				t.Fatal(err)
 			}
-			defer session.Close()
-			if !session.Next() {
-				t.Fatalf("Next: %v", session.Err())
-			}
-			expectEvents(t, events.get(), "read_session", tc.maxAttempts, 1, 2)
+			expectEvents(t, events.get(), tc.operation, tc.maxAttempts, 1, 2)
 		})
 	}
 
-	t.Run("read session after progress", func(t *testing.T) {
-		record := func(seqNum uint64) []byte {
+	t.Run("read session after progress and handovers", func(t *testing.T) {
+		record := func(seqNum uint64, advised bool) []byte {
 			batch, err := proto.Marshal(&pb.ReadBatch{
 				Records: []*pb.SequencedRecord{{SeqNum: seqNum, Body: []byte("x")}},
 				Tail:    &pb.StreamPosition{SeqNum: 100},
@@ -247,7 +346,11 @@ func TestOnRetry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return internalframing.CreateFrame(batch, false, internalframing.CompressionNone)
+			frame := internalframing.CreateFrame(batch, false, internalframing.CompressionNone)
+			if advised {
+				frame[3] |= 0x10 // s2s reconnect-advised flag
+			}
+			return frame
 		}
 		var events retryEvents
 		client := newRetryClient(t, RetryConfig{MaxAttempts: new(3), OnRetry: events.record}, func(attempt int, req *http.Request) *http.Response {
@@ -257,13 +360,18 @@ func TestOnRetry(t *testing.T) {
 				return unavailable(req)
 			case 2:
 				// Progress, then a failure: the budget starts over (spec T5a).
-				body = append(record(0), terminalFrame("unavailable")...)
+				body = append(record(0, false), terminalFrame("unavailable")...)
 			case 3:
-				// A drain after progress is a planned handover, not a retry
-				// (spec T6).
-				body = append(record(1), terminalFrame("server_draining")...)
+				// Reconnect advice is a planned handover, not a retry (spec T6a).
+				body = record(1, true)
+			case 4:
+				// A drain after progress is a planned handover, not a retry (spec T6).
+				body = append(record(2, false), terminalFrame("server_draining")...)
+			case 5:
+				// A drain without prior progress counts as a retry (spec T6).
+				body = terminalFrame("server_draining")
 			default:
-				body = record(2)
+				body = record(3, false)
 			}
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body)), Request: req}
 		})
@@ -272,28 +380,17 @@ func TestOnRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer session.Close()
-		for want := range uint64(3) {
+		for want := range uint64(4) {
 			if !session.Next() || session.Record().SeqNum != want {
 				t.Fatalf("got record %v, %v, want %d", session.Record().SeqNum, session.Err(), want)
 			}
 		}
-		expectEvents(t, events.get(), "read_session", 3, 1, 1)
-	})
-
-	t.Run("read session gives up", func(t *testing.T) {
-		var events retryEvents
-		client := newRetryClient(t, RetryConfig{MaxAttempts: new(2), OnRetry: events.record}, func(_ int, req *http.Request) *http.Response {
-			return unavailable(req)
-		})
-		session, err := client.Basin("my-basin").Stream("s").ReadSession(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
+		got := events.get()
+		expectEvents(t, got, "read_session", 3, 1, 1, 1)
+		var serverErr *ServerError
+		if !errors.As(got[2].Err, &serverErr) || serverErr.Code != string(ErrorCodeServerDraining) {
+			t.Fatalf("event 2: got %v, want server_draining", got[2].Err)
 		}
-		defer session.Close()
-		if session.Next() {
-			t.Fatal("unexpected record")
-		}
-		expectEvents(t, events.get(), "read_session", 2, 1)
 	})
 
 	for _, tc := range []struct {
@@ -305,12 +402,6 @@ func TestOnRetry(t *testing.T) {
 	}{
 		{"append session", "append_session", []appendScript{nil, ackThen(t, 0, nil)}, appendOne, []int{1}},
 		{"producer", "producer", []appendScript{nil, ackThen(t, 0, nil)}, produceOne, []int{1}},
-		{"append session gives up", "append_session", nil, func(ctx context.Context, stream *StreamClient) error {
-			if err := appendOne(ctx, stream); err == nil {
-				return errors.New("expected the append to fail")
-			}
-			return nil
-		}, []int{1}},
 		// A drain after progress is a planned handover, not a retry, even
 		// with a batch unacked (spec T6).
 		{"append session drain after progress", "append_session", []appendScript{
@@ -347,6 +438,259 @@ func TestOnRetry(t *testing.T) {
 			expectEvents(t, events.get(), tc.operation, 2, tc.attempts...)
 		})
 	}
+
+	t.Run("draining producer close", func(t *testing.T) {
+		var events retryEvents
+		var server sync.WaitGroup
+		t.Cleanup(server.Wait)
+		firstArrived := make(chan struct{})
+		releaseFirst := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseFirst) }) }
+		defer release()
+		client := newRetryClient(t, RetryConfig{MaxAttempts: new(2), OnRetry: events.record}, func(attempt int, req *http.Request) *http.Response {
+			if attempt == 1 {
+				close(firstArrived)
+				select {
+				case <-releaseFirst:
+				case <-req.Context().Done():
+				}
+				return unavailable(req)
+			}
+			body, writer := io.Pipe()
+			server.Go(func() {
+				if ackThen(t, 0, nil)(internalframing.NewFrameReader(req.Body), writer) {
+					_ = writer.Close()
+				}
+				_, _ = io.Copy(io.Discard, req.Body)
+				<-req.Context().Done()
+				_ = writer.CloseWithError(req.Context().Err())
+			})
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body, Request: req}
+		})
+		producer, err := client.Basin("my-basin").Stream("s").Producer(ctx, &ProducerOptions{Linger: new(time.Duration(0))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket, err := producer.Submit(ctx, AppendRecord{Body: []byte("drain")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-firstArrived
+		closeErrCh := make(chan error, 1)
+		go func() { closeErrCh <- producer.Close() }()
+		deadline := time.Now().Add(2 * time.Second)
+		for producer.State().Status != AppendSessionStatusClosing {
+			if time.Now().After(deadline) {
+				t.Fatal("producer never entered closing state")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		release()
+		if err := <-closeErrCh; err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		ack, err := ticket.Ack(ctx)
+		if err != nil || ack.SeqNum != 0 {
+			t.Fatalf("Ack: got %v, %v, want seq 0", ack, err)
+		}
+		expectEvents(t, events.get(), "producer", 2, 1)
+	})
+
+	t.Run("abort and close inside OnRetry", func(t *testing.T) {
+		t.Run("unary client close", func(t *testing.T) {
+			var requests atomic.Int32
+			var client *Client
+			client = newRetryClient(t, RetryConfig{
+				MaxAttempts: new(3),
+				OnRetry:     func(RetryEvent) { _ = client.Close() },
+			}, func(_ int, req *http.Request) *http.Response {
+				requests.Add(1)
+				return unavailableWithRetryAfter(req, "30000")
+			})
+			_, err := client.Basin("my-basin").Stream("s").CheckTail(ctx)
+			var aborted *AbortedError
+			if !errors.As(err, &aborted) {
+				t.Fatalf("got %v, want *AbortedError", err)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Fatalf("sent %d requests, want 1", got)
+			}
+		})
+
+		t.Run("read session close", func(t *testing.T) {
+			var requests atomic.Int32
+			var session *ReadSession
+			var sawOpen bool
+			client := newRetryClient(t, RetryConfig{
+				MaxAttempts: new(3),
+				OnRetry: func(RetryEvent) {
+					sawOpen = session.IsOpen()
+					_ = session.Close()
+				},
+			}, func(_ int, req *http.Request) *http.Response {
+				requests.Add(1)
+				return unavailableWithRetryAfter(req, "30000")
+			})
+			var err error
+			session, err = client.Basin("my-basin").Stream("s").ReadSession(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			if session.Next() {
+				t.Fatal("unexpected record")
+			}
+			var closedErr *SessionClosedError
+			if !errors.As(session.Err(), &closedErr) {
+				t.Fatalf("got %v, want *SessionClosedError", session.Err())
+			}
+			if !sawOpen || requests.Load() != 1 {
+				t.Fatalf("sawOpen=%v requests=%d, want true, 1", sawOpen, requests.Load())
+			}
+		})
+
+		t.Run("producer abort and state", func(t *testing.T) {
+			var requests atomic.Int32
+			prodCtx, prodCancel := context.WithCancel(ctx)
+			defer prodCancel()
+			var producer *Producer
+			var observed ProducerState
+			client := newRetryClient(t, RetryConfig{
+				MaxAttempts: new(3),
+				OnRetry: func(RetryEvent) {
+					observed = producer.State()
+					prodCancel()
+				},
+			}, func(_ int, req *http.Request) *http.Response {
+				requests.Add(1)
+				return unavailableWithRetryAfter(req, "30000")
+			})
+			var err error
+			producer, err = client.Basin("my-basin").Stream("s").Producer(prodCtx, &ProducerOptions{Linger: new(time.Duration(0))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer producer.Close()
+			ticket, err := producer.Submit(ctx, AppendRecord{Body: []byte("x")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = producer.Flush(ctx)
+			var aborted *AbortedError
+			if !errors.As(err, &aborted) {
+				t.Fatalf("Flush: got %v, want *AbortedError", err)
+			}
+			if _, err := ticket.Ack(ctx); err == nil {
+				t.Fatal("expected ticket to fail on abort")
+			}
+			_ = producer.Close()
+			if observed.Status != AppendSessionStatusOpen || observed.UnackedRecords != 1 || requests.Load() != 1 {
+				t.Fatalf("observed=%+v requests=%d, want open with 1 unacked and 1 request", observed, requests.Load())
+			}
+		})
+	})
+
+	t.Run("concurrent calls", func(t *testing.T) {
+		var events retryEvents
+		var server sync.WaitGroup
+		t.Cleanup(server.Wait)
+		var mu sync.Mutex
+		seen := make(map[string]int)
+		ackPayload, err := proto.Marshal(&pb.AppendAck{
+			Start: &pb.StreamPosition{SeqNum: 0},
+			End:   &pb.StreamPosition{SeqNum: 1},
+			Tail:  &pb.StreamPosition{SeqNum: 1},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := newRetryClient(t, RetryConfig{MaxAttempts: new(2), OnRetry: events.record}, func(_ int, req *http.Request) *http.Response {
+			key := req.Method + " " + req.URL.Path + " " + req.Header.Get("Content-Type")
+			mu.Lock()
+			seen[key]++
+			n := seen[key]
+			mu.Unlock()
+			if n == 1 {
+				return unavailable(req)
+			}
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/tail"):
+				resp := jsonResponse(http.StatusOK, "", `{"tail":{"seq_num":1,"timestamp":1}}`)
+				resp.Request = req
+				return resp
+			case req.Method == http.MethodGet:
+				frame := internalframing.CreateFrame(readBatch, false, internalframing.CompressionNone)
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(frame)), Request: req}
+			case strings.HasPrefix(req.Header.Get("Content-Type"), "s2s/"):
+				body, writer := io.Pipe()
+				server.Go(func() {
+					if ackThen(t, 0, nil)(internalframing.NewFrameReader(req.Body), writer) {
+						_ = writer.Close()
+					}
+					_, _ = io.Copy(io.Discard, req.Body)
+					<-req.Context().Done()
+					_ = writer.CloseWithError(req.Context().Err())
+				})
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body, Request: req}
+			default:
+				header := http.Header{"Content-Type": {"application/protobuf"}}
+				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(ackPayload)), Request: req}
+			}
+		})
+
+		stream := client.Basin("my-basin").Stream("s")
+		errs := make(chan error, 4)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, err := stream.CheckTail(ctx)
+			errs <- err
+		})
+		wg.Go(func() {
+			_, err := stream.Append(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+			errs <- err
+		})
+		wg.Go(func() {
+			session, err := stream.ReadSession(ctx, nil)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer session.Close()
+			if !session.Next() {
+				errs <- session.Err()
+				return
+			}
+			errs <- nil
+		})
+		wg.Go(func() {
+			errs <- produceOne(ctx, stream)
+		})
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent call failed: %v", err)
+			}
+		}
+
+		got := events.get()
+		var ops []string
+		for _, ev := range got {
+			var serverErr *ServerError
+			if ev.Basin != testRetryBasin || ev.Stream != "s" || ev.Attempt != 1 || ev.MaxAttempts != 2 || ev.Delay != 0 ||
+				!errors.As(ev.Err, &serverErr) || serverErr.Status != http.StatusServiceUnavailable ||
+				serverErr.call.op.operation != ev.Operation {
+				t.Fatalf("unexpected event: %+v", ev)
+			}
+			ops = append(ops, ev.Operation)
+		}
+		slices.Sort(ops)
+		want := []string{"append", "check_tail", "producer", "read_session"}
+		if !slices.Equal(ops, want) {
+			t.Fatalf("got operations %v, want %v", ops, want)
+		}
+	})
 }
 
 func produceOne(ctx context.Context, stream *StreamClient) error {
