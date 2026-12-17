@@ -165,3 +165,35 @@ func TestReadBatchSessionUntilCaughtUp(t *testing.T) {
 		t.Fatalf("expected Next to fail with the yielded error, got %v", session.Err())
 	}
 }
+
+// spec: r1 R6d
+func TestReadBatchSessionEventsYieldHeartbeatsBetweenBatches(t *testing.T) {
+	var body bytes.Buffer
+	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 0}, {SeqNum: 1}}, &pb.StreamPosition{SeqNum: 2}))
+	body.Write(buildReadBatchFrameWithTail(t, nil, &pb.StreamPosition{SeqNum: 2, Timestamp: 20}))
+	body.Write(buildReadBatchFrameWithTail(t, []*pb.SequencedRecord{{SeqNum: 2, Timestamp: 20}}, nil))
+	rt := &staticStatusRoundTripper{status: http.StatusOK, body: body.Bytes()}
+	session, err := newFrameServedStreamClient(rt).ReadBatchSession(context.Background(), &ReadOptions{Wait: new(uint32(0))})
+	if err != nil {
+		t.Fatalf("open read batch session: %v", err)
+	}
+	defer session.Close()
+
+	got := make([]string, 0, 3)
+	for event, err := range session.Events() {
+		if err != nil {
+			t.Fatalf("events: %v", err)
+		}
+		if tail := event.Heartbeat; tail != nil {
+			got = append(got, fmt.Sprintf("heartbeat %d/%d", tail.SeqNum, tail.Timestamp))
+			continue
+		}
+		got = append(got, fmt.Sprintf("batch of %d", len(event.Batch.Records)))
+		if len(got) == 3 {
+			break
+		}
+	}
+	if want := []string{"batch of 2", "heartbeat 2/20", "batch of 1"}; !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+}

@@ -30,18 +30,28 @@ type LocationName string
 
 // Encryption algorithm.
 type EncryptionAlgorithm string
+
+// Unit of a metric value.
 type MetricUnit string
+
+// Interval that timeseries metrics are aggregated over.
 type TimeseriesInterval string
 
-// Account-level metric sets.
-// `estimated-billable-usage` returns estimated USD by billing dimension and as a `total` series.
-// Supports hour (default) and day intervals, aggregating finalized hours. Daily points may be partial.
+// Account-level metric sets. [AccountMetricSetEstimatedBillableUsage] returns
+// estimated USD per billing dimension and as a total series, by hour (the
+// default) or day, over finalized hours. Daily points may be partial.
 type AccountMetricSet string
+
+// Basin-level metric sets.
 type BasinMetricSet string
+
+// Stream-level metric sets.
 type StreamMetricSet string
+
+// How a stream handles record timestamps.
 type TimestampingMode string
 
-// Outcome of a create or ensure operation, reported in the `s2-provision-result` response header.
+// Outcome of an ensure call.
 type ProvisionResult string
 
 const (
@@ -102,6 +112,7 @@ const (
 	ProvisionResultNoop ProvisionResult = "noop"
 )
 
+// An access token, as listed.
 type AccessTokenInfo struct {
 	// Access token ID.
 	ID AccessTokenID `json:"id"`
@@ -162,6 +173,8 @@ const (
 	OperationDeleteNetworkPolicy = "delete-network-policy"
 )
 
+// Resources an access token may use: one exact name, or every name with a
+// prefix. Exactly one kind applies.
 type ResourceSet struct {
 	// Match only the resource with this exact name.
 	// Use an empty string to match no resources.
@@ -185,6 +198,7 @@ type PermittedOperationGroups struct {
 	Stream *ReadWritePermissions `json:"stream,omitempty"`
 }
 
+// Read and write permissions.
 type ReadWritePermissions struct {
 	// Read permission.
 	Read bool `json:"read,omitempty"`
@@ -192,6 +206,7 @@ type ReadWritePermissions struct {
 	Write bool `json:"write,omitempty"`
 }
 
+// Information about a basin.
 type BasinInfo struct {
 	// Basin name.
 	Name BasinName `json:"name"`
@@ -231,6 +246,7 @@ type PrivateNet struct {
 	Unknown string `json:"-"`
 }
 
+// How the account reaches a location over AWS PrivateLink.
 type AwsPrivateNet struct {
 	// AWS PrivateLink endpoint service name, for creating a VPC endpoint.
 	ServiceName string `json:"service_name"`
@@ -240,6 +256,7 @@ type AwsPrivateNet struct {
 	PrivateDnsName *string `json:"private_dns_name,omitempty"`
 }
 
+// Configuration of a basin.
 type BasinConfig struct {
 	// Create stream on append if it doesn't exist, using the default stream configuration.
 	CreateStreamOnAppend *bool `json:"create_stream_on_append,omitempty"`
@@ -252,6 +269,7 @@ type BasinConfig struct {
 	DefaultStreamConfig *StreamConfig `json:"default_stream_config,omitempty"`
 }
 
+// Information about a stream.
 type StreamInfo struct {
 	// Stream name.
 	Name StreamName `json:"name"`
@@ -263,6 +281,7 @@ type StreamInfo struct {
 	Cipher *EncryptionAlgorithm `json:"cipher,omitempty"`
 }
 
+// Configuration of a stream.
 type StreamConfig struct {
 	// Delete-on-empty configuration.
 	DeleteOnEmpty *DeleteOnEmptyConfig `json:"delete_on_empty,omitempty"`
@@ -277,12 +296,14 @@ type StreamConfig struct {
 	Timestamping *TimestampingConfig `json:"timestamping,omitempty"`
 }
 
+// When an empty stream is deleted automatically.
 type DeleteOnEmptyConfig struct {
 	// Minimum age in seconds before an empty stream can be deleted.
 	// Set to 0 (default) to disable delete-on-empty (don't delete automatically).
 	MinAgeSecs *uint64 `json:"min_age_secs,omitempty"`
 }
 
+// How long a stream keeps records. Exactly one kind applies.
 type RetentionPolicy struct {
 	// Age in seconds for automatic trimming of records older than this threshold.
 	// This must be set to a value greater than 0 seconds.
@@ -316,6 +337,7 @@ type StreamPosition struct {
 	Timestamp uint64 `json:"timestamp"`
 }
 
+// Changes to a basin's configuration. Nil fields are left unchanged.
 type BasinReconfiguration struct {
 	// Create a stream on append.
 	CreateStreamOnAppend *bool `json:"create_stream_on_append,omitempty"`
@@ -369,6 +391,7 @@ func (r BasinReconfiguration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 
+// Changes to a stream's configuration. Nil fields are left unchanged.
 type StreamReconfiguration struct {
 	// Delete-on-empty configuration.
 	DeleteOnEmpty *DeleteOnEmptyReconfiguration `json:"delete_on_empty,omitempty"`
@@ -378,7 +401,7 @@ type StreamReconfiguration struct {
 	// Retention policy for the stream.
 	// If nil, the current retention policy is left unchanged.
 	RetentionPolicy *RetentionPolicy `json:"retention_policy,omitempty"`
-	// Set to true to clear the retention policy, restoring the server default (7 days).
+	// Set to true to clear the retention policy, restoring the default.
 	// Takes precedence over RetentionPolicy.
 	ClearRetentionPolicy bool `json:"-"`
 	// Storage class for recent writes.
@@ -422,6 +445,7 @@ func (r StreamReconfiguration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 
+// Changes to the delete-on-empty configuration.
 type DeleteOnEmptyReconfiguration struct {
 	// Minimum age in seconds before an empty stream can be deleted.
 	// Set to 0 to disable delete-on-empty (don't delete automatically).
@@ -442,6 +466,7 @@ func (r DeleteOnEmptyReconfiguration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 
+// Changes to the timestamping configuration.
 type TimestampingReconfiguration struct {
 	// Timestamping mode for appends that influences how timestamps are handled.
 	Mode *TimestampingMode `json:"mode,omitempty"`
@@ -472,6 +497,7 @@ func (r TimestampingReconfiguration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 
+// Single named value.
 type ScalarMetric struct {
 	// Metric name.
 	Name string `json:"name"`
@@ -489,7 +515,7 @@ type LabelMetric struct {
 	Values []string `json:"values"`
 }
 
-// Named series of `(timestamp, value)` points each representing an instantaneous value.
+// Named series of points, each an instantaneous value.
 type GaugeMetric struct {
 	// Timeseries name.
 	Name string `json:"name"`
@@ -499,6 +525,7 @@ type GaugeMetric struct {
 	Values []MetricSample `json:"values"`
 }
 
+// Named series of points, each accumulated over an interval.
 type AccumulationMetric struct {
 	// The interval at which data points are accumulated.
 	Interval TimeseriesInterval `json:"interval"`
@@ -513,8 +540,10 @@ type AccumulationMetric struct {
 
 // MetricSample is a timeseries data point.
 type MetricSample struct {
+	// When the value was taken, or the start of its interval.
 	Timestamp time.Time
-	Value     float64
+	// The value.
+	Value float64
 }
 
 // MarshalJSON encodes s as the API's [timestamp, value] pair, where the
@@ -589,12 +618,13 @@ func (r *RecordMetric) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// One metric in a metric set. Exactly one kind applies.
 type Metric struct {
 	// Single named value.
 	Scalar *ScalarMetric `json:"scalar,omitempty"`
-	// Named series of `(timestamp, value)` points representing an accumulation over a specified bucket.
+	// Named series of points, each accumulated over an interval.
 	Accumulation *AccumulationMetric `json:"accumulation,omitempty"`
-	// Named series of `(timestamp, value)` points each representing an instantaneous value.
+	// Named series of points, each an instantaneous value.
 	Gauge *GaugeMetric `json:"gauge,omitempty"`
 	// Set of string labels.
 	Label *LabelMetric `json:"label,omitempty"`
@@ -615,11 +645,13 @@ type RecordMetric struct {
 	Fields map[string]string `json:"fields"`
 }
 
+// Metrics returned by [MetricsClient].
 type MetricSetResponse struct {
 	// Metrics comprising the set.
 	Values []Metric `json:"values"`
 }
 
+// One page of access tokens.
 type ListAccessTokensResponse struct {
 	// Matching access tokens.
 	AccessTokens []AccessTokenInfo `json:"access_tokens"`
@@ -627,11 +659,13 @@ type ListAccessTokensResponse struct {
 	HasMore bool `json:"has_more"`
 }
 
+// A newly issued access token.
 type IssueAccessTokenResponse struct {
 	// Created access token.
 	AccessToken string `json:"access_token"`
 }
 
+// One page of basins.
 type ListBasinsResponse struct {
 	// Matching basins.
 	Basins []BasinInfo `json:"basins"`
@@ -639,6 +673,7 @@ type ListBasinsResponse struct {
 	HasMore bool `json:"has_more"`
 }
 
+// One page of streams.
 type ListStreamsResponse struct {
 	// Matching streams.
 	Streams []StreamInfo `json:"streams"`
@@ -660,6 +695,7 @@ func NewHeader(name, value string) Header {
 	return Header{Name: []byte(name), Value: []byte(value)}
 }
 
+// A record read from a stream.
 type SequencedRecord struct {
 	// Body of the record.
 	Body []byte
@@ -677,12 +713,15 @@ func (r SequencedRecord) IsCommandRecord() bool {
 	return len(r.Headers) == 1 && len(r.Headers[0].Name) == 0
 }
 
+// Records returned by one read.
 type ReadBatch struct {
-	// Records that are durably sequenced on the stream, retrieved based on the requested criteria.
-	// Never empty on an SSE `batch` event. On a single-batch read, empty when no records match before reaching the tail (including after `wait` elapses) or hitting a `bytes` or `until` bound.
+	// Records read, in order. A read session never returns an empty batch. A
+	// single Read returns none when no records match before it reaches the
+	// tail, or a Bytes or Until limit.
 	Records []SequencedRecord `json:"records"`
-	// Sequence number that will be assigned to the next record on the stream, and timestamp of the last record.
-	// Included whenever a read reaches the tail without hitting a `count` or `bytes` limit (for read sessions, on the batch or a `ping` event), as well as on non-empty batches serving recent records.
+	// The stream's tail: the sequence number the next record will get, and
+	// the last record's timestamp. Set when the read reaches the tail without
+	// hitting a Count or Bytes limit, and on some batches of recent records.
 	Tail *StreamPosition `json:"tail,omitempty"`
 }
 
@@ -699,26 +738,29 @@ type AppendRecord struct {
 	Body []byte `json:"body,omitempty"`
 }
 
-// Payload of an `append` request.
+// A batch of records to append atomically.
 type AppendInput struct {
 	// Batch of records to append atomically, which must contain at least one record, and no more than 1000.
 	// The total size of a batch of records may not exceed 1 MiB of metered bytes.
 	Records []AppendRecord `json:"records"`
 	// Enforce that the sequence number assigned to the first record matches.
 	MatchSeqNum *uint64 `json:"match_seq_num,omitempty"`
-	// Enforce a fencing token, which starts out as an empty string that can be overridden by a `fence` command record.
+	// Enforce a fencing token. A stream's token starts out empty, and a fence
+	// command record sets it.
 	FencingToken *string `json:"fencing_token,omitempty"`
 }
 
-// Success response to an `append` request.
+// Acknowledgment of an appended batch.
 type AppendAck struct {
 	// Sequence number and timestamp of the first record that was appended.
 	Start StreamPosition `json:"start"`
-	// Sequence number of the last record that was appended `+ 1`, and timestamp of the last record that was appended.
-	// The difference between `end.seq_num` and `start.seq_num` will be the number of records appended.
+	// Sequence number after the last appended record, and that record's
+	// timestamp. End.SeqNum minus Start.SeqNum is the number of records
+	// appended.
 	End StreamPosition `json:"end"`
-	// Sequence number that will be assigned to the next record on the stream, and timestamp of the last record on the stream.
-	// This can be greater than the `end` position in case of concurrent appends.
+	// The stream's tail: the sequence number the next record will get, and
+	// the last record's timestamp. It can be past End if other appends
+	// happened at the same time.
 	Tail StreamPosition `json:"tail"`
 }
 
@@ -766,12 +808,14 @@ type ProducerOptions struct {
 	MaxUnackedBytes *uint64
 }
 
+// Options for [StreamClient.AppendSession].
 type AppendSessionOptions struct {
 	// Metered bytes of accepted batches that may await acks before Submit
 	// waits for capacity. Defaults to 5 MiB; must be at least 1 MiB.
 	MaxUnackedBytes *uint64
 }
 
+// Arguments for [AccessTokensClient.List].
 type ListAccessTokensArgs struct {
 	// Filter to access tokens whose IDs begin with this prefix.
 	// It must not contain NUL bytes.
@@ -783,6 +827,7 @@ type ListAccessTokensArgs struct {
 	Limit *int `json:"limit,omitempty"`
 }
 
+// Arguments for [AccessTokensClient.ListAll].
 type ListAllAccessTokensArgs struct {
 	// Filter to access tokens whose IDs begin with this prefix.
 	// It must not contain NUL bytes.
@@ -792,6 +837,7 @@ type ListAllAccessTokensArgs struct {
 	StartAfter string
 }
 
+// Arguments for [AccessTokensClient.Issue].
 type IssueAccessTokenArgs struct {
 	// Access token ID.
 	// It must be unique to the account and between 1 and 96 bytes in length, and must not contain NUL bytes.
@@ -810,8 +856,8 @@ type IssueAccessTokenArgs struct {
 	NetworkPolicy string `json:"network_policy,omitempty"`
 }
 
-// What a token may be used from, per path. At least one of `public_net` and `private_net` must
-// be set.
+// What a token may be used from, per path. At least one of PublicNet and
+// PrivateNet must be set.
 type NetworkPolicy struct {
 	// Governs requests arriving over the public path.
 	// When omitted, the token cannot be used over the public path.
@@ -841,11 +887,13 @@ type PrivateNetPolicy struct {
 	Unknown string `json:"-"`
 }
 
+// AWS VPC endpoints an access token may be used through.
 type AwsPrivateNetPolicy struct {
 	// AWS VPC endpoint IDs through which the token may be used.
 	VpceIDs []string `json:"vpce_ids"`
 }
 
+// A network policy.
 type NetworkPolicyInfo struct {
 	// Full reference, `<slug>.<nonce>`, which access tokens are bound to.
 	ID string `json:"id"`
@@ -857,6 +905,7 @@ type NetworkPolicyInfo struct {
 	Policy NetworkPolicy `json:"policy"`
 }
 
+// Arguments for [NetworkPoliciesClient.List].
 type ListNetworkPoliciesArgs struct {
 	// Filter to policies whose slugs begin with this prefix.
 	Prefix string `json:"prefix,omitempty"`
@@ -866,6 +915,7 @@ type ListNetworkPoliciesArgs struct {
 	Limit *int `json:"limit,omitempty"`
 }
 
+// Arguments for [NetworkPoliciesClient.ListAll].
 type ListAllNetworkPoliciesArgs struct {
 	// Filter to policies whose slugs begin with this prefix.
 	Prefix string
@@ -873,6 +923,7 @@ type ListAllNetworkPoliciesArgs struct {
 	StartAfter string
 }
 
+// One page of network policies.
 type ListNetworkPoliciesResponse struct {
 	// Matching network policies.
 	NetworkPolicies []NetworkPolicyInfo `json:"network_policies"`
@@ -880,6 +931,7 @@ type ListNetworkPoliciesResponse struct {
 	HasMore bool `json:"has_more"`
 }
 
+// Arguments for [NetworkPoliciesClient.Create].
 type CreateNetworkPolicyArgs struct {
 	// Slug, unique to the account. Up to 96 characters of letters, digits, `-` and `_`.
 	Slug string `json:"slug"`
@@ -887,11 +939,13 @@ type CreateNetworkPolicyArgs struct {
 	Policy NetworkPolicy `json:"policy"`
 }
 
+// Arguments for [AccessTokensClient.Revoke].
 type RevokeAccessTokenArgs struct {
 	// Access token ID.
 	ID AccessTokenID `json:"id"`
 }
 
+// Arguments for [BasinsClient.List].
 type ListBasinsArgs struct {
 	// Filter to basins whose names begin with this prefix.
 	Prefix string `json:"prefix,omitempty"`
@@ -901,6 +955,7 @@ type ListBasinsArgs struct {
 	Limit *int `json:"limit,omitempty"`
 }
 
+// Arguments for [BasinsClient.ListAll].
 type ListAllBasinsArgs struct {
 	// Filter to basins whose names begin with this prefix.
 	Prefix string
@@ -910,6 +965,7 @@ type ListAllBasinsArgs struct {
 	IncludeDeleted bool
 }
 
+// Arguments for [BasinsClient.Create].
 type CreateBasinArgs struct {
 	// Basin name which must be globally unique.
 	// It can be between 8 and 48 bytes in length, and comprise lowercase letters, numbers and hyphens.
@@ -923,6 +979,7 @@ type CreateBasinArgs struct {
 	Location *LocationName `json:"location,omitempty"`
 }
 
+// Arguments for [BasinsClient.Reconfigure].
 type ReconfigureBasinArgs struct {
 	// Basin name.
 	Basin BasinName
@@ -951,6 +1008,7 @@ type EnsureBasinResponse struct {
 	Basin BasinInfo
 }
 
+// Arguments for [StreamsClient.List].
 type ListStreamsArgs struct {
 	// Filter to streams whose names begin with this prefix.
 	// It must not contain NUL bytes.
@@ -962,6 +1020,7 @@ type ListStreamsArgs struct {
 	Limit *int `json:"limit,omitempty"`
 }
 
+// Arguments for [StreamsClient.ListAll].
 type ListAllStreamsArgs struct {
 	// Filter to streams whose names begin with this prefix.
 	// It must not contain NUL bytes.
@@ -973,6 +1032,7 @@ type ListAllStreamsArgs struct {
 	IncludeDeleted bool
 }
 
+// Arguments for [StreamsClient.Create].
 type CreateStreamArgs struct {
 	// Stream name that is unique to the basin.
 	// It can be between 1 and 253 bytes in length, and must not contain NUL bytes.
@@ -981,6 +1041,7 @@ type CreateStreamArgs struct {
 	Config *StreamConfig `json:"config,omitempty"`
 }
 
+// Arguments for [StreamsClient.Reconfigure].
 type ReconfigureStreamArgs struct {
 	// Stream name.
 	Stream StreamName
@@ -994,7 +1055,7 @@ type EnsureStreamArgs struct {
 	Stream StreamName
 	// Desired stream configuration before basin defaults are applied.
 	// Missing fields are filled from the current basin default stream configuration and then
-	// global defaults before comparing or writing. If omitted, the stream is ensured using those
+	// server defaults before comparing or writing. If omitted, the stream is ensured using those
 	// defaults.
 	Config *StreamConfig
 }

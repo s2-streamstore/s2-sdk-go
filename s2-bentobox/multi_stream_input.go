@@ -105,7 +105,7 @@ func streamsManager(
 		existingWorkers[stream] = worker
 
 		connect := func(ctx context.Context) (recvBatchSource, error) {
-			input, err := connectStreamInput(ctx, basin, cache, config.Logger, stream, config.MaxInFlight, config.StartSeqNum)
+			input, err := connectStreamInput(ctx, basin, cache, config.Logger, stream, config.StartSeqNum)
 			if err != nil {
 				return nil, err
 			}

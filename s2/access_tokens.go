@@ -25,7 +25,8 @@ func (a *AccessTokensClient) List(ctx context.Context, args *ListAccessTokensArg
 
 // list makes one list call. An empty page with has_more set fails with a
 // [ProtocolError]. With checkOrder, so does a page that does not advance past
-// args.StartAfter.
+// args.StartAfter, or one with more to come whose last key can't start the
+// next page.
 func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAccessTokensArgs, checkOrder bool) (*ListAccessTokensResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -41,7 +42,7 @@ func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAcce
 			requestTimeout:    a.client.requestTimeout,
 			connectionTimeout: a.client.connectionTimeout,
 			baseURL:           a.client.baseURL,
-			accessToken:       a.client.accessToken,
+			accessToken:       a.client.accessToken.reveal(),
 			logger:            a.client.logger,
 			compression:       a.client.compression,
 		}
@@ -51,7 +52,7 @@ func (a *AccessTokensClient) list(ctx context.Context, op opScope, args ListAcce
 		if err != nil {
 			return nil, err
 		}
-		if err := checkPage(result.AccessTokens, result.HasMore, args.StartAfter, accessTokenKey, checkOrder); err != nil {
+		if err := checkPage(result.AccessTokens, result.HasMore, args.StartAfter, accessTokenKey, accessTokenIDFilterProblem, checkOrder); err != nil {
 			return nil, err
 		}
 
@@ -110,7 +111,7 @@ func (a *AccessTokensClient) Issue(ctx context.Context, args IssueAccessTokenArg
 			requestTimeout:    a.client.requestTimeout,
 			connectionTimeout: a.client.connectionTimeout,
 			baseURL:           a.client.baseURL,
-			accessToken:       a.client.accessToken,
+			accessToken:       a.client.accessToken.reveal(),
 			logger:            a.client.logger,
 			compression:       a.client.compression,
 		}
@@ -143,7 +144,7 @@ func (a *AccessTokensClient) Revoke(ctx context.Context, args RevokeAccessTokenA
 			requestTimeout:    a.client.requestTimeout,
 			connectionTimeout: a.client.connectionTimeout,
 			baseURL:           a.client.baseURL,
-			accessToken:       a.client.accessToken,
+			accessToken:       a.client.accessToken.reveal(),
 			logger:            a.client.logger,
 			compression:       a.client.compression,
 		}

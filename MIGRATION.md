@@ -93,11 +93,10 @@ if err != nil {
 - If you don't set `ClientOptions.HTTPClient`, unary calls now use the same connections as sessions:
   - Changes you make to `http.DefaultTransport` no longer apply to the SDK. Set `ClientOptions.HTTPClient` instead.
   - Requests use HTTP/2. If you connect to a plain `http://` endpoint that only supports HTTP/1.1, requests to it will fail. s2-lite supports HTTP/2.
-  - `HTTPS_PROXY` and `HTTP_PROXY` are ignored. To use a proxy, set `ClientOptions.HTTPClient` with a transport that has `Proxy` set. Sessions will use it too.
 
 ### Read sessions
 
-- A read session now reads from the network only while `Next` or `UntilCaughtUp` runs. It sends no request until you first call one of them, and it doesn't fetch records ahead of you. Call `Next` from one goroutine at a time; `Close` and canceling the context still work from any goroutine.
+- A read session now reads from the network only while you read from it, with `Next`, `UntilCaughtUp` or `Events`. It sends no request until you first do, and it doesn't fetch records ahead of you. Read from one goroutine at a time; `Close` and canceling the context still work from any goroutine.
 - `CaughtUp()` and `CaughtUpFuture` are removed. Use `UntilCaughtUp()`, which iterates records until the session is caught up with the stream's tail, then stops and leaves the session open. If the session fails or is aborted while it isn't caught up, every `UntilCaughtUp` loop yields that error, like `Next` and `Err`.
 - `IsCaughtUp()` keeps its value after the session ends, and a reconnect no longer resets it.
 - A `416` response no longer changes the next read position (now `NextSeqNum()`), `LastObservedTail()`, or `IsCaughtUp()`. It always ends the session with an error, `*ReadUnwrittenError` when the response includes the tail, even on a request that resumes after a retry. Before, a resumed `416` could end the session with no error.
@@ -133,7 +132,7 @@ If a stop condition such as `Count` ends the session first, the loop ends with n
 - `Submit` takes a context and returns the ticket directly: `Submit(ctx, input) (*Ticket, error)`. It waits for capacity and accepts the batch before it returns. `SubmitFuture` is gone, and `BatchSubmitTicket` is now `Ticket`.
 - Canceling `ctx` while `Submit` waits accepts nothing and returns `*AbortedError`. If the session is closing or closed, `Submit` fails with `*SessionClosedError`.
 - `AppendSessionOptions.MaxInflightBytes` is now `MaxUnackedBytes`, a `*uint64`. Leave it nil for the default of 5 MiB; 0 fails with `*ValidationError`. `MaxInflightBatches` is removed; capacity is limited by bytes only.
-- `LastAckedPosition()` is now `LastAck()`. New accessors report the session's state: `IsOpen()`, `UnackedBytes()`, `UnackedBatches()`, and `AckedBatches()`.
+- `LastAckedPosition()` is removed. `State()` returns a snapshot of the session, with every field from the same moment: `Status` (open, closing, closed or failed), `Failure` once it has failed, `UnackedBytes`, `UnackedBatches`, `AckedBatches`, and `LastAck`.
 
 #### Before
 ```go
@@ -164,7 +163,7 @@ ack, err := ticket.Ack(ctx)
 - `Close` closes the session too. Canceling `ctx` aborts both.
 - `Submit` takes a context and returns the ticket directly: `Submit(ctx, record) (*RecordTicket, error)`. `RecordSubmitFuture` is gone, and `RecordSubmitTicket` is now `RecordTicket`.
 - `IndexedAppendAck` is now `RecordAck`, with `SeqNum` and `Batch` fields in place of the `SeqNum()` and `BatchAppendAck()` methods.
-- New accessors report the Producer's state: `IsOpen()`, `UnackedBytes()`, `UnackedRecords()`, `AckedRecords()`, and `LastAck()`.
+- `State()` returns a snapshot of the Producer, like an append session's, with `UnackedRecords` and `AckedRecords` in place of the batch counts.
 
 #### Before
 ```go

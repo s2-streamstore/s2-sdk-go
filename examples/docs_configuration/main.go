@@ -32,7 +32,7 @@ func main() {
 	// Example: Endpoints from environment variables
 	if os.Getenv("S2_ACCESS_TOKEN") != "" {
 		// ANCHOR: env-endpoints
-		// Reads S2_ACCESS_TOKEN, S2_ACCOUNT_ENDPOINT, and S2_BASIN_ENDPOINT.
+		// Reads S2_ACCESS_TOKEN and, optionally, S2_ACCOUNT_ENDPOINT and S2_BASIN_ENDPOINT.
 		client, err := s2.FromEnv(nil)
 		if err != nil {
 			log.Fatalf("create client: %v", err)

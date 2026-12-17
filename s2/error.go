@@ -41,9 +41,13 @@ type S2Error interface {
 // body was the API's error object. Compare codes with KnownCode and the
 // ErrorCode constants. Message is for people and must not be parsed.
 type ServerError struct {
+	// Message for people: the server's, or the status code if the response
+	// had none.
 	Message string
-	Code    string
-	Status  int
+	// Error code from the server, or empty.
+	Code string
+	// HTTP status.
+	Status int
 
 	call errorContext
 
@@ -125,6 +129,8 @@ const (
 	ErrorCodeTransactionConflict ErrorCode = "transaction_conflict"
 	// The service is temporarily unavailable or busy (HTTP 503).
 	ErrorCodeUnavailable ErrorCode = "unavailable"
+	// The request was not processed due to a temporary server condition and had no side effects (HTTP 503).
+	ErrorCodeUnprocessed ErrorCode = "unprocessed"
 	// The server timed out waiting for internal or upstream processing to complete (HTTP 504).
 	ErrorCodeUpstreamTimeout ErrorCode = "upstream_timeout"
 )
@@ -162,6 +168,7 @@ var errorCodes = map[ErrorCode]errorCodeInfo{
 	ErrorCodeStreamNotFound:        {404, false, true},
 	ErrorCodeTransactionConflict:   {409, true, true},
 	ErrorCodeUnavailable:           {503, true, false},
+	ErrorCodeUnprocessed:           {503, true, true},
 	ErrorCodeUpstreamTimeout:       {504, true, false},
 }
 
@@ -727,7 +734,7 @@ func (e *ConnectError) Error() string {
 	return e.call.format(e.Message)
 }
 
-// Unwrap returns the dial, proxy, or TLS error.
+// Unwrap returns the dial or TLS error.
 func (e *ConnectError) Unwrap() error {
 	return e.cause
 }

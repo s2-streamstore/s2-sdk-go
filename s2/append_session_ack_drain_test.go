@@ -94,7 +94,7 @@ func TestAppendSession_ReadAcksDrainsBeforeError(t *testing.T) {
 					t.Fatalf("acknowledged batch %d was left pending", i)
 				}
 			}
-			if got := session.LastAck(); got == nil || got.End.SeqNum != ackCount {
+			if got := session.State().LastAck; got == nil || got.End.SeqNum != ackCount {
 				t.Fatalf("last acknowledged position = %+v, want end %d", got, ackCount)
 			}
 			if got := transport.pendingWrites; got != tc.unacked {
@@ -340,5 +340,34 @@ func TestAppendSession_MaxAttemptsKeepsFinalErrorReachable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The final ack of a closing session closes it before the batch's ticket
+// settles. Close isn't called here, so nothing else can close the session.
+//
+// spec: r1 A8a, A9
+func TestFinalAckClosesClosingSession(t *testing.T) {
+	session, transport, entries := newAppendAckDrainSession(t, &RetryConfig{MaxAttempts: new(1)}, 1)
+	session.closing.Store(true)
+	done := make(chan struct{})
+	go func() {
+		session.readAcks(transport)
+		close(done)
+	}()
+	defer func() {
+		close(transport.errorsCh)
+		close(transport.acksCh)
+		<-done
+	}()
+	ack := AppendAck{Start: StreamPosition{SeqNum: 0}, End: StreamPosition{SeqNum: 1}, Tail: StreamPosition{SeqNum: 1}}
+	transport.acksCh <- &ack
+	select {
+	case <-entries[0].settled:
+	case <-time.After(time.Second):
+		t.Fatal("the batch never settled")
+	}
+	if got := session.State(); got.Status != AppendSessionStatusClosed || got.UnackedBatches != 0 || got.AckedBatches != 1 || got.LastAck == nil || *got.LastAck != ack {
+		t.Fatalf("got %+v, want closed with the ack", got)
 	}
 }

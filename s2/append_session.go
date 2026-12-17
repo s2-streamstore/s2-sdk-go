@@ -64,7 +64,8 @@ type AppendSession struct {
 	// failure is the session's failure, returned by Close (spec A8a, A9).
 	failure error
 
-	// stateMu guards the A9 state the accessors read.
+	// stateMu guards the A9 state that State reads, including closed and
+	// failure, which are written while holding it.
 	stateMu           sync.RWMutex
 	lastAckedPosition *AppendAck
 	unackedBytes      uint64
@@ -267,7 +268,16 @@ func (r *AppendSession) createSubmitFuture(input *AppendInput, size int64) *subm
 		defer close(done)
 		defer cancelWait()
 		if prev != nil {
-			<-prev
+			select {
+			case <-prev:
+			case <-waitCtx.Done():
+				// Withdrawn, or the session ended: drop the batch now rather
+				// than holding it until the submissions ahead finish, but keep
+				// this place in line so the next one still waits for them
+				// (spec A4a). reserve then fails, since waitCtx is done.
+				input = nil
+				<-prev
+			}
 		}
 		err := r.capacity.reserve(waitCtx, size)
 		if err != nil && r.pumpCtx.Err() != nil {
@@ -321,11 +331,16 @@ func (r *AppendSession) Flush(ctx context.Context) error {
 		return nil
 	}
 	// Acks arrive in order, so once the last accepted batch is acknowledged,
-	// every batch before it is too.
+	// every batch before it is too. An outcome that is already in wins over
+	// a canceled ctx, as for Ack (spec A6, A7).
 	select {
 	case <-last.settled:
-	case <-ctx.Done():
-		return r.op.fail(newAbortedError(ctx.Err()), 0)
+	default:
+		select {
+		case <-last.settled:
+		case <-ctx.Done():
+			return r.op.fail(newAbortedError(ctx.Err()), 0)
+		}
 	}
 	if last.result.err == nil {
 		return nil
@@ -344,14 +359,24 @@ func (r *AppendSession) Flush(ctx context.Context) error {
 // session's failure, if any. Every call returns the same result.
 func (r *AppendSession) Close() error {
 	r.closeOnce.Do(func() {
+		// Transition to closing or closed atomically under inflightMu and
+		// stateMu: with nothing pending the session is closed at once, never
+		// closing, and enqueues check closing under inflightMu so none can
+		// slip in after this check (spec A8a, A9).
+		r.inflightMu.Lock()
+		r.stateMu.Lock()
+		if len(r.inflightQueue) == 0 {
+			r.closedMu.Lock()
+			r.closed = true
+			r.closedMu.Unlock()
+		}
 		r.closing.Store(true)
-		r.capacity.Close()
-
+		r.stateMu.Unlock()
 		// A session that accepted nothing never started its pump.
 		neverStarted := false
-		r.inflightMu.Lock()
 		r.pumpOnce.Do(func() { neverStarted = true })
 		r.inflightMu.Unlock()
+		r.capacity.Close()
 		if neverStarted {
 			r.signalCloseDone()
 			if r.releaseClient != nil {
@@ -362,9 +387,12 @@ func (r *AppendSession) Close() error {
 		r.wakeupPump()
 		<-r.closeDone
 
+		r.stateMu.Lock()
 		r.closedMu.Lock()
 		r.closed = true
 		r.closedMu.Unlock()
+		r.unackedBytes, r.unackedBatches = 0, 0
+		r.stateMu.Unlock()
 
 		r.pumpCancel()
 		<-r.pumpDone
@@ -372,7 +400,6 @@ func (r *AppendSession) Close() error {
 		// Fail any entries that raced into the queue between drain completion
 		// and pump exit (Submit that passed the closing check just before Close).
 		r.inflightMu.Lock()
-		r.clearUnacked()
 		for _, entry := range r.inflightQueue {
 			if atomic.CompareAndSwapInt32(&entry.completed, 0, 1) {
 				entry.settle(&inflightResult{err: r.op.fail(newSessionClosedError(nil), 0)})
@@ -402,53 +429,64 @@ func (r *AppendSession) Close() error {
 	return r.failure
 }
 
-// IsOpen reports whether the session accepts new batches: true until Close
-// is called or the session fails or is aborted.
-func (r *AppendSession) IsOpen() bool {
-	return !r.closing.Load() && r.pumpCtx.Err() == nil
+// Lifecycle status of an append session or Producer.
+type AppendSessionStatus string
+
+const (
+	// Accepting new batches or records.
+	AppendSessionStatusOpen AppendSessionStatus = "open"
+	// Close was called, and accepted work is still settling.
+	AppendSessionStatusClosing AppendSessionStatus = "closing"
+	// Closed cleanly, or aborted with nothing pending.
+	AppendSessionStatusClosed AppendSessionStatus = "closed"
+	// Closed by a failure, or aborted with work pending.
+	AppendSessionStatusFailed AppendSessionStatus = "failed"
+)
+
+// Snapshot of an [AppendSession], returned by [AppendSession.State]. Every
+// field is from the same moment.
+type AppendSessionState struct {
+	// Lifecycle status.
+	Status AppendSessionStatus
+	// Error the session failed with, the same one Close returns. Set only
+	// when Status is AppendSessionStatusFailed.
+	Failure error
+	// Metered bytes of accepted batches awaiting acknowledgement, counted
+	// against MaxUnackedBytes. 0 once closed or failed.
+	UnackedBytes uint64
+	// Accepted batches awaiting acknowledgement. 0 once closed or failed.
+	UnackedBatches uint64
+	// Batches acknowledged so far.
+	AckedBatches uint64
+	// Most recent acknowledgement, or nil if there is none yet.
+	LastAck *AppendAck
 }
 
-// UnackedBytes returns the metered bytes of accepted batches that await an
-// outcome, which count against MaxUnackedBytes. It is 0 once the session
-// closes.
-func (r *AppendSession) UnackedBytes() uint64 {
+// State returns a snapshot of the session. It doesn't block, and it is safe to
+// call from any goroutine.
+func (r *AppendSession) State() AppendSessionState {
 	r.stateMu.RLock()
 	defer r.stateMu.RUnlock()
-	return r.unackedBytes
-}
-
-// UnackedBatches returns the number of accepted batches that await an
-// outcome. It is 0 once the session closes.
-func (r *AppendSession) UnackedBatches() uint64 {
-	r.stateMu.RLock()
-	defer r.stateMu.RUnlock()
-	return r.unackedBatches
-}
-
-// AckedBatches returns the number of batches acknowledged so far.
-func (r *AppendSession) AckedBatches() uint64 {
-	r.stateMu.RLock()
-	defer r.stateMu.RUnlock()
-	return r.ackedBatches
-}
-
-// LastAck returns the most recent ack, or nil before the first one.
-func (r *AppendSession) LastAck() *AppendAck {
-	r.stateMu.RLock()
-	defer r.stateMu.RUnlock()
-	if r.lastAckedPosition == nil {
-		return nil
+	state := AppendSessionState{
+		Status:         AppendSessionStatusOpen,
+		UnackedBytes:   r.unackedBytes,
+		UnackedBatches: r.unackedBatches,
+		AckedBatches:   r.ackedBatches,
 	}
-	cp := *r.lastAckedPosition
-	return &cp
-}
-
-// clearUnacked zeroes the unacked counts as the session closes, before any
-// pending batch or Close settles (spec A9).
-func (r *AppendSession) clearUnacked() {
-	r.stateMu.Lock()
-	r.unackedBytes, r.unackedBatches = 0, 0
-	r.stateMu.Unlock()
+	if r.lastAckedPosition != nil {
+		state.LastAck = new(*r.lastAckedPosition)
+	}
+	// Every write of closing, closed, and failure holds stateMu, together
+	// with zeroing the unacked counts, so they are read here with them.
+	switch {
+	case r.closed && r.failure != nil:
+		state.Status, state.Failure = AppendSessionStatusFailed, r.failure
+	case r.closed:
+		state.Status = AppendSessionStatusClosed
+	case r.closing.Load():
+		state.Status = AppendSessionStatusClosing
+	}
+	return state
 }
 
 // Adds a capacity-reserved entry to the inflight queue unless shutdown has already started.
@@ -1196,6 +1234,13 @@ func (r *AppendSession) handleAck(session *transportAppendSession, ack *AppendAc
 	r.ackedBatches++
 	if len(r.inflightQueue) == 0 {
 		r.idleSince = time.Now()
+		if r.closing.Load() {
+			// The final ack of a closing session closes it, before the
+			// batch's ticket settles.
+			r.closedMu.Lock()
+			r.closed = true
+			r.closedMu.Unlock()
+		}
 	}
 	r.stateMu.Unlock()
 	r.inflightMu.Unlock()
@@ -1225,6 +1270,9 @@ func (r *AppendSession) handOverOnAdvice(session *transportAppendSession) {
 	closed := r.closed
 	r.closedMu.RUnlock()
 	if closed {
+		// A final ack can close a closing session; the pump still has to
+		// notice so Close can finish.
+		r.wakeupPump()
 		return
 	}
 
@@ -1539,8 +1587,10 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	// waking waiting Submit calls, so neither a new Submit nor a woken waiter
 	// can observe SessionClosedError without the failure or stale A9 state
 	// (spec E6, A8, A9). Only record failure on the transition to closed so a
-	// late error or abort cannot alter a closed session.
-	r.clearUnacked()
+	// late error or abort cannot alter a closed session. stateMu is held
+	// throughout so State sees all of it or none of it.
+	r.stateMu.Lock()
+	r.unackedBytes, r.unackedBatches = 0, 0
 	r.closedMu.Lock()
 	firstClose := !r.closed
 	if firstClose {
@@ -1551,6 +1601,7 @@ func (r *AppendSession) failAllInflightLocked(err error) []*transportAppendSessi
 	}
 	r.closedMu.Unlock()
 	r.closing.Store(true)
+	r.stateMu.Unlock()
 	if firstClose {
 		r.capacity.Close()
 	}

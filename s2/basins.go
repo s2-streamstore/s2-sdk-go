@@ -31,7 +31,8 @@ func (b *BasinsClient) List(ctx context.Context, args *ListBasinsArgs) (*ListBas
 
 // list makes one list call. An empty page with has_more set fails with a
 // [ProtocolError]. With checkOrder, so does a page that does not advance past
-// args.StartAfter.
+// args.StartAfter, or one with more to come whose last key can't start the
+// next page.
 func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs, checkOrder bool) (*ListBasinsResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -47,7 +48,7 @@ func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}
@@ -57,7 +58,7 @@ func (b *BasinsClient) list(ctx context.Context, op opScope, args ListBasinsArgs
 		if err != nil {
 			return nil, err
 		}
-		if err := checkPage(result.Basins, result.HasMore, args.StartAfter, basinKey, checkOrder); err != nil {
+		if err := checkPage(result.Basins, result.HasMore, args.StartAfter, basinKey, basinNameFilterProblem, checkOrder); err != nil {
 			return nil, err
 		}
 
@@ -109,7 +110,7 @@ func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*Basin
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}
@@ -125,11 +126,9 @@ func (b *BasinsClient) Create(ctx context.Context, args CreateBasinArgs) (*Basin
 	})
 }
 
-// Ensure ensures a basin.
-//
-// It creates the basin if it doesn't exist, or ensures its config exactly matches the
-// provided configuration after defaults are applied. It uses HTTP PUT semantics and is always
-// idempotent.
+// Ensure creates the basin if it doesn't exist, or updates its config to
+// match the given one exactly, after defaults are applied. Repeating it has
+// no further effect.
 //
 // It returns [ProvisionResultCreated] with the basin info if the basin was newly created,
 // [ProvisionResultUpdated] if its config changed, or [ProvisionResultNoop] if no write was needed.
@@ -165,7 +164,7 @@ func (b *BasinsClient) Ensure(ctx context.Context, args EnsureBasinArgs) (*Ensur
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}
@@ -201,7 +200,7 @@ func (b *BasinsClient) Delete(ctx context.Context, basinName BasinName) error {
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}
@@ -233,7 +232,7 @@ func (b *BasinsClient) GetConfig(ctx context.Context, basinName BasinName) (*Bas
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}
@@ -270,7 +269,7 @@ func (b *BasinsClient) Reconfigure(ctx context.Context, args ReconfigureBasinArg
 			requestTimeout:    b.client.requestTimeout,
 			connectionTimeout: b.client.connectionTimeout,
 			baseURL:           b.client.baseURL,
-			accessToken:       b.client.accessToken,
+			accessToken:       b.client.accessToken.reveal(),
 			logger:            b.client.logger,
 			compression:       b.client.compression,
 		}

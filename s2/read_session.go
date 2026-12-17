@@ -120,9 +120,9 @@ type fetchOutcome int
 
 const (
 	fetchedRecords fetchOutcome = iota
-	// fetchedCaughtUp means a message left the session caught up while
-	// iterating until caught up (spec R8).
-	fetchedCaughtUp
+	// fetchedHeartbeat means a heartbeat arrived, leaving the session caught
+	// up (spec R8, R6d).
+	fetchedHeartbeat
 	// fetchEnded means the session settled; endErr is its failure, if any.
 	fetchEnded
 )
@@ -304,8 +304,8 @@ func (r *streamReader) settled() (bool, error) {
 }
 
 // fetch pulls from the stream until it has records to deliver, the session
-// ends, or, when stopWhenCaughtUp is set, a message leaves it caught up.
-func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome) {
+// ends, or, when stopOnHeartbeat is set, a heartbeat arrives.
+func (r *streamReader) fetch(stopOnHeartbeat bool) (*fetchedBatch, fetchOutcome) {
 	for {
 		if ended, _ := r.outcome(); ended {
 			r.closeAttempt()
@@ -362,8 +362,8 @@ func (r *streamReader) fetch(stopWhenCaughtUp bool) (*fetchedBatch, fetchOutcome
 			r.caughtUp = true
 			r.stateMu.Unlock()
 			r.afterBatch()
-			if stopWhenCaughtUp {
-				return nil, fetchedCaughtUp
+			if stopOnHeartbeat {
+				return nil, fetchedHeartbeat
 			}
 			continue
 		}
@@ -545,7 +545,7 @@ func (r *streamReader) openAttempt() error {
 	if err != nil {
 		return fail(newValidationError(fmt.Sprintf("cannot create request: %v", err)))
 	}
-	req.Header.Set("Authorization", "Bearer "+r.streamClient.basinClient.accessToken)
+	req.Header.Set("Authorization", "Bearer "+r.streamClient.basinClient.accessToken.reveal())
 	req.Header.Set("Accept", "application/protobuf")
 	req.Header.Set("Accept-Encoding", r.streamClient.basinClient.compression.AcceptEncoding())
 	req.Header.Set("Content-Type", "s2s/proto")
@@ -599,6 +599,10 @@ func (r *streamReader) openAttempt() error {
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
 		return fail(makeProtocolError(fmt.Errorf("expected status 200, got %d", resp.StatusCode), "read session"))
+	}
+	if err := checkSessionResponseEncoding(resp.Header, "read session"); err != nil {
+		_ = resp.Body.Close()
+		return fail(err)
 	}
 	if fired := stopTimer(); fired != nil {
 		// A timeout expired as the response began.
@@ -713,9 +717,10 @@ func (a *readAttempt) reconnectAdvised() bool {
 }
 
 // ReadSession reads records from a stream as the caller iterates it, reading
-// from the network only inside [ReadSession.Next] and [ReadSession.UntilCaughtUp].
-// Call those from one goroutine at a time. [ReadSession.Close] and canceling
-// the opening context work from any goroutine.
+// from the network only inside [ReadSession.Next],
+// [ReadSession.UntilCaughtUp] and [ReadSession.Events]. Call those from one
+// goroutine at a time. [ReadSession.Close] and canceling the opening context
+// work from any goroutine.
 type ReadSession struct {
 	reader  *streamReader
 	batch   *fetchedBatch
@@ -724,8 +729,8 @@ type ReadSession struct {
 	err     error
 }
 
-// Opens a streaming read session. It sends no request until you call Next or
-// iterate UntilCaughtUp.
+// Opens a streaming read session. It sends no request until you first read
+// from it.
 // Call Close when done consuming records. Canceling ctx aborts the session,
 // so pass a context that lasts as long as the session. A Count or Bytes of 0
 // fails with a [ValidationError].
@@ -755,12 +760,14 @@ const (
 	// advancedItem means iteration has a record, or a batch in the batch
 	// view, to return.
 	advancedItem advanceResult = iota
-	advancedCaughtUp
+	// advancedHeartbeat means a heartbeat arrived, and iteration asked to
+	// stop on one.
+	advancedHeartbeat
 	advancedEnd
 )
 
 // advance moves iteration to the next record.
-func (s *ReadSession) advance(stopWhenCaughtUp bool) advanceResult {
+func (s *ReadSession) advance(stopOnHeartbeat bool) advanceResult {
 	r := s.reader
 	if ended, endErr := r.settled(); ended {
 		// Closing or aborting discards records fetched but not delivered
@@ -770,13 +777,13 @@ func (s *ReadSession) advance(stopWhenCaughtUp bool) advanceResult {
 		return advancedEnd
 	}
 	if s.batch == nil {
-		batch, outcome := r.fetch(stopWhenCaughtUp)
+		batch, outcome := r.fetch(stopOnHeartbeat)
 		switch outcome {
 		case fetchEnded:
 			_, s.err = r.outcome()
 			return advancedEnd
-		case fetchedCaughtUp:
-			return advancedCaughtUp
+		case fetchedHeartbeat:
+			return advancedHeartbeat
 		}
 		s.batch, s.index = batch, 0
 	}
@@ -828,7 +835,7 @@ func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 		}
 		for !s.IsCaughtUp() {
 			switch s.advance(true) {
-			case advancedCaughtUp:
+			case advancedHeartbeat:
 				return
 			case advancedEnd:
 				if s.err != nil {
@@ -843,7 +850,51 @@ func (s *ReadSession) UntilCaughtUp() iter.Seq2[SequencedRecord, error] {
 	}
 }
 
-// Returns the record that Next last returned.
+// A record, or a heartbeat, from [ReadSession.Events].
+type ReadEvent struct {
+	// The next record. Zero for a heartbeat.
+	Record SequencedRecord
+	// Set only for a heartbeat: the stream's tail when the server sent it.
+	Heartbeat *StreamPosition
+}
+
+// Events iterates the session's records, along with the heartbeats the server
+// sends while it has no new records. A heartbeat holds the stream's tail, and
+// the session's state already reflects it when the heartbeat arrives. Use
+// Events to follow a stream that may go quiet, for example to save NextSeqNum
+// as a checkpoint. A session can also reach the tail without a heartbeat, so
+// use IsCaughtUp to check whether it has.
+//
+// Events can be mixed with Next and UntilCaughtUp without skipping records.
+// Breaking out of the loop leaves the session open. If the session ends with
+// an error, the loop yields that error and stops, and so does every later
+// loop; Err returns it too.
+func (s *ReadSession) Events() iter.Seq2[ReadEvent, error] {
+	return func(yield func(ReadEvent, error) bool) {
+		if s == nil || s.reader == nil {
+			return
+		}
+		for {
+			var event ReadEvent
+			switch s.advance(true) {
+			case advancedItem:
+				event.Record = s.current
+			case advancedHeartbeat:
+				event.Heartbeat = s.reader.lastObservedTail()
+			case advancedEnd:
+				if s.err != nil {
+					yield(ReadEvent{}, s.err)
+				}
+				return
+			}
+			if !yield(event, nil) {
+				return
+			}
+		}
+	}
+}
+
+// Returns the record that the session last returned.
 func (s *ReadSession) Record() SequencedRecord {
 	return s.current
 }
@@ -905,7 +956,7 @@ func (r *streamReader) IsCaughtUp() bool {
 
 // NextSeqNum returns the sequence number of the next record the session
 // will return, and whether that number is known. Resuming from it reads
-// every record Next has not yet returned. If the session started at a
+// every record the session has not yet returned. If the session started at a
 // sequence number without Clamp, the number is known before any record
 // arrives; otherwise the number is known once the server reports a position.
 func (s *ReadSession) NextSeqNum() (uint64, bool) {

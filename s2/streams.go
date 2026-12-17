@@ -25,7 +25,8 @@ func (s *StreamsClient) List(ctx context.Context, args *ListStreamsArgs) (*ListS
 
 // list makes one list call. An empty page with has_more set fails with a
 // [ProtocolError]. With checkOrder, so does a page that does not advance past
-// args.StartAfter.
+// args.StartAfter, or one with more to come whose last key can't start the
+// next page.
 func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsArgs, checkOrder bool) (*ListStreamsResponse, error) {
 	if err := s.basin.invalidNameErr; err != nil {
 		return nil, op.fail(err, 0)
@@ -44,7 +45,7 @@ func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsAr
 			requestTimeout:    s.basin.requestTimeout,
 			connectionTimeout: s.basin.connectionTimeout,
 			baseURL:           s.basin.baseURL,
-			accessToken:       s.basin.accessToken,
+			accessToken:       s.basin.accessToken.reveal(),
 			logger:            s.basin.logger,
 			basinName:         s.basin.basinHeaderValue(),
 			compression:       s.basin.compression,
@@ -55,7 +56,7 @@ func (s *StreamsClient) list(ctx context.Context, op opScope, args ListStreamsAr
 		if err != nil {
 			return nil, err
 		}
-		if err := checkPage(result.Streams, result.HasMore, args.StartAfter, streamKey, checkOrder); err != nil {
+		if err := checkPage(result.Streams, result.HasMore, args.StartAfter, streamKey, streamNameFilterProblem, checkOrder); err != nil {
 			return nil, err
 		}
 
@@ -110,7 +111,7 @@ func (s *StreamsClient) Create(ctx context.Context, args CreateStreamArgs) (*Str
 			requestTimeout:    s.basin.requestTimeout,
 			connectionTimeout: s.basin.connectionTimeout,
 			baseURL:           s.basin.baseURL,
-			accessToken:       s.basin.accessToken,
+			accessToken:       s.basin.accessToken.reveal(),
 			logger:            s.basin.logger,
 			basinName:         s.basin.basinHeaderValue(),
 			compression:       s.basin.compression,
@@ -129,11 +130,9 @@ func (s *StreamsClient) Create(ctx context.Context, args CreateStreamArgs) (*Str
 	})
 }
 
-// Ensure ensures a stream.
-//
-// It creates the stream if it doesn't exist, or ensures its config exactly matches the provided
-// configuration after basin defaults and global defaults are applied. It uses HTTP PUT semantics
-// and is always idempotent.
+// Ensure creates the stream if it doesn't exist, or updates its config to
+// match the given one exactly, after basin and server defaults are applied.
+// Repeating it has no further effect.
 //
 // It returns [ProvisionResultCreated] with the stream info if the stream was newly created,
 // [ProvisionResultUpdated] if its config changed, or [ProvisionResultNoop] if no write was needed.
@@ -169,7 +168,7 @@ func (s *StreamsClient) Ensure(ctx context.Context, args EnsureStreamArgs) (*Ens
 			requestTimeout:    s.basin.requestTimeout,
 			connectionTimeout: s.basin.connectionTimeout,
 			baseURL:           s.basin.baseURL,
-			accessToken:       s.basin.accessToken,
+			accessToken:       s.basin.accessToken.reveal(),
 			logger:            s.basin.logger,
 			basinName:         s.basin.basinHeaderValue(),
 			compression:       s.basin.compression,
@@ -209,7 +208,7 @@ func (s *StreamsClient) Delete(ctx context.Context, streamName StreamName) error
 			requestTimeout:    s.basin.requestTimeout,
 			connectionTimeout: s.basin.connectionTimeout,
 			baseURL:           s.basin.baseURL,
-			accessToken:       s.basin.accessToken,
+			accessToken:       s.basin.accessToken.reveal(),
 			logger:            s.basin.logger,
 			basinName:         s.basin.basinHeaderValue(),
 			compression:       s.basin.compression,
@@ -245,7 +244,7 @@ func (s *StreamsClient) GetConfig(ctx context.Context, streamName StreamName) (*
 			requestTimeout:    s.basin.requestTimeout,
 			connectionTimeout: s.basin.connectionTimeout,
 			baseURL:           s.basin.baseURL,
-			accessToken:       s.basin.accessToken,
+			accessToken:       s.basin.accessToken.reveal(),
 			logger:            s.basin.logger,
 			basinName:         s.basin.basinHeaderValue(),
 			compression:       s.basin.compression,
@@ -286,7 +285,7 @@ func (s *StreamsClient) Reconfigure(ctx context.Context, args ReconfigureStreamA
 			requestTimeout:    s.basin.requestTimeout,
 			connectionTimeout: s.basin.connectionTimeout,
 			baseURL:           s.basin.baseURL,
-			accessToken:       s.basin.accessToken,
+			accessToken:       s.basin.accessToken.reveal(),
 			logger:            s.basin.logger,
 			basinName:         s.basin.basinHeaderValue(),
 			compression:       s.basin.compression,

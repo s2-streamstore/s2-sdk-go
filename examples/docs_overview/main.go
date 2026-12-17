@@ -6,13 +6,12 @@ package main
 
 import (
 	"log"
-	"os"
 
 	"github.com/s2-streamstore/s2-sdk-go/s2"
 )
 
 func main() {
-	client, err := s2.New(os.Getenv("S2_ACCESS_TOKEN"), nil)
+	client, err := s2.FromEnv(nil)
 	if err != nil {
 		log.Fatalf("create client: %v", err)
 	}

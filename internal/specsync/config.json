@@ -139,6 +139,69 @@
       "spec": "Timestamp of the record in Unix epoch seconds.",
       "go": "Timestamp of the record, in whole seconds.",
       "reason": "The Go field is a time.Time, not Unix epoch seconds."
+    },
+    {
+      "kind": "doc",
+      "target": "ReadBatch.Records",
+      "spec": "Records that are durably sequenced on the stream, retrieved based on the requested criteria. Never empty on an SSE `batch` event. On a single-batch read, empty when no records match before reaching the tail (including after `wait` elapses) or hitting a `bytes` or `until` bound.",
+      "go": "Records read, in order. A read session never returns an empty batch. A single Read returns none when no records match before it reaches the tail, or a Bytes or Until limit.",
+      "reason": "Uses Go field and method names, and drops the SSE detail, which Go sessions do not use."
+    },
+    {
+      "kind": "doc",
+      "target": "ReadBatch.Tail",
+      "spec": "Sequence number that will be assigned to the next record on the stream, and timestamp of the last record. Included whenever a read reaches the tail without hitting a `count` or `bytes` limit (for read sessions, on the batch or a `ping` event), as well as on non-empty batches serving recent records.",
+      "go": "The stream's tail: the sequence number the next record will get, and the last record's timestamp. Set when the read reaches the tail without hitting a Count or Bytes limit, and on some batches of recent records.",
+      "reason": "Uses Go field names, and drops the SSE ping detail, which Go sessions do not use."
+    },
+    {
+      "kind": "doc",
+      "target": "AppendAck",
+      "spec": "Success response to an `append` request.",
+      "go": "Acknowledgment of an appended batch.",
+      "reason": "Describes the Go type rather than the HTTP response."
+    },
+    {
+      "kind": "doc",
+      "target": "AppendAck.End",
+      "spec": "Sequence number of the last record that was appended `+ 1`, and timestamp of the last record that was appended. The difference between `end.seq_num` and `start.seq_num` will be the number of records appended.",
+      "go": "Sequence number after the last appended record, and that record's timestamp. End.SeqNum minus Start.SeqNum is the number of records appended.",
+      "reason": "Uses Go field names in place of wire names and operators."
+    },
+    {
+      "kind": "doc",
+      "target": "AppendAck.Tail",
+      "spec": "Sequence number that will be assigned to the next record on the stream, and timestamp of the last record on the stream. This can be greater than the `end` position in case of concurrent appends.",
+      "go": "The stream's tail: the sequence number the next record will get, and the last record's timestamp. It can be past End if other appends happened at the same time.",
+      "reason": "Uses Go field names in place of wire names."
+    },
+    {
+      "kind": "doc",
+      "target": "AccountMetricsArgs.TokenIDs",
+      "spec": "Access token IDs, as a repeated parameter. Between 1 and 50 are required for the `token-activity` metric set.",
+      "go": "Access token IDs. Between 1 and 50 are required for [AccountMetricSetTokenActivity].",
+      "reason": "Links the Go constant in place of the wire name, and drops the query-encoding detail."
+    },
+    {
+      "kind": "doc",
+      "target": "AccountMetricSet",
+      "spec": "Account-level metric sets. `estimated-billable-usage` returns estimated USD by billing dimension and as a `total` series. Supports hour (default) and day intervals, aggregating finalized hours. Daily points may be partial.",
+      "go": "Account-level metric sets. [AccountMetricSetEstimatedBillableUsage] returns estimated USD per billing dimension and as a total series, by hour (the default) or day, over finalized hours. Daily points may be partial.",
+      "reason": "Links the Go constant in place of the wire name."
+    },
+    {
+      "kind": "doc",
+      "target": "ProvisionResult",
+      "spec": "Outcome of a create or ensure operation, reported in the `s2-provision-result` response header.",
+      "go": "Outcome of an ensure call.",
+      "reason": "Go reports it only from Ensure, and the header is an HTTP detail."
+    },
+    {
+      "kind": "doc",
+      "target": "NetworkPolicy",
+      "spec": "What a token may be used from, per path. At least one of `public_net` and `private_net` must be set.",
+      "go": "What a token may be used from, per path. At least one of PublicNet and PrivateNet must be set.",
+      "reason": "Uses Go field names in place of wire names."
     }
   ]
 }

@@ -17,7 +17,27 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const maxErrorBodyBytes = 64 * 1024 // 64 KiB
+const (
+	maxErrorBodyBytes     = 64 * 1024       // 64 KiB
+	maxUnaryResponseBytes = 8 * 1024 * 1024 // 8 MiB
+)
+
+var errUnaryResponseTooLarge = fmt.Errorf("response body exceeds %d bytes", maxUnaryResponseBytes)
+
+// readUnaryResponseBody reads at most maxUnaryResponseBytes from body so an
+// oversized unary response fails with ProtocolError instead of growing without
+// bound (spec C6, T9).
+func readUnaryResponseBody(body io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, maxUnaryResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxUnaryResponseBytes {
+		return nil, errUnaryResponseTooLarge
+	}
+	return data, nil
+}
+
 const (
 	provisionResultHeader = "s2-provision-result"
 	retryAfterMsHeader    = "retry-after-ms"
@@ -79,6 +99,23 @@ func (h *httpClient) requestWithHeaders(ctx context.Context, method, path string
 	return err
 }
 
+// compressRequestBody compresses a unary request body when compression is
+// enabled and the body is at least CompressionThreshold bytes, falling back to
+// uncompressed if compression does not reduce its size (spec C6).
+func compressRequestBody(data []byte, compression CompressionType) ([]byte, bool, error) {
+	if compression == CompressionNone || len(data) < internalframing.CompressionThreshold {
+		return data, false, nil
+	}
+	compressed, err := internalframing.Compress(data, compression)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(compressed) >= len(data) {
+		return data, false, nil
+	}
+	return compressed, true, nil
+}
+
 func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path string, body interface{}, result interface{}, extraHeaders map[string]string) (*responseMeta, error) {
 	logDebug(h.logger, "s2 http request",
 		"method", method,
@@ -94,12 +131,9 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		if err != nil {
 			return nil, newValidationError(fmt.Sprintf("cannot marshal request body: %v", err))
 		}
-		if h.compression != CompressionNone && len(jsonData) > 0 {
-			jsonData, err = internalframing.Compress(jsonData, h.compression)
-			if err != nil {
-				return nil, newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
-			}
-			compressedBody = true
+		jsonData, compressedBody, err = compressRequestBody(jsonData, h.compression)
+		if err != nil {
+			return nil, newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
 		}
 		reqBody = bytes.NewReader(jsonData)
 	}
@@ -174,8 +208,11 @@ func (h *httpClient) requestWithHeadersResult(ctx context.Context, method, path 
 		if resp.StatusCode == http.StatusNoContent {
 			return nil, makeProtocolError(errors.New("unexpected 204 No Content response"), "json response body decode")
 		}
-		data, err := io.ReadAll(resp.Body)
+		data, err := readUnaryResponseBody(resp.Body)
 		if err != nil {
+			if errors.Is(err, errUnaryResponseTooLarge) {
+				return nil, makeProtocolError(err, "response body read")
+			}
 			logDebug(h.logger, "s2 http read response error", "error", err, "method", method, "path", path)
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
 				if shouldRetireConnection(timeoutErr) {
@@ -242,12 +279,9 @@ func (h *httpClient) requestProto(
 			return newValidationError(fmt.Sprintf("cannot marshal proto body: %v", err))
 		}
 
-		if h.compression != CompressionNone && len(data) > 0 {
-			data, err = internalframing.Compress(data, h.compression)
-			if err != nil {
-				return newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
-			}
-			compressedBody = true
+		data, compressedBody, err = compressRequestBody(data, h.compression)
+		if err != nil {
+			return newValidationError(fmt.Sprintf("cannot compress request body: %v", err))
 		}
 
 		reqBody = bytes.NewReader(data)
@@ -326,8 +360,11 @@ func (h *httpClient) requestProto(
 		if resp.StatusCode == http.StatusNoContent {
 			return makeProtocolError(errors.New("unexpected 204 No Content response"), "proto response body decode")
 		}
-		data, err := io.ReadAll(resp.Body)
+		data, err := readUnaryResponseBody(resp.Body)
 		if err != nil {
+			if errors.Is(err, errUnaryResponseTooLarge) {
+				return makeProtocolError(err, "response body read")
+			}
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", h.requestTimeout, h.connectionTimeout); timeoutErr != nil {
 				if shouldRetireConnection(timeoutErr) {
 					connection.poison()

@@ -56,7 +56,7 @@ func (s *StreamClient) Append(ctx context.Context, input *AppendInput) (*AppendA
 		requestTimeout:    s.basinClient.requestTimeout,
 		connectionTimeout: s.basinClient.connectionTimeout,
 		baseURL:           s.basinClient.baseURL,
-		accessToken:       s.basinClient.accessToken,
+		accessToken:       s.basinClient.accessToken.reveal(),
 		logger:            s.logger,
 		basinName:         s.basinClient.basinHeaderValue(),
 		compression:       s.basinClient.compression,
@@ -384,7 +384,7 @@ func (p *transportAppendSession) start(ctx context.Context) error {
 		return newValidationError(fmt.Sprintf("cannot create request: %v", err))
 	}
 
-	req.Header.Set("Authorization", "Bearer "+p.streamClient.basinClient.accessToken)
+	req.Header.Set("Authorization", "Bearer "+p.streamClient.basinClient.accessToken.reveal())
 	req.Header.Set("Accept", "application/protobuf")
 	req.Header.Set("Accept-Encoding", p.streamClient.basinClient.compression.AcceptEncoding())
 	req.Header.Set("Content-Type", "s2s/proto")
@@ -474,6 +474,13 @@ func (p *transportAppendSession) connectAndRead(req *http.Request, pipeWriter er
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
 		err := makeProtocolError(fmt.Errorf("expected status 200, got %d", resp.StatusCode), "append session")
+		p.recordTerminalError(err)
+		pipeWriter.CloseWithError(err)
+		p.reportError(err)
+		return
+	}
+	if err := checkSessionResponseEncoding(resp.Header, "append session"); err != nil {
+		resp.Body.Close()
 		p.recordTerminalError(err)
 		pipeWriter.CloseWithError(err)
 		p.reportError(err)

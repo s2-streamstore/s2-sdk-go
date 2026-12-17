@@ -67,29 +67,43 @@ func TestListAllPagesLazilyPastFilteredItems(t *testing.T) {
 	}
 }
 
+// A page list-all can't continue from fails before any of its basins: one
+// that repeats, or one with more to come whose last key is empty or not a
+// valid name, since the next page would start after it.
+//
 // spec: r1 M7
 func TestListAllFailsOnPageThatDoesNotAdvance(t *testing.T) {
-	client, _ := basinPages(t, map[string]string{
-		"basin-mmm": `{"has_more":true,"basins":[{"name":"basin-mmm","created_at":"2026-01-01T00:00:00Z"}]}`,
-	})
-	var yielded int
-	var gotErr error
-	for _, err := range client.Basins.ListAll(context.Background(), &ListAllBasinsArgs{StartAfter: "basin-mmm"}) {
-		if err != nil {
-			gotErr = err
-			break
-		}
-		// Without the check, the same page repeats forever.
-		if yielded++; yielded > 1 {
-			break
-		}
-	}
-	var protocolErr *ProtocolError
-	if yielded != 0 || !errors.As(gotErr, &protocolErr) {
-		t.Fatalf("got %d basins and %v, want a ProtocolError before any basin", yielded, gotErr)
-	}
-	if !strings.HasPrefix(gotErr.Error(), "list_all_basins") {
-		t.Fatalf("got %q, want it to name list_all_basins", gotErr)
+	for _, tc := range []struct {
+		name       string
+		startAfter string
+		page       string
+	}{
+		{"repeated page", "basin-mmm", `{"has_more":true,"basins":[{"name":"basin-mmm","created_at":"2026-01-01T00:00:00Z"}]}`},
+		{"empty last key", "", `{"has_more":true,"basins":[{"name":"","created_at":"2026-01-01T00:00:00Z"}]}`},
+		{"invalid last key", "", `{"has_more":true,"basins":[{"name":"NOT_A_BASIN","created_at":"2026-01-01T00:00:00Z"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := basinPages(t, map[string]string{tc.startAfter: tc.page})
+			var yielded int
+			var gotErr error
+			for _, err := range client.Basins.ListAll(context.Background(), &ListAllBasinsArgs{StartAfter: tc.startAfter}) {
+				if err != nil {
+					gotErr = err
+					break
+				}
+				// Without the check, the same page can repeat forever.
+				if yielded++; yielded > 1 {
+					break
+				}
+			}
+			var protocolErr *ProtocolError
+			if yielded != 0 || !errors.As(gotErr, &protocolErr) {
+				t.Fatalf("got %d basins and %v, want a ProtocolError before any basin", yielded, gotErr)
+			}
+			if !strings.HasPrefix(gotErr.Error(), "list_all_basins") {
+				t.Fatalf("got %q, want it to name list_all_basins", gotErr)
+			}
+		})
 	}
 }
 

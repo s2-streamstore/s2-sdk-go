@@ -45,18 +45,31 @@ func listAll[T any](
 }
 
 // checkPage fails an empty page with has_more set, so a listing cannot end
-// early without an error. With checkOrder, it also fails a page whose last key
-// is not past the start_after sent for it, so a server that repeats a page
-// cannot loop list-all forever.
-func checkPage[T any](items []T, hasMore bool, startAfter string, key func(T) string, checkOrder bool) error {
+// early without an error. With checkOrder, set when list-all fetches the page,
+// it also fails a page whose last key is not past the start_after sent for it,
+// so a server that repeats a page cannot loop list-all forever. And since
+// list-all starts the next page after the last key, it fails a page with more
+// to come whose last key is empty or rejected by check, the key's own
+// validation.
+func checkPage[T any](items []T, hasMore bool, startAfter string, key func(T) string, check func(string) string, checkOrder bool) error {
 	if len(items) == 0 && hasMore {
 		return makeProtocolError(errors.New("empty page with has_more set"), "list page")
 	}
-	if !checkOrder || len(items) == 0 || startAfter == "" {
+	if !checkOrder || len(items) == 0 {
 		return nil
 	}
-	if last := key(items[len(items)-1]); last <= startAfter {
+	last := key(items[len(items)-1])
+	if startAfter != "" && last <= startAfter {
 		return makeProtocolError(fmt.Errorf("last key %q is not after start_after %q", last, startAfter), "list page")
+	}
+	if hasMore {
+		problem := "must not be empty"
+		if last != "" {
+			problem = check(last)
+		}
+		if problem != "" {
+			return makeProtocolError(fmt.Errorf("last key %q %s", last, problem), "list page")
+		}
 	}
 	return nil
 }

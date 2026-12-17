@@ -14,7 +14,7 @@ type BasinClient struct {
 	client             *Client // Reference to parent Client for shared resources
 	name               string
 	baseURL            string
-	accessToken        string
+	accessToken        *secret
 	httpClient         *http.Client
 	retryConfig        *RetryConfig
 	logger             *slog.Logger
@@ -25,6 +25,7 @@ type BasinClient struct {
 	// Set when the basin name is invalid; calls fail with it before sending.
 	invalidNameErr error
 
+	// Client for the basin's streams.
 	Streams *StreamsClient
 }
 

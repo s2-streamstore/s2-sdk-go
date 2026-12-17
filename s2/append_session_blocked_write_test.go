@@ -114,7 +114,7 @@ func TestAppendSessionAbortEndsBlockedWrite(t *testing.T) {
 	if waitCtx.Err() != nil {
 		t.Fatalf("batches did not settle after the abort")
 	}
-	if session.IsOpen() {
+	if session.State().Status == AppendSessionStatusOpen {
 		t.Error("session is still open after the abort")
 	}
 	if _, err := session.Submit(waitCtx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}}); !isSessionClosed(err) {

@@ -555,16 +555,17 @@ func (h *appendHarness) current(label string) *appendAttempt {
 // appendState is a case's expected A9 state. A session case counts batches
 // and a Producer case counts records.
 type appendState struct {
-	IsOpen         bool          `json:"is_open"`
-	UnackedBytes   uint64        `json:"unacked_bytes"`
-	UnackedBatches *uint64       `json:"unacked_batches"`
-	AckedBatches   *uint64       `json:"acked_batches"`
-	UnackedRecords *uint64       `json:"unacked_records"`
-	AckedRecords   *uint64       `json:"acked_records"`
-	LastAck        *ackPositions `json:"last_ack"`
+	Status         AppendSessionStatus `json:"status"`
+	Failure        json.RawMessage     `json:"failure"`
+	UnackedBytes   uint64              `json:"unacked_bytes"`
+	UnackedBatches *uint64             `json:"unacked_batches"`
+	AckedBatches   *uint64             `json:"acked_batches"`
+	UnackedRecords *uint64             `json:"unacked_records"`
+	AckedRecords   *uint64             `json:"acked_records"`
+	LastAck        *ackPositions       `json:"last_ack"`
 }
 
-// checkState checks A9 state.
+// checkState checks A9 state against one State snapshot.
 func (h *appendHarness) checkState(label string, raw json.RawMessage) {
 	t := h.t
 	if raw == nil {
@@ -575,25 +576,37 @@ func (h *appendHarness) checkState(label string, raw json.RawMessage) {
 		t.Fatalf("%s: decode state: %v", label, err)
 	}
 	var (
-		isOpen       bool
+		status       AppendSessionStatus
+		failure      error
 		unackedBytes uint64
 		lastAck      *AppendAck
 		counts       = map[string][2]*uint64{}
 	)
 	switch target := h.target.(type) {
 	case *sessionTarget:
-		s := target.session
-		isOpen, unackedBytes, lastAck = s.IsOpen(), s.UnackedBytes(), s.LastAck()
-		counts["unacked_batches"] = [2]*uint64{new(s.UnackedBatches()), want.UnackedBatches}
-		counts["acked_batches"] = [2]*uint64{new(s.AckedBatches()), want.AckedBatches}
+		s := target.session.State()
+		status, failure, unackedBytes, lastAck = s.Status, s.Failure, s.UnackedBytes, s.LastAck
+		counts["unacked_batches"] = [2]*uint64{&s.UnackedBatches, want.UnackedBatches}
+		counts["acked_batches"] = [2]*uint64{&s.AckedBatches, want.AckedBatches}
 	case *producerTarget:
-		p := target.producer
-		isOpen, unackedBytes, lastAck = p.IsOpen(), p.UnackedBytes(), p.LastAck()
-		counts["unacked_records"] = [2]*uint64{new(p.UnackedRecords()), want.UnackedRecords}
-		counts["acked_records"] = [2]*uint64{new(p.AckedRecords()), want.AckedRecords}
+		s := target.producer.State()
+		status, failure, unackedBytes, lastAck = s.Status, s.Failure, s.UnackedBytes, s.LastAck
+		counts["unacked_records"] = [2]*uint64{&s.UnackedRecords, want.UnackedRecords}
+		counts["acked_records"] = [2]*uint64{&s.AckedRecords, want.AckedRecords}
 	}
-	if isOpen != want.IsOpen {
-		t.Errorf("%s: is_open: got %t, want %t", label, isOpen, want.IsOpen)
+	if status != want.Status {
+		t.Errorf("%s: status: got %q, want %q", label, status, want.Status)
+	}
+	if len(want.Failure) == 0 || isJSONNull(want.Failure) {
+		if failure != nil {
+			t.Errorf("%s: failure: got %s, want none", label, describeAppendError(failure))
+		}
+	} else if failure == nil {
+		t.Errorf("%s: failure: got none, want %s", label, want.Failure)
+	} else {
+		for _, problem := range appendErrorMismatches(t, failure, want.Failure) {
+			t.Errorf("%s: failure: %s", label, problem)
+		}
 	}
 	if unackedBytes != want.UnackedBytes {
 		t.Errorf("%s: unacked_bytes: got %d, want %d", label, unackedBytes, want.UnackedBytes)

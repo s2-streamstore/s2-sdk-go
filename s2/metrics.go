@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -14,6 +13,7 @@ import (
 	"time"
 )
 
+// Arguments for [MetricsClient.Account].
 type AccountMetricsArgs struct {
 	// Metric set to return.
 	Set AccountMetricSet `json:"set"`
@@ -24,11 +24,12 @@ type AccountMetricsArgs struct {
 	End *time.Time `json:"end,omitempty"`
 	// Interval to aggregate over for timeseries metric sets.
 	Interval *TimeseriesInterval `json:"interval,omitempty"`
-	// Access token IDs, as a repeated parameter. Between 1 and 50 are required
-	// for the `token-activity` metric set.
+	// Access token IDs. Between 1 and 50 are required for
+	// [AccountMetricSetTokenActivity].
 	TokenIDs []AccessTokenID `json:"token_id,omitempty"`
 }
 
+// Arguments for [MetricsClient.Basin].
 type BasinMetricsArgs struct {
 	//  Basin name.
 	Basin string `json:"basin"`
@@ -43,6 +44,7 @@ type BasinMetricsArgs struct {
 	Interval *TimeseriesInterval `json:"interval,omitempty"`
 }
 
+// Arguments for [MetricsClient.Stream].
 type StreamMetricsArgs struct {
 	// Basin name.
 	Basin string `json:"basin"`
@@ -195,7 +197,7 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 			return nil, newValidationError(fmt.Sprintf("cannot create request: %v", err))
 		}
 
-		req.Header.Set("Authorization", "Bearer "+m.client.accessToken)
+		req.Header.Set("Authorization", "Bearer "+m.client.accessToken.reveal())
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept-Encoding", m.client.compression.AcceptEncoding())
 		req.URL.RawQuery = rawQuery
@@ -223,9 +225,17 @@ func (m *MetricsClient) fetchMetrics(ctx context.Context, op opScope, endpoint s
 			}
 			return nil, apiErr
 		}
+		// Checked before reading, like every other call, so a bad encoding
+		// fails at once instead of after a body that may stall.
+		if err := checkResponseEncoding(resp.Header, m.client.compression); err != nil {
+			return nil, err
+		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readUnaryResponseBody(resp.Body)
 		if err != nil {
+			if errors.Is(err, errUnaryResponseTooLarge) {
+				return nil, makeProtocolError(err, "response body read")
+			}
 			if timeoutErr := requestTimeoutError(reqCtx, err, "request", m.client.requestTimeout, m.client.connectionTimeout); timeoutErr != nil {
 				if shouldRetireConnection(timeoutErr) {
 					connection.poison()
