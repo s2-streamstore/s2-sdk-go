@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.33.0] - 2026-12-17
+
+### Features
+
+- *(retry)* Add `RetryConfig.OnRetry` and `RetryEvent` to observe each retry before its backoff, across unary calls, appends, read and append sessions, and the Producer ([#566](https://github.com/s2-streamstore/s2-sdk-go/pull/566))
+
+### Bug Fixes
+
+- *(deps)* Bump `golang.org/x/net` to v0.64.0 for CVE-2026-97044 and CVE-2026-97047 ([#595](https://github.com/s2-streamstore/s2-sdk-go/pull/595))
+
+### Testing
+
+- *(framing)* Add fuzz tests for frame parsing and decompression, run on pull requests that touch framing and every 12 hours ([#597](https://github.com/s2-streamstore/s2-sdk-go/pull/597))
+
+### Miscellaneous Tasks
+
+- Pin the Bento integration job to upstream Bento ([#594](https://github.com/s2-streamstore/s2-sdk-go/pull/594))
+- Harden the release workflow ([#596](https://github.com/s2-streamstore/s2-sdk-go/pull/596))
+
 ## [v0.32.0] - 2026-12-16
 
 ### Features
