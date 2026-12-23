@@ -300,10 +300,15 @@ func (s *StreamsClient) Reconfigure(ctx context.Context, args ReconfigureStreamA
 	})
 }
 
+// New stream names are limited to 253 bytes, but streams created before the
+// limit was lowered can have names up to 512 bytes and must stay usable. The
+// server rejects new names that are too long.
+const maxStreamNameBytes = 512
+
 func validateStreamName(name StreamName) error {
 	length := len(name)
-	if length < 1 || length > 253 {
-		return newValidationError("stream name must be between 1 and 253 bytes")
+	if length < 1 || length > maxStreamNameBytes {
+		return newValidationError(fmt.Sprintf("stream name must be between 1 and %d bytes", maxStreamNameBytes))
 	}
 	if strings.ContainsRune(string(name), 0) {
 		return newValidationError("stream name must not contain NUL bytes")
