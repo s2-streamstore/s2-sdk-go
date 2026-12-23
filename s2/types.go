@@ -18,7 +18,8 @@ type AccessTokenID string
 type BasinName string
 
 // Stream name that is unique to the basin.
-// It can be between 1 and 253 bytes in length, and must not contain NUL bytes.
+// A new stream's name can be between 1 and 253 bytes in length, and must not contain NUL bytes.
+// Older streams can have names up to 512 bytes.
 type StreamName string
 
 // LocationName identifies where a basin is placed.

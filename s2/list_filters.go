@@ -39,8 +39,8 @@ func basinNameFilterProblem(value string) string {
 }
 
 func streamNameFilterProblem(value string) string {
-	if len(value) > 253 {
-		return "must not exceed 253 bytes in length"
+	if len(value) > maxStreamNameBytes {
+		return fmt.Sprintf("must not exceed %d bytes in length", maxStreamNameBytes)
 	}
 	if strings.ContainsRune(value, 0) {
 		return "must not contain NUL bytes"

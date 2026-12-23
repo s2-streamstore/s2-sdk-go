@@ -389,7 +389,7 @@ fmt.Println(tail.SeqNum)
 - `RequestTimeout` now starts once a call has a connection, so connecting no longer uses it up. A call that gets no connection within `ConnectionTimeout` fails with `*ConnectError`.
 - `RequestTimeout` and `ConnectionTimeout` now also apply to calls made through `ClientOptions.HTTPClient`. Before, only that client's own `Timeout` applied.
 - A `ServerError` has a `Code` only when the body is the API's error object, with string `code` and `message` fields. Any other body is the `Message` as sent, no longer trimmed.
-- `Stream` and `StreamWithOptions` now reject a stream name over 253 bytes, `"."` or `".."`. Before, they rejected only an empty name, and the server rejected the rest.
+- `Stream` and `StreamWithOptions` now reject a stream name over 512 bytes, `"."` or `".."`. Before, they rejected only an empty name, and the server rejected the rest.
 - `NewFenceCommandRecord` now returns `(AppendRecord, error)` and fails with `*ValidationError` if the token exceeds `MaxFencingTokenLength` (36 bytes).
 - These inputs now fail with `*ValidationError` before a request is sent: a negative list `Limit`, a fence command with a token over 36 bytes, and an invalid basin name in an access token's scope.
 - `NewEncryptionKey` and `NewEncryptionKeyFromBytes` accept a key of any non-empty length. Before, a key over 33 bytes (44 base64 characters) failed with `*ValidationError`. The server checks the length the stream's cipher needs.
