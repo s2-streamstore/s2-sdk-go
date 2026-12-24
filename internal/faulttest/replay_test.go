@@ -420,7 +420,7 @@ func appendBatch(ctx context.Context, stream *s2.StreamClient, useSession bool, 
 	if err := session.Close(); err != nil {
 		return nil, nil, err
 	}
-	return ack, session.LastAck(), nil
+	return ack, session.State().LastAck, nil
 }
 
 func sameRecords(a, b []s2.SequencedRecord) bool {
