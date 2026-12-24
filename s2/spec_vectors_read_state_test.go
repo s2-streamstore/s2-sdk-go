@@ -178,7 +178,9 @@ type readStateHarness struct {
 // finish closes the session and waits for any pull in progress to return,
 // so the final request check counts every request the session opened.
 func (h *readStateHarness) finish() {
-	_ = h.session.Close()
+	if err := h.session.Close(); err != nil {
+		h.t.Errorf("end: Close: %v", err)
+	}
 	if h.pending != nil {
 		select {
 		case <-h.pending:
@@ -251,7 +253,9 @@ func (h *readStateHarness) run(label string, step readStateStep, abort context.C
 		}
 		h.checkState(label, want)
 	case "close":
-		_ = h.session.Close()
+		if err := h.session.Close(); err != nil {
+			t.Errorf("%s: Close: %v", label, err)
+		}
 		h.checkState(label, step.expect(t))
 	case "abort":
 		abort()

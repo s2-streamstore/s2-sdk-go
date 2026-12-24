@@ -87,12 +87,18 @@ const (
 	ErrorCodeBadQuery ErrorCode = "bad_query"
 	// The basin is currently being deleted (HTTP 409).
 	ErrorCodeBasinDeletionPending ErrorCode = "basin_deletion_pending"
+	// The basin export's current state does not allow the request (HTTP 409).
+	ErrorCodeBasinExportConflict ErrorCode = "basin_export_conflict"
+	// The basin has an incomplete import that must be finished or cleaned up first (HTTP 409).
+	ErrorCodeBasinImportPending ErrorCode = "basin_import_pending"
 	// The referenced basin does not exist or is not accessible to the caller's account (HTTP 404).
 	ErrorCodeBasinNotFound ErrorCode = "basin_not_found"
 	// The client disconnected or aborted the request before handling completed (HTTP 499).
 	ErrorCodeClientHangup ErrorCode = "client_hangup"
 	// The server could not decrypt records with the supplied encryption key (HTTP 400).
 	ErrorCodeDecryptionFailed ErrorCode = "decryption_failed"
+	// The referenced basin export does not exist (HTTP 404).
+	ErrorCodeExportNotFound ErrorCode = "export_not_found"
 	// The server instance is overloaded and shedding load; retry on a new connection (HTTP 502).
 	ErrorCodeHotServer ErrorCode = "hot_server"
 	// The request had invalid arguments, configuration, or violated a constraint (HTTP 422).
@@ -147,9 +153,12 @@ var errorCodes = map[ErrorCode]errorCodeInfo{
 	ErrorCodeBadProto:              {400, false, true},
 	ErrorCodeBadQuery:              {400, false, true},
 	ErrorCodeBasinDeletionPending:  {409, false, true},
+	ErrorCodeBasinExportConflict:   {409, false, true},
+	ErrorCodeBasinImportPending:    {409, false, true},
 	ErrorCodeBasinNotFound:         {404, false, true},
 	ErrorCodeClientHangup:          {499, false, false},
 	ErrorCodeDecryptionFailed:      {400, false, true},
+	ErrorCodeExportNotFound:        {404, false, true},
 	ErrorCodeHotServer:             {502, true, true},
 	ErrorCodeInvalid:               {422, false, true},
 	ErrorCodeNetworkPolicyDenied:   {403, false, true},
