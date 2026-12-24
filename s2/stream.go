@@ -24,8 +24,8 @@ import (
 
 // StreamClient is a handle for one stream in a basin. Get one from
 // [BasinClient.Stream] or [BasinClient.StreamWithOptions], or derive one with
-// [StreamClient.WithStreamConfig], [StreamClient.WithEncryptionKey], or
-// [StreamClient.WithRetryConfig].
+// [StreamClient.WithAccessToken], [StreamClient.WithStreamConfig],
+// [StreamClient.WithEncryptionKey], or [StreamClient.WithRetryConfig].
 type StreamClient struct {
 	name          StreamName
 	basinClient   *BasinClient
@@ -149,6 +149,21 @@ func (s *StreamClient) WithRetryConfig(config *RetryConfig) (*StreamClient, erro
 		return nil, streamOp("with_retry_config", BasinName(s.basinClient.name), s.name, true).fail(err, 0)
 	}
 	return derived, nil
+}
+
+// WithAccessToken returns a stream handle that authenticates with accessToken.
+// The returned handle shares the parent client's connections and [Client.Close]
+// lifecycle and keeps this handle's other settings, including any encryption
+// key, stream config, and retry configuration. This handle and sessions
+// already opened keep their access token. WithAccessToken fails with a
+// [ValidationError] if accessToken is empty or not a valid HTTP header value.
+func (s *StreamClient) WithAccessToken(accessToken string) (*StreamClient, error) {
+	if err := validateAccessToken(accessToken); err != nil {
+		return nil, streamOp("with_access_token", BasinName(s.basinClient.name), s.name, true).fail(err, 0)
+	}
+	derived := *s
+	derived.basinClient = s.basinClient.withAccessToken(accessToken)
+	return &derived, nil
 }
 
 // withRetryConfig returns a copy of the handle whose retry configuration is

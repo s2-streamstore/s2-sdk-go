@@ -419,7 +419,10 @@ func TestClientFormattingRedactsAccessToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	basin := client.Basin("my-basin")
-	stream := basin.Stream("my-stream")
+	stream, err := basin.Stream("my-stream").WithAccessToken("derived-stream-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// fmt skips Format methods on a caller's unexported fields. When a verb
 	// such as %s doesn't fit a pointer field, fmt prints the Client or
 	// StreamClient it points to by reflection.
@@ -436,12 +439,15 @@ func TestClientFormattingRedactsAccessToken(t *testing.T) {
 		"Locations": client.Locations, "NetworkPolicies": client.NetworkPolicies, "Streams": basin.Streams,
 		"holder": holder{client: client, stream: stream, clientValue: *client, basinValue: *basin},
 	}
-	hex := fmt.Sprintf("%x", "secret-token")
+	secrets := []string{"secret-token", "derived-stream-secret"}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "%t", "%c", "%U", "%e", "%p"} {
 		for name, value := range values {
 			out := fmt.Sprintf(verb, value)
-			if strings.Contains(out, "secret-token") || strings.Contains(strings.ToLower(out), hex) {
-				t.Errorf("%s with %s leaks the token: %s", name, verb, out)
+			lower := strings.ToLower(out)
+			for _, tok := range secrets {
+				if strings.Contains(out, tok) || strings.Contains(lower, fmt.Sprintf("%x", tok)) {
+					t.Errorf("%s with %s leaks the token %q: %s", name, verb, tok, out)
+				}
 			}
 		}
 	}
@@ -615,32 +621,123 @@ func TestDerivedClientSharesClose(t *testing.T) {
 	}
 }
 
-// spec: r1 C12, C13
+func assertInvalidAccessToken[T any](t *testing.T, name, bad string, got *T, err error) {
+	t.Helper()
+	if got != nil || !errors.As(err, new(*ValidationError)) {
+		t.Fatalf("%s(%q): got (%v, %v), want (nil, *ValidationError)", name, bad, got, err)
+	}
+	if bad != "" && strings.Contains(err.Error(), "secret") {
+		t.Fatalf("%s(%q): error leaked secret: %v", name, bad, err)
+	}
+}
+
+// spec: r1 C1, C2, C12, C13, C14, L3
 func TestClientWithAccessTokenSharesPoolAndIsolatesTokens(t *testing.T) {
 	type seenReq struct {
-		path string
-		auth string
+		method         string
+		path           string
+		auth           string
+		basin          string
+		acceptEncoding string
+		encryptionKey  string
+		streamConfig   string
 	}
-	var mu sync.Mutex
-	var seen []seenReq
-	var conns atomic.Int32
+
+	readBatchBytes, err := proto.Marshal(&pb.ReadBatch{
+		Records: []*pb.SequencedRecord{{SeqNum: 0, Body: []byte("ok")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readFrame := buildReadBatchFrame(t, []*pb.SequencedRecord{{SeqNum: 0, Body: []byte("ok")}})
+	ackBytes := oneRecordAckBody(t)
+
+	var (
+		mu              sync.Mutex
+		seen            []seenReq
+		conns           atomic.Int32
+		inflightCalls   atomic.Int32
+		inflightStarted = make(chan struct{})
+		releaseInflight = make(chan struct{})
+	)
+
+	writeJSON := func(w http.ResponseWriter, status int, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
 
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		seen = append(seen, seenReq{path: r.URL.Path, auth: r.Header.Get("Authorization")})
+		seen = append(seen, seenReq{
+			method:         r.Method,
+			path:           r.URL.Path,
+			auth:           r.Header.Get("Authorization"),
+			basin:          r.Header.Get("s2-basin"),
+			acceptEncoding: r.Header.Get("Accept-Encoding"),
+			encryptionKey:  r.Header.Get(s2EncryptionKeyHeader),
+			streamConfig:   r.Header.Get(s2StreamConfigHeader),
+		})
 		mu.Unlock()
 
-		w.Header().Set("Content-Type", "application/json")
+		const s2sContentType = "s2s/proto"
+		isSession := r.Header.Get("Content-Type") == s2sContentType
 		switch {
 		case r.URL.Path == "/v1/basins":
-			_, _ = w.Write([]byte(`{"basins":[],"has_more":false}`))
+			writeJSON(w, http.StatusOK, `{"basins":[],"has_more":false}`)
+		case r.URL.Path == "/v1/streams":
+			writeJSON(w, http.StatusOK, `{"streams":[],"has_more":false}`)
+		case r.URL.Path == "/v1/streams/inflight/records/tail":
+			if inflightCalls.Add(1) == 1 {
+				close(inflightStarted)
+				select {
+				case <-releaseInflight:
+				case <-r.Context().Done():
+					return
+				}
+				writeJSON(w, http.StatusServiceUnavailable, `{"code":"unavailable","message":"retry"}`)
+				return
+			}
+			writeJSON(w, http.StatusOK, `{"tail":{"seq_num":1,"timestamp":1000}}`)
+		case r.URL.Path == "/v1/streams/retry/records/tail":
+			writeJSON(w, http.StatusServiceUnavailable, `{"code":"unavailable","message":"retry"}`)
 		case strings.HasSuffix(r.URL.Path, "/records/tail"):
-			_, _ = w.Write([]byte(`{"tail":{"seq_num":42,"timestamp":1000}}`))
-		case strings.HasSuffix(r.URL.Path, "/records"):
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"code":"invalid","message":"stop"}`))
+			writeJSON(w, http.StatusOK, `{"tail":{"seq_num":42,"timestamp":1000}}`)
+		case r.Method == http.MethodPost && isSession:
+			flusher, _ := w.(http.Flusher)
+			w.Header().Set("Content-Type", s2sContentType)
+			w.WriteHeader(http.StatusOK)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			frames := internalframing.NewFrameReader(r.Body)
+			for seq := uint64(0); ; seq++ {
+				if _, err := frames.ReadFrame(); err != nil {
+					return
+				}
+				ack, err := proto.Marshal(&pb.AppendAck{
+					Start: &pb.StreamPosition{SeqNum: seq},
+					End:   &pb.StreamPosition{SeqNum: seq + 1},
+					Tail:  &pb.StreamPosition{SeqNum: seq + 1},
+				})
+				if err != nil {
+					return
+				}
+				_, _ = w.Write(internalframing.CreateFrame(ack, false, internalframing.CompressionNone))
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+		case r.Method == http.MethodPost:
+			w.Header().Set("Content-Type", "application/protobuf")
+			_, _ = w.Write(ackBytes)
+		case isSession:
+			w.Header().Set("Content-Type", s2sContentType)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(readFrame)
 		default:
-			w.WriteHeader(http.StatusNotFound)
+			w.Header().Set("Content-Type", "application/protobuf")
+			_, _ = w.Write(readBatchBytes)
 		}
 	}))
 	protocols := new(http.Protocols)
@@ -655,65 +752,340 @@ func TestClientWithAccessTokenSharesPoolAndIsolatesTokens(t *testing.T) {
 	srv.Start()
 	defer srv.Close()
 
+	zero := new(time.Duration(0))
 	client, err := New("parent-token", &ClientOptions{
 		Endpoints:   &Endpoints{Account: srv.URL, Basin: srv.URL},
-		RetryConfig: &RetryConfig{MaxAttempts: new(1)},
+		Compression: CompressionZstd,
+		RetryConfig: &RetryConfig{MaxAttempts: new(4), MinBaseDelay: zero, MaxBaseDelay: zero},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
 
-	if _, err := client.WithAccessToken(""); !errors.As(err, new(*ValidationError)) {
-		t.Fatalf("empty token: expected ValidationError, got %v", err)
+	keyA, err := NewEncryptionKey("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+	if err != nil {
+		t.Fatal(err)
 	}
+	keyB, err := NewEncryptionKey("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configA := &StreamConfig{RetentionPolicy: &RetentionPolicy{Age: new(uint64(3600))}}
+	const wantConfigA = `{"retention_policy":{"age":3600}}`
+	wantEncoding := CompressionZstd.AcceptEncoding()
 
-	siblingStream := client.Basin("my-basin").Stream("s")
-	derived, err := client.WithAccessToken("derived-token")
+	baseBasin := client.Basin("my-basin")
+	retryBasin, err := baseBasin.WithRetryConfig(&RetryConfig{MaxAttempts: new(2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseStream, err := baseBasin.StreamWithOptions("s", &StreamOptions{
+		EncryptionKey: &keyA,
+		StreamConfig:  configA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryStream, err := baseBasin.StreamWithOptions("retry", &StreamOptions{
+		StreamConfig: configA,
+		RetryConfig:  &RetryConfig{MaxAttempts: new(2)},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	for _, bad := range []string{"", "secret\nline", "secret\rline", "secret\x00nul", "secret\x7fdel", "secret ", "secret\t"} {
+		c, err := client.WithAccessToken(bad)
+		assertInvalidAccessToken(t, "Client.WithAccessToken", bad, c, err)
+		b, err := baseBasin.WithAccessToken(bad)
+		assertInvalidAccessToken(t, "BasinClient.WithAccessToken", bad, b, err)
+		s, err := baseStream.WithAccessToken(bad)
+		assertInvalidAccessToken(t, "StreamClient.WithAccessToken", bad, s, err)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	var inflightWG sync.WaitGroup
+	defer inflightWG.Wait()
 	defer cancel()
+
+	readOne := &ReadOptions{Count: new(uint64(1))}
+	input := &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}}
+
+	openedRead, err := baseStream.ReadSession(ctx, readOne)
+	if err != nil {
+		t.Fatalf("open parent read session: %v", err)
+	}
+	defer openedRead.Close()
+
+	openedAppend, err := baseStream.AppendSession(ctx, nil)
+	if err != nil {
+		t.Fatalf("open parent append session: %v", err)
+	}
+	defer openedAppend.Close()
+	// Start the append session stream before deriving handles and leave it
+	// open while derived sessions run so distinct tokens multiplex concurrently
+	// on one HTTP/2 connection.
+	if ticket, err := openedAppend.Submit(ctx, input); err != nil {
+		t.Fatalf("already-opened append submit 1: %v", err)
+	} else if _, err := ticket.Ack(ctx); err != nil {
+		t.Fatalf("already-opened append ack 1: %v", err)
+	}
+
+	inflightErrCh := make(chan error, 1)
+	inflightWG.Add(1)
+	go func() {
+		defer inflightWG.Done()
+		_, err := baseBasin.Stream("inflight").CheckTail(ctx)
+		inflightErrCh <- err
+	}()
+	select {
+	case <-inflightStarted:
+	case <-ctx.Done():
+		t.Fatal("in-flight request never reached server")
+	}
+
+	derivedClient, err := client.WithAccessToken("client-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	derivedBasin, err := retryBasin.WithAccessToken("basin-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	derivedStream, err := baseStream.WithAccessToken("stream-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	childStreamWithKeyB, err := derivedStream.WithEncryptionKey(&keyB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childStreamReoverridden, err := derivedStream.WithAccessToken("stream-token-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	derivedRetryStream, err := retryStream.WithAccessToken("stream-retry-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	close(releaseInflight)
+	if err := <-inflightErrCh; err != nil {
+		t.Fatalf("in-flight check tail: %v", err)
+	}
+	if !openedRead.Next() {
+		t.Fatalf("already-opened read session: expected record, err=%v", openedRead.Err())
+	}
+	_ = openedRead.Close()
 
 	if _, err := client.Basins.List(ctx, nil); err != nil {
 		t.Fatalf("parent list basins: %v", err)
 	}
-	if _, err := derived.Basins.List(ctx, nil); err != nil {
-		t.Fatalf("derived list basins: %v", err)
+	if _, err := derivedClient.Basins.List(ctx, nil); err != nil {
+		t.Fatalf("derived client list basins: %v", err)
 	}
-	session, err := derived.Basin("my-basin").Stream("s").ReadSession(ctx, nil)
+	if _, err := derivedClient.Basin("my-basin").Streams.List(ctx, nil); err != nil {
+		t.Fatalf("child basin list streams: %v", err)
+	}
+	if _, err := retryBasin.Streams.List(ctx, nil); err != nil {
+		t.Fatalf("parent basin list streams: %v", err)
+	}
+	if _, err := derivedBasin.Streams.List(ctx, nil); err != nil {
+		t.Fatalf("derived basin list streams: %v", err)
+	}
+	if _, err := derivedBasin.Stream("s").CheckTail(ctx); err != nil {
+		t.Fatalf("child stream check tail: %v", err)
+	}
+	if _, err := baseStream.CheckTail(ctx); err != nil {
+		t.Fatalf("parent stream check tail: %v", err)
+	}
+	if _, err := derivedStream.CheckTail(ctx); err != nil {
+		t.Fatalf("derived stream check tail: %v", err)
+	}
+	if _, err := derivedStream.Append(ctx, input); err != nil {
+		t.Fatalf("derived stream append: %v", err)
+	}
+	if _, err := derivedStream.Read(ctx, readOne); err != nil {
+		t.Fatalf("derived stream read: %v", err)
+	}
+	readSess, err := derivedStream.ReadSession(ctx, readOne)
 	if err != nil {
-		t.Fatalf("derived read session: %v", err)
+		t.Fatalf("derived stream read session: %v", err)
 	}
-	for session.Next() {
+	defer readSess.Close()
+	if !readSess.Next() {
+		t.Fatalf("derived stream read session next: err=%v", readSess.Err())
 	}
-	_ = session.Close()
-	if _, err := siblingStream.CheckTail(ctx); err != nil {
-		t.Fatalf("sibling check tail: %v", err)
+	_ = readSess.Close()
+
+	appendSess, err := derivedStream.AppendSession(ctx, nil)
+	if err != nil {
+		t.Fatalf("derived stream append session: %v", err)
+	}
+	defer appendSess.Close()
+	if ticket, err := appendSess.Submit(ctx, input); err != nil {
+		t.Fatalf("derived stream append session submit: %v", err)
+	} else if _, err := ticket.Ack(ctx); err != nil {
+		t.Fatalf("derived stream append session ack: %v", err)
+	}
+	if err := appendSess.Close(); err != nil {
+		t.Fatalf("derived stream append session close: %v", err)
 	}
 
+	if ticket, err := openedAppend.Submit(ctx, input); err != nil {
+		t.Fatalf("already-opened append submit 2: %v", err)
+	} else if ack, err := ticket.Ack(ctx); err != nil {
+		t.Fatalf("already-opened append ack 2: %v", err)
+	} else if ack.Start.SeqNum != 1 {
+		t.Fatalf("already-opened append ack 2 seq_num = %d, want 1", ack.Start.SeqNum)
+	}
+	if err := openedAppend.Close(); err != nil {
+		t.Fatalf("already-opened append close: %v", err)
+	}
+
+	if _, err := childStreamWithKeyB.Append(ctx, input); err != nil {
+		t.Fatalf("child stream with key B append: %v", err)
+	}
+	if _, err := childStreamReoverridden.Append(ctx, input); err != nil {
+		t.Fatalf("child stream re-overridden append: %v", err)
+	}
+	if _, err := derivedBasin.Stream("retry").CheckTail(ctx); !errors.As(err, new(*ServerError)) {
+		t.Fatalf("derived basin retry check tail: expected ServerError, got %v", err)
+	}
+	if _, err := derivedRetryStream.CheckTail(ctx); !errors.As(err, new(*ServerError)) {
+		t.Fatalf("derived stream retry check tail: expected ServerError, got %v", err)
+	}
+
+	// Close the server so all active handlers finish before inspecting seen requests.
+	srv.Close()
+
+	req := func(method, path, auth, basin, key, cfg string) seenReq {
+		return seenReq{
+			method:         method,
+			path:           path,
+			auth:           auth,
+			basin:          basin,
+			acceptEncoding: wantEncoding,
+			encryptionKey:  key,
+			streamConfig:   cfg,
+		}
+	}
+	keyAHdr := keyA.headerValue()
+	keyBHdr := keyB.headerValue()
 	want := []seenReq{
-		{path: "/v1/basins", auth: "Bearer parent-token"},
-		{path: "/v1/basins", auth: "Bearer derived-token"},
-		{path: "/v1/streams/s/records", auth: "Bearer derived-token"},
-		{path: "/v1/streams/s/records/tail", auth: "Bearer parent-token"},
+		req(http.MethodPost, "/v1/streams/s/records", "Bearer parent-token", "my-basin", keyAHdr, wantConfigA),
+		req(http.MethodGet, "/v1/streams/inflight/records/tail", "Bearer parent-token", "my-basin", "", ""),
+		req(http.MethodGet, "/v1/streams/inflight/records/tail", "Bearer parent-token", "my-basin", "", ""),
+		req(http.MethodGet, "/v1/streams/s/records", "Bearer parent-token", "my-basin", keyAHdr, wantConfigA),
+		req(http.MethodGet, "/v1/basins", "Bearer parent-token", "", "", ""),
+		req(http.MethodGet, "/v1/basins", "Bearer client-token", "", "", ""),
+		req(http.MethodGet, "/v1/streams", "Bearer client-token", "my-basin", "", ""),
+		req(http.MethodGet, "/v1/streams", "Bearer parent-token", "my-basin", "", ""),
+		req(http.MethodGet, "/v1/streams", "Bearer basin-token", "my-basin", "", ""),
+		req(http.MethodGet, "/v1/streams/s/records/tail", "Bearer basin-token", "my-basin", "", ""),
+		req(http.MethodGet, "/v1/streams/s/records/tail", "Bearer parent-token", "my-basin", "", wantConfigA),
+		req(http.MethodGet, "/v1/streams/s/records/tail", "Bearer stream-token", "my-basin", "", wantConfigA),
+		req(http.MethodPost, "/v1/streams/s/records", "Bearer stream-token", "my-basin", keyAHdr, wantConfigA),
+		req(http.MethodGet, "/v1/streams/s/records", "Bearer stream-token", "my-basin", keyAHdr, wantConfigA),
+		req(http.MethodGet, "/v1/streams/s/records", "Bearer stream-token", "my-basin", keyAHdr, wantConfigA),
+		req(http.MethodPost, "/v1/streams/s/records", "Bearer stream-token", "my-basin", keyAHdr, wantConfigA),
+		req(http.MethodPost, "/v1/streams/s/records", "Bearer stream-token", "my-basin", keyBHdr, wantConfigA),
+		req(http.MethodPost, "/v1/streams/s/records", "Bearer stream-token-2", "my-basin", keyAHdr, wantConfigA),
+		req(http.MethodGet, "/v1/streams/retry/records/tail", "Bearer basin-token", "my-basin", "", ""),
+		req(http.MethodGet, "/v1/streams/retry/records/tail", "Bearer basin-token", "my-basin", "", ""),
+		req(http.MethodGet, "/v1/streams/retry/records/tail", "Bearer stream-retry-token", "my-basin", "", wantConfigA),
+		req(http.MethodGet, "/v1/streams/retry/records/tail", "Bearer stream-retry-token", "my-basin", "", wantConfigA),
 	}
 	mu.Lock()
 	got := slices.Clone(seen)
 	mu.Unlock()
 	if !slices.Equal(got, want) {
-		t.Fatalf("requests = %+v, want %+v", got, want)
+		t.Fatalf("requests mismatch:\ngot  (%d): %+v\nwant (%d): %+v", len(got), got, len(want), want)
 	}
 	if got := conns.Load(); got != 1 {
 		t.Fatalf("opened %d connections, want 1 shared HTTP/2 connection", got)
 	}
 
-	if err := derived.Close(); err != nil {
+	expectClosed := func(name string, err error) {
+		t.Helper()
+		if !errors.As(err, new(*ClientClosedError)) {
+			t.Fatalf("%s: expected ClientClosedError, got %v", name, err)
+		}
+	}
+	expectClosedSessions := func(name string, s *StreamClient) {
+		t.Helper()
+		appendSess, err := s.AppendSession(ctx, nil)
+		if err == nil {
+			_ = appendSess.Close()
+		}
+		expectClosed(name+" AppendSession", err)
+		readSess, err := s.ReadSession(ctx, nil)
+		if err == nil {
+			_ = readSess.Close()
+		}
+		expectClosed(name+" ReadSession", err)
+	}
+
+	if err := derivedClient.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Basins.List(ctx, nil); !errors.As(err, new(*ClientClosedError)) {
-		t.Fatalf("parent after closing derived client: expected ClientClosedError, got %v", err)
+	_, err = client.Basins.List(ctx, nil)
+	expectClosed("parent client after derived close", err)
+	_, err = derivedClient.Basins.List(ctx, nil)
+	expectClosed("derived client after derived close", err)
+	_, err = derivedBasin.Streams.List(ctx, nil)
+	expectClosed("derived basin after derived close", err)
+	_, err = derivedStream.CheckTail(ctx)
+	expectClosed("derived stream after derived close", err)
+	expectClosedSessions("derived stream after derived close", derivedStream)
+	_, err = childStreamReoverridden.Read(ctx, readOne)
+	expectClosed("re-overridden stream after derived close", err)
+
+	if postClient, err := client.WithAccessToken("after-close"); err != nil {
+		t.Fatalf("closed client valid token: %v", err)
+	} else {
+		_, err = postClient.Basins.List(ctx, nil)
+		expectClosed("client derived after close", err)
 	}
+	if postBasin, err := baseBasin.WithAccessToken("after-close"); err != nil {
+		t.Fatalf("closed basin valid token: %v", err)
+	} else {
+		_, err = postBasin.Streams.List(ctx, nil)
+		expectClosed("basin derived after close", err)
+	}
+	if postStream, err := baseStream.WithAccessToken("after-close"); err != nil {
+		t.Fatalf("closed stream valid token: %v", err)
+	} else {
+		_, err = postStream.CheckTail(ctx)
+		expectClosed("stream derived after close", err)
+	}
+
+	parentClient, err := New("parent-2", &ClientOptions{Endpoints: &Endpoints{Account: srv.URL, Basin: srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parentClient.Close()
+	dc, err := parentClient.WithAccessToken("dc-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := parentClient.Basin("my-basin").WithAccessToken("db-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds, err := parentClient.Basin("my-basin").Stream("s").WithAccessToken("ds-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parentClient.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = dc.Basins.List(ctx, nil)
+	expectClosed("derived client after parent close", err)
+	_, err = db.Streams.List(ctx, nil)
+	expectClosed("derived basin after parent close", err)
+	_, err = ds.CheckTail(ctx)
+	expectClosed("derived stream after parent close", err)
+	expectClosedSessions("derived stream after parent close", ds)
 }
