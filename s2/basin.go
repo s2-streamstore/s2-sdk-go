@@ -7,9 +7,10 @@ import (
 	"time"
 )
 
-// BasinClient is a handle for one basin. Get one from [Client.Basin]. Use its
-// Streams field to manage the basin's streams, and [BasinClient.Stream] to
-// read and append.
+// BasinClient is a handle for one basin. Get one from [Client.Basin], or
+// derive one with [BasinClient.WithAccessToken] or
+// [BasinClient.WithRetryConfig]. Use its Streams field to manage the basin's
+// streams, and [BasinClient.Stream] to read and append.
 type BasinClient struct {
 	client             *Client // Reference to parent Client for shared resources
 	name               string
@@ -48,6 +49,25 @@ func (b *BasinClient) WithRetryConfig(config *RetryConfig) (*BasinClient, error)
 	derived.retryConfig = resolved
 	derived.Streams = &StreamsClient{basin: &derived}
 	return &derived, nil
+}
+
+// WithAccessToken returns a basin handle that authenticates with accessToken.
+// Other settings keep this handle's values, and stream handles created from
+// the returned handle inherit the new token. Handles and sessions already
+// opened keep their access token. WithAccessToken fails with a
+// [ValidationError] if accessToken is empty or not a valid HTTP header value.
+func (b *BasinClient) WithAccessToken(accessToken string) (*BasinClient, error) {
+	if err := validateAccessToken(accessToken); err != nil {
+		return nil, basinOp("with_access_token", BasinName(b.name), true).fail(err, 0)
+	}
+	return b.withAccessToken(accessToken), nil
+}
+
+func (b *BasinClient) withAccessToken(accessToken string) *BasinClient {
+	derived := *b
+	derived.accessToken = newSecret(accessToken)
+	derived.Streams = &StreamsClient{basin: &derived}
+	return &derived
 }
 
 type rejectTransport struct{ err error }
