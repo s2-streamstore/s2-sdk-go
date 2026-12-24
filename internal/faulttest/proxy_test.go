@@ -1,7 +1,6 @@
 package faulttest
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,7 +79,7 @@ func newFaultProxy(t *testing.T, endpoint string, plans []faultPlan) *faultProxy
 	protocols := new(http.Protocols)
 	protocols.SetHTTP2(true)
 	protocols.SetUnencryptedHTTP2(true)
-	p.transport = &http.Transport{Protocols: protocols, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	p.transport = &http.Transport{Protocols: protocols}
 	serverProtocols := new(http.Protocols)
 	serverProtocols.SetHTTP1(true)
 	serverProtocols.SetHTTP2(true)
