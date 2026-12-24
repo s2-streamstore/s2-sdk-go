@@ -42,6 +42,17 @@ func TestLiteDurability(t *testing.T) {
 
 func checkLiteDurability(t *testing.T, checker string, script concurrentTrace) {
 	t.Helper()
+	crashes := 0
+	for _, wave := range script.Waves {
+		for _, op := range wave {
+			if op.Fault == crashAfterCommit {
+				crashes++
+			}
+		}
+	}
+	if crashes != 1 {
+		t.Fatalf("durability trace plans %d crashes, want 1", crashes)
+	}
 	lite := newLite(t)
 	basin, name := provision(t, lite.endpoint)
 	var once sync.Once
