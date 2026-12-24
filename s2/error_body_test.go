@@ -114,29 +114,42 @@ func appendOne(ctx context.Context, stream *StreamClient) error {
 	return ackErr
 }
 
-// spec: r1 E2
+// The limit applies to the body after decompression, so a small compressed
+// body cannot expand into a large message.
+//
+// spec: r1 E2, C6
 func TestErrorBodyTooLargeToReadFailsWithItsStatus(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		size int
-		want string
-	}{
-		{name: "fits", size: maxErrorBodyBytes, want: strings.Repeat("x", maxErrorBodyBytes)},
-		{name: "too large", size: maxErrorBodyBytes + 1, want: "500"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := parseHTTPError(&http.Response{
-				StatusCode: http.StatusInternalServerError,
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader(strings.Repeat("x", tc.size))),
-			}, CompressionNone)
-			var serverErr *ServerError
-			if !errors.As(err, &serverErr) || serverErr.Status != http.StatusInternalServerError {
-				t.Fatalf("got %v, want a ServerError with status 500", err)
-			}
-			if serverErr.Message != tc.want {
-				t.Fatalf("message is %d bytes, want %d", len(serverErr.Message), len(tc.want))
-			}
-		})
+	for _, compression := range []CompressionType{CompressionNone, CompressionGzip, CompressionZstd} {
+		for _, tc := range []struct {
+			name string
+			size int
+			want string
+		}{
+			{name: "fits", size: maxErrorBodyBytes, want: strings.Repeat("x", maxErrorBodyBytes)},
+			{name: "too large", size: maxErrorBodyBytes + 1, want: "500"},
+		} {
+			t.Run(compression.AcceptEncoding()+"/"+tc.name, func(t *testing.T) {
+				body, err := internalframing.Compress([]byte(strings.Repeat("x", tc.size)), compression)
+				if err != nil {
+					t.Fatal(err)
+				}
+				header := make(http.Header)
+				if compression != CompressionNone {
+					header.Set("Content-Encoding", compression.ContentEncoding())
+				}
+				err = parseHTTPError(&http.Response{
+					StatusCode: http.StatusInternalServerError,
+					Header:     header,
+					Body:       io.NopCloser(bytes.NewReader(body)),
+				}, compression)
+				var serverErr *ServerError
+				if !errors.As(err, &serverErr) || serverErr.Status != http.StatusInternalServerError {
+					t.Fatalf("got %v, want a ServerError with status 500", err)
+				}
+				if serverErr.Message != tc.want {
+					t.Fatalf("message is %d bytes, want %d", len(serverErr.Message), len(tc.want))
+				}
+			})
+		}
 	}
 }

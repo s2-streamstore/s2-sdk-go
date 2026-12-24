@@ -355,10 +355,11 @@ func parseHTTPError(resp *http.Response, compression CompressionType) error {
 		return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
 	}
 	if comp != internalframing.CompressionNone {
-		decompressed, err := internalframing.Decompress(body, comp)
+		decompressed, err := internalframing.DecompressBounded(body, comp, maxErrorBodyBytes)
 		if err != nil {
-			// A body that cannot be decompressed is treated as empty, so
-			// the call still fails with this status (spec E2).
+			// A body that cannot be decompressed, or is too large once it
+			// is, is treated as empty, so the call still fails with this
+			// status (spec E2).
 			return withRetryAfter(decodeAPIError(resp.StatusCode, nil), resp.Header)
 		}
 		body = decompressed
