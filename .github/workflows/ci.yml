@@ -227,7 +227,6 @@ jobs:
 
   bento-integration:
     name: Bento Integration
-    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -250,7 +249,9 @@ jobs:
           go mod edit -replace github.com/s2-streamstore/s2-sdk-go=../s2-sdk-go
           go mod tidy
           go build -o bento ./cmd/bento
+      # The steps below need S2 secrets, which Dependabot can't read.
       - name: Create test basin
+        if: github.actor != 'dependabot[bot]'
         env:
           S2_ACCESS_TOKEN: ${{ secrets.S2_ACCESS_TOKEN }}
         working-directory: s2-sdk-go
@@ -259,12 +260,14 @@ jobs:
           echo "BASIN_NAME=$BASIN_NAME" >> $GITHUB_ENV
           echo "Created basin: $BASIN_NAME"
       - name: Test bento output (write to S2)
+        if: github.actor != 'dependabot[bot]'
         env:
           S2_ACCESS_TOKEN: ${{ secrets.S2_ACCESS_TOKEN }}
           BASIN_NAME: ${{ env.BASIN_NAME }}
         working-directory: bento
         run: ./bento run ../s2-sdk-go/s2-bentobox/testdata/ci-output.yaml
       - name: Test bento input (read from S2)
+        if: github.actor != 'dependabot[bot]'
         env:
           S2_ACCESS_TOKEN: ${{ secrets.S2_ACCESS_TOKEN }}
           BASIN_NAME: ${{ env.BASIN_NAME }}
@@ -280,7 +283,7 @@ jobs:
             exit 1
           fi
       - name: Cleanup test basin
-        if: always()
+        if: always() && github.actor != 'dependabot[bot]'
         env:
           S2_ACCESS_TOKEN: ${{ secrets.S2_ACCESS_TOKEN }}
         working-directory: s2-sdk-go
