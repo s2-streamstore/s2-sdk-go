@@ -152,10 +152,11 @@ func (s *StreamClient) WithRetryConfig(config *RetryConfig) (*StreamClient, erro
 }
 
 // WithAccessToken returns a stream handle that authenticates with accessToken.
-// Other settings, including any encryption key, stream config, and retry
-// configuration, keep this handle's values. Sessions already opened keep their
-// access token. WithAccessToken fails with a [ValidationError] if accessToken
-// is empty or not a valid HTTP header value.
+// The returned handle shares the parent client's connections and [Client.Close]
+// lifecycle and keeps this handle's other settings, including any encryption
+// key, stream config, and retry configuration. This handle and sessions
+// already opened keep their access token. WithAccessToken fails with a
+// [ValidationError] if accessToken is empty or not a valid HTTP header value.
 func (s *StreamClient) WithAccessToken(accessToken string) (*StreamClient, error) {
 	if err := validateAccessToken(accessToken); err != nil {
 		return nil, streamOp("with_access_token", BasinName(s.basinClient.name), s.name, true).fail(err, 0)

@@ -117,8 +117,8 @@ func validateAccessToken(token string) error {
 	if token == "" {
 		return newValidationError("access token cannot be empty")
 	}
-	// Reject control bytes (including CR, LF, NUL) and trailing SP/HTAB,
-	// which HTTP/2 forbids in header values (RFC 9113 §8.2.1, spec C1).
+	// Reject control bytes (including CR, LF, NUL) and a trailing space or
+	// tab, which HTTP/2 forbids in header values (RFC 9113 §8.2.1, spec C1).
 	for i := range len(token) {
 		b := token[i]
 		if (b < 0x20 && b != '\t') || b == 0x7f {
@@ -126,7 +126,7 @@ func validateAccessToken(token string) error {
 		}
 	}
 	if last := token[len(token)-1]; last == ' ' || last == '\t' {
-		return newValidationError("access token must not end with whitespace")
+		return newValidationError("access token must not end with a space or tab")
 	}
 	return nil
 }

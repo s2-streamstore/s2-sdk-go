@@ -52,9 +52,10 @@ func (b *BasinClient) WithRetryConfig(config *RetryConfig) (*BasinClient, error)
 }
 
 // WithAccessToken returns a basin handle that authenticates with accessToken.
-// Other settings keep this handle's values, and stream handles created from
-// the returned handle inherit the new token. Handles and sessions already
-// opened keep their access token. WithAccessToken fails with a
+// The returned handle shares the parent client's connections and [Client.Close]
+// lifecycle and keeps this handle's other settings. Stream handles created
+// from the returned handle inherit the new token and those settings. Existing
+// handles and sessions keep their access token. WithAccessToken fails with a
 // [ValidationError] if accessToken is empty or not a valid HTTP header value.
 func (b *BasinClient) WithAccessToken(accessToken string) (*BasinClient, error) {
 	if err := validateAccessToken(accessToken); err != nil {
