@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -36,6 +37,8 @@ type operation struct {
 type concurrentTrace struct {
 	Waves       [][]operation      `json:"waves"`
 	Compression s2.CompressionType `json:"compression,omitempty"`
+	// OneWinner lists the waves in which exactly one append must succeed.
+	OneWinner []int `json:"one_winner,omitempty"`
 }
 
 // concurrentScenario races a unary append, an append session and a Producer
@@ -43,7 +46,7 @@ type concurrentTrace struct {
 // MatchSeqNum, setting fencing tokens, fenced appends, faults before and
 // after commit, and a read reset.
 func concurrentScenario(seed byte) concurrentTrace {
-	script := concurrentTrace{Compression: s2.CompressionType(seed % 3)}
+	script := concurrentTrace{Compression: s2.CompressionType(seed % 3), OneWinner: []int{1, 2, 3}}
 	for wave := range 6 {
 		ops := make([]operation, 0, 5)
 		for writer := range 3 {
@@ -137,7 +140,7 @@ func FuzzConcurrent(f *testing.F) {
 			return
 		}
 		script := concurrentScenario(data[0])
-		script.Waves = script.Waves[:1]
+		script.Waves, script.OneWinner = script.Waves[:1], nil
 		for i, value := range data {
 			wave := []operation{{Kind: opRead}, {Kind: opTail}}
 			for writer := range 2 {
@@ -212,7 +215,8 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 	var acknowledged []observedAppend
 	var violations []error
 	id := 0
-	for _, wave := range script.Waves {
+	for waveID, wave := range script.Waves {
+		ackedBefore := len(acknowledged)
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		for _, op := range wave {
@@ -266,6 +270,9 @@ func runConcurrent(t *testing.T, checker, endpoint, basin, streamName string, sc
 		}
 		close(start)
 		wg.Wait()
+		if won := len(acknowledged) - ackedBefore; slices.Contains(script.OneWinner, waveID) && won != 1 {
+			violations = append(violations, fmt.Errorf("wave %d: %d appends succeeded, want 1", waveID, won))
+		}
 		if ctx.Err() != nil {
 			t.Fatal(ctx.Err())
 		}
@@ -331,7 +338,12 @@ func checkAppend(op operation, ack *s2.AppendAck, err error) error {
 	if err != nil {
 		var seqMismatch *s2.SeqNumMismatchError
 		var fenceMismatch *s2.FencingTokenMismatchError
-		if (op.Input.MatchSeqNum != nil && errors.As(err, &seqMismatch)) || (op.Input.FencingToken != nil && errors.As(err, &fenceMismatch)) {
+		// The checker accepts any definite failure, so check here that the
+		// condition the append asked for really didn't hold.
+		if want := op.Input.MatchSeqNum; want != nil && errors.As(err, &seqMismatch) && seqMismatch.AssignableSeqNum != *want {
+			return nil
+		}
+		if want := op.Input.FencingToken; want != nil && errors.As(err, &fenceMismatch) && fenceMismatch.CurrentFencingToken != *want {
 			return nil
 		}
 		return fmt.Errorf("unexpected append failure: %w", err)
