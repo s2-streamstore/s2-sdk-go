@@ -1,0 +1,65 @@
+name: Fault fuzz
+permissions:
+  contents: read
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/fault-fuzz.yml"
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+jobs:
+  build-s2-lite:
+    name: Build S2-lite
+    uses: s2-streamstore/s2/.github/workflows/build-s2-lite.yml@bf8f49ed64362e30a83fbdc43581a55010906e5f # main 2026-10-30
+
+  fault-fuzz:
+    name: Fault fuzz (${{ matrix.target }})
+    needs: build-s2-lite
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [FuzzReplay, FuzzConcurrent]
+    steps:
+      - name: Configure fault harness
+        run: |
+          {
+            echo "S2_LITE_BIN=$RUNNER_TEMP/s2-lite/server"
+            echo "S2_PORCUPINE=$RUNNER_TEMP/s2-porcupine"
+            echo "S2_FAULT_OUTPUT=$RUNNER_TEMP/sdk-faults"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: s2-streamstore/s2-verification
+          ref: d67f71ee8159f9ef2213e95f928cdad64a5c37c4
+          path: .s2-verification
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+      - name: Build history checker
+        working-directory: .s2-verification/golang/s2-porcupine
+        run: go build -mod=readonly -o "$S2_PORCUPINE" .
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server-binary
+          path: ${{ runner.temp }}/s2-lite
+      - name: Fuzz
+        working-directory: internal/faulttest
+        env:
+          # A dependency bump in the SDK's go.mod must not fail this module.
+          GOFLAGS: -mod=mod
+          TARGET: ${{ matrix.target }}
+          FUZZTIME: ${{ github.event_name == 'pull_request' && '30s' || '30m' }}
+        run: |
+          chmod +x "$S2_LITE_BIN"
+          go test -race . -run '^$' -fuzz "^${TARGET}\$" -fuzztime "${FUZZTIME}" -parallel=1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fault-fuzz-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/sdk-faults
+            internal/faulttest/testdata/fuzz

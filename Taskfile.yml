@@ -23,7 +23,7 @@ tasks:
   test:
     deps: [gen]
     cmds:
-      - go test ./...
+      - go test -race ./...
 
   test:vectors:
     desc: "Run the s2-specs conformance vectors (fails until the SDK conforms)"
@@ -76,13 +76,8 @@ tasks:
   lint:gen:
     deps: [gen]
     cmds:
-      - |
-        # Ignore version comment lines (protoc-gen-go and protoc versions)
-        git diff generated/*.go | grep -v '^[-+]//.*protoc' | grep -q '^[-+]' && {
-            echo "Generated code has changed (ignoring version comments)"
-            echo "Run 'task gen' and commit the generated code"
-            exit 1
-        } || echo "Up-to-date"
+      # Ignore the protoc and protoc-gen-go version comments.
+      - git diff --exit-code -I '^//.*protoc' -- generated
 
   release:prepare:
     requires:
