@@ -155,11 +155,17 @@ jobs:
           path: ${{ runner.temp }}/s2-lite
       - name: Test Lite fault harness
         working-directory: internal/faulttest
+        env:
+          # A dependency bump in the SDK's go.mod must not fail this module.
+          GOFLAGS: -mod=mod
         run: |
           chmod +x "$S2_LITE_BIN"
           go test -race -count=1 -timeout=3m .
       - name: Fuzz
         working-directory: internal/faulttest
+        env:
+          # A dependency bump in the SDK's go.mod must not fail this module.
+          GOFLAGS: -mod=mod
         run: |
           go test . -run '^$' -fuzz '^FuzzReplay$' -fuzztime=20s -parallel=1
           go test . -run '^$' -fuzz '^FuzzConcurrent$' -fuzztime=20s -parallel=1
@@ -242,6 +248,9 @@ jobs:
           install-mode: goinstall
       - name: Lint fault tests
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        env:
+          # A dependency bump in the SDK's go.mod must not fail this module.
+          GOFLAGS: -mod=mod
         with:
           version: v2.1.6
           install-mode: goinstall
