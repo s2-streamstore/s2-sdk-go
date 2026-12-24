@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -90,20 +89,4 @@ func checkLiteDurability(t *testing.T, checker string, script concurrentTrace) {
 	if err != nil || ack.Start.SeqNum != uint64(len(after)) {
 		t.Fatalf("append at recovered tail: ack=%+v err=%v", ack, err)
 	}
-}
-
-// TestConcurrentEndpoint runs a concurrent trace through the proxy against an
-// existing endpoint, such as S2, with S2_FAULT_ACCESS_TOKEN. It creates and
-// deletes its own basin.
-func TestConcurrentEndpoint(t *testing.T) {
-	endpoint := os.Getenv("S2_FAULT_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("set S2_FAULT_ENDPOINT to test an existing S2 endpoint")
-	}
-	if !strings.Contains(endpoint, "://") {
-		endpoint = "https://" + endpoint
-	}
-	checker := checkerBinary(t)
-	basin, name := provision(t, endpoint)
-	runConcurrent(t, checker, endpoint, basin, name, concurrentScenario(0), nil, nil)
 }

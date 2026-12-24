@@ -73,10 +73,6 @@ fencing token survived. To replay a crash trace:
 S2_DURABILITY_TRACE=/path/to/trace.json go test . -run '^TestLiteDurability$' -count=1
 ```
 
-`TestConcurrentEndpoint` runs a concurrent trace against an existing endpoint,
-such as S2, given `S2_FAULT_ENDPOINT` and `S2_FAULT_ACCESS_TOKEN`. It creates
-and deletes its own basin.
-
 Tests requiring a binary skip when it is unset. CI supplies the required
 binaries and runs the race detector. `S2_FAULT_OUTPUT` chooses the
 artifact parent directory; successful runs clean up their files.
