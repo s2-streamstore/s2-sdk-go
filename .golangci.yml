@@ -50,3 +50,6 @@ linters:
     - wastedassign
     - whitespace
 
+formatters:
+  enable:
+    - gofmt

@@ -277,7 +277,9 @@ func TestOnRetry(t *testing.T) {
 			call      func(*StreamClient)
 		}{
 			{"check_tail", func(s *StreamClient) { _, _ = s.CheckTail(ctx) }},
-			{"append", func(s *StreamClient) { _, _ = s.Append(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}}) }},
+			{"append", func(s *StreamClient) {
+				_, _ = s.Append(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+			}},
 			{"read_session", func(s *StreamClient) {
 				session, err := s.ReadSession(ctx, nil)
 				if err != nil {
@@ -675,7 +677,10 @@ func TestOnRetry(t *testing.T) {
 		stream := client.Basin(string(testRetryBasin)).Stream("s")
 		calls := []func() error{
 			func() error { _, err := stream.CheckTail(ctx); return err },
-			func() error { _, err := stream.Append(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}}); return err },
+			func() error {
+				_, err := stream.Append(ctx, &AppendInput{Records: []AppendRecord{{Body: []byte("x")}}})
+				return err
+			},
 			func() error {
 				session, err := stream.ReadSession(ctx, nil)
 				if err != nil {
