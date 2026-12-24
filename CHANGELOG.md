@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.34.0] - 2026-12-24
+
+### Features
+
+- *(client)* Add `BasinClient.WithAccessToken` and `StreamClient.WithAccessToken` to switch access tokens on a basin or stream handle while sharing connections and close lifecycle ([#604](https://github.com/s2-streamstore/s2-sdk-go/pull/604))
+- *(errors)* Add `ErrorCodeBasinExportConflict`, `ErrorCodeBasinImportPending`, and `ErrorCodeExportNotFound` as non-retryable with no side effects ([#602](https://github.com/s2-streamstore/s2-sdk-go/pull/602))
+
+### Bug Fixes
+
+- *(streams)* Accept existing stream names up to 512 bytes, so calls on older streams with names over 253 bytes no longer fail and `Streams.ListAll` no longer stops partway through ([#601](https://github.com/s2-streamstore/s2-sdk-go/pull/601))
+- *(errors)* Limit error response bodies to 64 KiB after decompression, so a small compressed error can't expand into a very large `ServerError.Message` ([#605](https://github.com/s2-streamstore/s2-sdk-go/pull/605))
+
+### Testing
+
+- *(faulttest)* Test the SDK against S2 Lite with injected append and read faults, linearizability checks on concurrent operations, and server crashes ([#557](https://github.com/s2-streamstore/s2-sdk-go/pull/557), [#558](https://github.com/s2-streamstore/s2-sdk-go/pull/558), [#559](https://github.com/s2-streamstore/s2-sdk-go/pull/559))
+
+### Miscellaneous Tasks
+
+- *(deps)* Bump `google.golang.org/protobuf` to v1.36.12, `github.com/klauspost/compress` to v1.21.0, `golang.org/x/net` to v0.65.0, and `github.com/tidwall/btree` to v1.8.2 ([#608](https://github.com/s2-streamstore/s2-sdk-go/pull/608))
+- Add daily `govulncheck` runs and weekly Dependabot updates ([#606](https://github.com/s2-streamstore/s2-sdk-go/pull/606))
+- Run tests with the race detector on Go 1.26 and 1.27, and fuzz the fault tests nightly ([#610](https://github.com/s2-streamstore/s2-sdk-go/pull/610))
+
 ## [v0.33.0] - 2026-12-17
 
 ### Features
