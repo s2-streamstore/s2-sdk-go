@@ -64,6 +64,15 @@ $S2_PORCUPINE -file=/path/to/history.jsonl
 A trace repeats the inputs and faults; Lite's timing and goroutine scheduling
 can vary.
 
+`TestLiteDurability` kills Lite after it commits an append but before the SDK
+sees the ACK, then restarts it on the same storage. It checks the history and
+the acknowledged records, restarts Lite again, and checks the records and the
+fencing token survived. To replay a crash trace:
+
+```sh
+S2_DURABILITY_TRACE=/path/to/trace.json go test . -run '^TestLiteDurability$' -count=1
+```
+
 Tests requiring a binary skip when it is unset. CI supplies the required
 binaries and runs the race detector. `S2_FAULT_OUTPUT` chooses the
 artifact parent directory; successful runs clean up their files.

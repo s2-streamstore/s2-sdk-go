@@ -1,7 +1,6 @@
 package faulttest
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +22,8 @@ import (
 const (
 	beforeCommit = "before_commit"
 	afterCommit  = "after_commit"
+	// crashAfterCommit kills Lite where afterCommit would fail the request.
+	crashAfterCommit = "crash_after_commit"
 
 	// Read faults, after a set number of records.
 	readReset       = "reset"
@@ -58,6 +59,7 @@ type faultProxy struct {
 	readSeen    []chan struct{}
 	fragment    int
 	compression s2.CompressionType
+	crash       func() error
 
 	mu        sync.Mutex
 	attempts  map[int]int
@@ -77,7 +79,7 @@ func newFaultProxy(t *testing.T, endpoint string, plans []faultPlan) *faultProxy
 	protocols := new(http.Protocols)
 	protocols.SetHTTP2(true)
 	protocols.SetUnencryptedHTTP2(true)
-	p.transport = &http.Transport{Protocols: protocols, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	p.transport = &http.Transport{Protocols: protocols}
 	serverProtocols := new(http.Protocols)
 	serverProtocols.SetHTTP1(true)
 	serverProtocols.SetHTTP2(true)
@@ -141,7 +143,7 @@ func (p *faultProxy) serveHTTP(id int, w http.ResponseWriter, req *http.Request)
 	request.URL.Scheme, request.URL.Host = p.upstream.Scheme, p.upstream.Host
 	request.Host = p.upstream.Host
 	request.RequestURI = ""
-	if fault == afterCommit {
+	if fault == afterCommit || fault == crashAfterCommit {
 		// The SDK never sees this response, so ask Lite for an uncompressed ACK.
 		request.Header.Del("Accept-Encoding")
 	}
@@ -153,7 +155,7 @@ func (p *faultProxy) serveHTTP(id int, w http.ResponseWriter, req *http.Request)
 	defer response.Body.Close()
 	streaming := req.Header.Get("Content-Type") == "s2s/proto"
 	appendRequest := req.Method == http.MethodPost
-	if response.StatusCode == http.StatusOK && appendRequest && fault == afterCommit {
+	if response.StatusCode == http.StatusOK && appendRequest && (fault == afterCommit || fault == crashAfterCommit) {
 		// Read Lite's commit ACK, then fail the request as if it was lost.
 		var data []byte
 		if streaming {
@@ -172,6 +174,14 @@ func (p *faultProxy) serveHTTP(id int, w http.ResponseWriter, req *http.Request)
 		p.mu.Lock()
 		p.committed = append(p.committed, observedAppend{input: plan.Input, start: ack.Start.SeqNum, end: ack.End.SeqNum, tail: ack.Tail.SeqNum})
 		p.mu.Unlock()
+		if fault == crashAfterCommit {
+			if err := p.crash(); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			p.injected(id, fault)
+			panic(http.ErrAbortHandler)
+		}
 		p.injected(id, fault)
 		p.replyError(w, streaming, http.StatusServiceUnavailable, "unavailable")
 		return
